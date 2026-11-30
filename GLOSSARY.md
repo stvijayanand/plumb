@@ -94,6 +94,28 @@ _Avoid_: PSP receivable, customer receivable
 The move of the platform's own share of a settlement (platform fee minus PSP fee) out of the FBO account into the platform's operating cash, posted with each settlement so the FBO account holds only merchant money.
 _Avoid_: Fee withdrawal, revenue transfer
 
+### Payments
+
+**Attempt**:
+One try at collecting a payment through the PSP. A payment has up to three attempts, each with its own PSP reference.
+_Avoid_: Retry (when meaning the attempt itself), charge
+
+**Idempotency key**:
+A key the client sends with a request so that retrying the same request has its effect only once.
+_Avoid_: Request id, dedup key
+
+**PSP**:
+The payment service provider that authorizes, captures and settles card and ACH payments for the platform.
+_Avoid_: Processor, acquirer, gateway
+
+**PSP fact**:
+Something the PSP reports as having already happened, by webhook or in answer to a status query. A fact is applied, ignored or raised as a reconciliation break, never rejected.
+_Avoid_: PSP event (when meaning the fact itself), callback, notification
+
+**Unknown outcome**:
+The result of a PSP call whose effect the platform can't know, such as a timeout. It is resolved only by a PSP fact, a "no record" answer from the PSP, or resending with the same key.
+_Avoid_: Failed call, error, indeterminate
+
 ### Risk
 
 **Merchant risk policy**:
