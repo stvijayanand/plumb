@@ -104,6 +104,18 @@ _Avoid_: Retry (when meaning the attempt itself), charge
 A key the client sends with a request so that retrying the same request has its effect only once.
 _Avoid_: Request id, dedup key
 
+**PSP**:
+The payment service provider that authorizes, captures and settles card and ACH payments for the platform.
+_Avoid_: Processor, acquirer, gateway
+
+**PSP fact**:
+Something the PSP reports as having already happened, by webhook or in answer to a status query. A fact is applied, ignored or raised as a reconciliation break, never rejected.
+_Avoid_: PSP event (when meaning the fact itself), callback, notification
+
+**Unknown outcome**:
+The result of a PSP call whose effect the platform can't know, such as a timeout. It is resolved only by a PSP fact, a "no record" answer from the PSP, or resending with the same key.
+_Avoid_: Failed call, error, indeterminate
+
 ### Risk
 
 **Merchant risk policy**:
