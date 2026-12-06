@@ -116,6 +116,24 @@ _Avoid_: PSP event (when meaning the fact itself), callback, notification
 The result of a PSP call whose effect the platform can't know, such as a timeout. It is resolved only by a PSP fact, a "no record" answer from the PSP, or resending with the same key.
 _Avoid_: Failed call, error, indeterminate
 
+### Events
+
+**Event**:
+A published record of something that has already happened in Plumb, such as a payment changing state or a ledger entry being written. An event carries all the facts its consumers need.
+_Avoid_: Message, notification, PSP fact (which comes from the PSP)
+
+**Outbox**:
+The record of events a service has committed but not yet published, kept alongside the changes that caused them.
+_Avoid_: Event queue, publish log
+
+**Inbox**:
+The record of events or PSP facts a consumer has already handled, so a duplicate takes effect only once.
+_Avoid_: Dedup table, processed log
+
+**Dead-letter**:
+An event a consumer couldn't process and has set aside so it can carry on, to be redriven once the cause is fixed.
+_Avoid_: Poison message (when meaning the parked event), failed event
+
 ### Risk
 
 **Merchant risk policy**:
