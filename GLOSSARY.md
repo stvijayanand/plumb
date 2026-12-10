@@ -136,6 +136,14 @@ _Avoid_: Poison message (when meaning the parked event), failed event
 
 ### Risk
 
+**Risk decision**:
+The risk service's answer for one attempt: approve, decline, review or step up.
+_Avoid_: Risk score, risk result, verdict
+
+**Risk outcome**:
+What the platform acts on for one attempt: the risk decision, or the fallback when no decision arrived in time. It is set once and never changes.
+_Avoid_: Final decision, risk decision (when a fallback may have been used)
+
 **Merchant risk policy**:
 The deterministic rules that set each merchant's risk reserve percentage and place payout holds, based on the merchant's refund rate, chargeback rate and account age.
 _Avoid_: Merchant scoring, merchant model, underwriting model

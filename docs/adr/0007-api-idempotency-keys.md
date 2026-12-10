@@ -31,7 +31,7 @@ A payment keeps its API key across all its attempts; each attempt gets its own P
 
 The handler commits progress in steps. Step one claims the key and inserts the payment in *created* in one transaction, and each later step commits the payment's state with a new `recovery_point`. If a request dies with its record still *in progress*, a replay after `locked_until` takes over the lock (`UPDATE … WHERE locked_until < now()`) and resumes from the payment's state:
 
-- *created*: reuse the attempt's logged risk decision if there is one, otherwise score it.
+- *created*: no risk outcome has been committed and no PSP call made, so ask the risk service again with the same attempt id. It returns the decision it already logged, or scores the attempt. In any later state the committed risk outcome stands. *(Amended by [ADR 0010](0010-synchronous-risk-check.md).)*
 - *authorizing*, *capturing*, *submitting* or any *_unknown* state: resend with the **same** per-attempt PSP key, never start a new attempt.
 - any later state: build the response from the current payment and save it.
 
