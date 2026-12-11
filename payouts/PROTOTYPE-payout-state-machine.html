@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PROTOTYPE: Plumb payout state machine and bank rail simulator</title>
+<style>
+  :root { --ink:#1d2330; --muted:#667085; --line:#e4e7ec; --soft:#f6f7f9; --accent:#2f5bd3; --accent-soft:#e8eefc;
+          --ok:#1f7a4d; --ok-soft:#e6f4ec; --bad:#b42318; --bad-soft:#fdecea; --warn:#9a5b00; --warn-soft:#fff4e0; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif; color:var(--ink); background:#fff; }
+  main { max-width:1180px; margin:0 auto; padding:28px 24px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:16px; margin:28px 0 10px; } h3 { font-size:13px; margin:14px 0 6px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .tag { display:inline-block; font-size:11px; font-weight:600; padding:2px 8px; border-radius:10px; background:var(--warn-soft); color:var(--warn); margin-bottom:8px; }
+  .intro { color:#344054; max-width:920px; } .intro p { margin:6px 0; }
+  .grid { display:grid; grid-template-columns: 390px 1fr; gap:24px; align-items:start; }
+  .panel { border:1px solid var(--line); border-radius:10px; padding:16px; background:#fff; }
+  .state-big { font-size:20px; font-weight:650; color:var(--accent); }
+  .pill { display:inline-block; font-size:12px; padding:1px 8px; border-radius:10px; background:var(--soft); color:var(--muted); }
+  .pill.term { background:var(--bad-soft); color:var(--bad); } .pill.open { background:var(--ok-soft); color:var(--ok); } .pill.warn { background:var(--warn-soft); color:var(--warn); }
+  dl { display:grid; grid-template-columns: 170px 1fr; gap:4px 10px; margin:12px 0 0; font-size:14px; }
+  dt { color:var(--muted); } dd { margin:0; }
+  .changed { background:#fff6cc; border-radius:4px; padding:0 4px; }
+  .path { font-size:13px; color:var(--muted); margin-top:10px; }
+  .result { margin-top:12px; padding:10px 12px; border-radius:8px; font-size:14px; }
+  .result.applied { background:var(--ok-soft); } .result.rejected { background:var(--bad-soft); } .result.ignored { background:var(--soft); } .result.break { background:var(--warn-soft); }
+  .result b { display:block; font-size:12px; text-transform:uppercase; letter-spacing:.04em; margin-bottom:2px; }
+  .result div + div { margin-top:6px; }
+  .btns { display:flex; flex-wrap:wrap; gap:6px; }
+  button { font:inherit; font-size:13px; padding:5px 10px; border:1px solid var(--line); border-radius:7px; background:#fff; cursor:pointer; color:var(--ink); }
+  button:hover { border-color:var(--accent); }
+  button.done { background:var(--soft); color:var(--muted); }
+  button.next { border-color:var(--accent); background:var(--accent-soft); }
+  select { font:inherit; font-size:13px; padding:4px 6px; border-radius:7px; border:1px solid var(--line); }
+  .group { margin-bottom:10px; } .group-label { font-size:12px; color:var(--muted); margin-bottom:3px; }
+  .tabs { display:flex; flex-wrap:wrap; gap:4px; border-bottom:1px solid var(--line); margin-bottom:12px; }
+  .tab { border:none; border-bottom:2px solid transparent; border-radius:0; padding:6px 10px; color:var(--muted); }
+  .tab.active { color:var(--accent); border-bottom-color:var(--accent); }
+  .steps { display:flex; flex-direction:column; gap:6px; align-items:flex-start; margin-top:10px; }
+  .scenario-desc p { margin:4px 0; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th, td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  tr.live td { background:var(--accent-soft); }
+  .log { font-size:13px; max-height:300px; overflow:auto; }
+  .log div { padding:3px 0; border-bottom:1px solid var(--line); }
+  .k { font-size:11px; font-weight:600; text-transform:uppercase; padding:0 5px; border-radius:4px; margin-right:6px; }
+  .k.applied { color:var(--ok); background:var(--ok-soft); } .k.rejected { color:var(--bad); background:var(--bad-soft); } .k.ignored { color:var(--muted); background:var(--soft); } .k.break { color:var(--warn); background:var(--warn-soft); }
+  .legend { font-size:13px; color:var(--muted); }
+  pre.diagram { font-size:13px; line-height:1.45; background:var(--soft); border-radius:8px; padding:12px 14px; overflow:auto; }
+  .entries { font-size:13px; margin:6px 0 0; padding-left:18px; }
+</style>
+</head>
+<body>
+<main>
+  <span class="tag">PROTOTYPE: throwaway, not production code</span>
+  <h1>Plumb payout state machine and bank rail simulator</h1>
+  <div class="intro">
+    <p><b>Question:</b> what states does a payout go through, which moves are legal, what does a payout hold do at each state, and how does a payout return (days after <i>paid</i>) put the money back? What does the simulated bank rail produce (accepted, rejected, paid, late, returned), on what timeline, and how does it stay deterministic?</p>
+    <p><b>The proposal to react to:</b> the same rules as the payment state machine. Things Plumb or a person asks for (<i>commands</i>) are <b>rejected</b> when illegal. Things the bank reports (<i>bank facts</i>) can't be rejected, because the money already moved: each one is applied, ignored (duplicate or late, the payout has already been through that state) or raised as a <b>reconciliation break</b>. Sending to the bank can time out, leaving a <i>send outcome unknown</i> state resolved only by asking the bank or resending with the same key (the payout id). Every posting is shown.</p>
+    <p class="legend">Assumed, decided elsewhere: postings from the chart of accounts; a credit back to a merchant pays down <i>due from merchant</i> first (ADR 0006); $10 minimum (ADR 0013). Not decided here: how the delay after capture limits the payout amount (its own ticket), so every run pays out the whole available balance. The merchant starts with $864 available. The clock counts business days only.</p>
+  </div>
+
+  <div class="grid">
+    <div>
+      <div class="panel" id="state"></div>
+      <h2>Event log</h2>
+      <div class="panel log" id="log"></div>
+    </div>
+    <div>
+      <div class="panel">
+        <div class="tabs" id="tabs"></div>
+        <div id="scenario"></div>
+      </div>
+      <h2>Free play</h2>
+      <div class="panel" id="freeplay"></div>
+    </div>
+  </div>
+
+  <h2>State diagram</h2>
+  <pre class="diagram">
+                  ┌─────────── hold, blocked bank account, or under $10 ──────────► skipped
+                  │
+ scheduled ── payout run ──► initiated ── send ──► sending ── bank accepted ──► sent ── bank paid ──► paid
+                                │  ▲                 │  ▲                         │                    │
+       hold placed or operator  │  │ bank: no record │  │ resend, same key        │ bank returned      │ bank returned
+                 cancel         ▼  │                 ▼  │                         ▼  (before paid)       ▼  (after paid)
+                            canceled └──────────  send unknown                  returned ◄──────────────┘
+                                                     │
+                     sending or send unknown ── bank rejected at submit ──► failed
+  </pre>
+  <p class="legend">Final: skipped, canceled, failed, returned. <i>Paid</i> is final for the merchant's money only once the return window has passed; a return arriving later is still applied, because the money is back.</p>
+
+  <h2>Transition table</h2>
+  <p class="legend">Rows for the current state are highlighted. * A credit back to available first pays down <i>due from merchant</i> (ADR 0006). <b>Anything not in this table:</b> a command is rejected and nothing changes; a bank fact is ignored if the payout has already been through the state it implies, otherwise it is a reconciliation break and nothing changes.</p>
+  <div class="panel"><table id="table"></table></div>
+
+  <h2>Bank rail simulator: behaviours</h2>
+  <p class="legend">Deterministic by default: each merchant's bank account in seed data has one behaviour, so a demo or test always runs the same way. Chaos mode (not built here) picks the behaviour per payout from a seeded random source, so a chaos run can be replayed from its seed. The rail reads the shared simulated clock.</p>
+  <div class="panel"><table id="rail"></table></div>
+</main>
+
+<script>
+// ---------------------------------------------------------------------------
+// Pure logic module: no DOM. dispatch(state, event, arg) -> { state, results }.
+// Amounts in cents. Clock counts business days (day 0 = Monday, week 1).
+// ---------------------------------------------------------------------------
+const PayoutMachine = (() => {
+  const MIN_PAYOUT = 1000;
+
+  const STATES = {
+    scheduled: 'Scheduled', initiated: 'Initiated (in transit, not yet at the bank)',
+    sending: 'Sending to the bank rail', send_unknown: 'Send outcome unknown',
+    sent: 'Sent (bank accepted)', paid: 'Paid', returned: 'Returned by the bank',
+    failed: 'Rejected by the bank at submit', canceled: 'Canceled', skipped: 'Skipped (carried forward)',
+  };
+  const TERMINAL = ['skipped', 'canceled', 'failed', 'returned'];
+
+  const CODES = {
+    R02: 'R02 account closed', R03: 'R03 no account / unable to locate account',
+    R04: 'R04 invalid account number', R16: 'R16 account frozen', R23: 'R23 credit refused by receiver',
+  };
+
+  // kind: command (can be rejected) | fact (bank report, never rejected) | system (clock, network)
+  const EVENTS = {
+    run_initiate:   ['command', 'Payout run', 'Initiate payout'],
+    send:           ['command', 'Payout sender', 'Send to bank rail'],
+    resend:         ['command', 'Sweeper', 'Resend with same key'],
+    query:          ['command', 'Sweeper', 'Ask bank for status'],
+    cancel:         ['command', 'Operator', 'Cancel payout'],
+    place_hold:     ['command', 'Merchant risk policy', 'Place payout hold'],
+    release_hold:   ['command', 'Merchant risk policy', 'Release payout hold'],
+    reconfirm:      ['command', 'Operator', 'Re-confirm bank account'],
+    new_run:        ['command', 'Payout scheduler', 'Schedule next payout run'],
+    settle:         ['command', 'PSP settlement', 'Settle $500 into available'],
+    refund:         ['command', 'Payer refund', 'Refund $300 on a settled payment'],
+    timeout:        ['system', 'Network', 'Send call timed out'],
+    advance:        ['system', 'Clock', 'Advance one business day'],
+    bank_accepted:  ['fact', 'Bank rail', 'Bank: accepted'],
+    bank_rejected:  ['fact', 'Bank rail', 'Bank: rejected at submit'],
+    bank_no_record: ['fact', 'Bank rail', 'Bank: no record of this payout'],
+    bank_paid:      ['fact', 'Bank rail', 'Bank: paid'],
+    bank_returned:  ['fact', 'Bank rail', 'Bank: returned'],
+  };
+  const FACT_IMPLIES = { bank_accepted: 'sent', bank_rejected: 'failed', bank_paid: 'paid', bank_returned: 'returned' };
+
+  // Bank account behaviours (seed data). Times are business days after the bank accepts.
+  const PROFILES = {
+    healthy:       { label: 'Healthy account', desc: 'Accepted at submit; paid on the next business day (the settlement date).' },
+    slow:          { label: 'Slow bank', desc: 'Accepted at submit; paid confirmation arrives 3 business days after sending, 2 days late.' },
+    closed:        { label: 'Closed account (return after paid)', desc: 'Accepted; paid next business day; R02 return 2 business days after paid.' },
+    no_account:    { label: 'No such account (return before paid)', desc: 'Accepted; R03 return arrives on the settlement date, instead of paid.' },
+    invalid:       { label: 'Invalid account number', desc: 'Rejected at submit with R04; nothing ever reaches the merchant.' },
+    timeout_got:   { label: 'Send times out, bank got it', desc: 'The send call times out but the bank recorded the payout; paid next business day after acceptance.' },
+    timeout_lost:  { label: 'Send times out, bank never got it', desc: 'The send call times out and the bank has no record; a resend reaches it.' },
+  };
+
+  function initial(profile = 'healthy', available = 86400) {
+    return {
+      day: 0, profile,
+      merchant: { available, inTransit: 0, due: 0, fbo: available, hold: false, account: 'verified' },
+      payout: newPayout(1, 0),
+      past: [],
+      bank: { received: false, acceptedDay: null, paidDay: null, paidSent: false, returnSent: false },
+    };
+  }
+  function newPayout(n, day) {
+    return { id: 'po_' + String(n).padStart(3, '0'), runDay: day, state: 'scheduled', amount: 0, history: ['scheduled'], reason: null, code: null };
+  }
+
+  const clone = (s) => JSON.parse(JSON.stringify(s));
+  const usd = (c) => '$' + (c / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  function move(s, to) { s.payout.state = to; s.payout.history.push(to); }
+
+  // A credit to the merchant (payout return or reversal) pays due from merchant first (ADR 0006).
+  function creditBack(s, amount, debitAccount, entries) {
+    const m = s.merchant;
+    const repay = Math.min(m.due, amount);
+    m.due -= repay; m.available += amount - repay;
+    entries.push(`Dr ${debitAccount} ${usd(amount)} / Cr available ${usd(amount - repay)}` + (repay ? `, Cr due from merchant ${usd(repay)}` : ''));
+    if (repay) { m.fbo -= repay; entries.push(`Dr operating cash ${usd(repay)} / Cr FBO cash ${usd(repay)} (recovery leaves FBO)`); }
+  }
+
+  // Hold placement runs under the same available-row lock as initiation, and cancels any
+  // initiated payout of the merchant in that transaction.
+  function cancelInitiated(s, why, entries) {
+    const p = s.payout, m = s.merchant;
+    m.inTransit -= p.amount;
+    move(s, 'canceled'); p.reason = why;
+    creditBack(s, p.amount, 'payouts in transit', entries);
+  }
+
+  function blockAccount(s) { s.merchant.account = 'blocked after a return'; }
+
+  // Bank rail: answers a submission. Pure: returns the events the rail produces.
+  function railOnSubmit(s, isResend) {
+    const b = s.bank;
+    if (s.profile === 'invalid') return [['bank_rejected', 'R04']];
+    if (s.profile === 'timeout_got' && !isResend && !b.received) { b.received = true; return [['timeout']]; }
+    if (s.profile === 'timeout_lost' && !isResend && !b.received) return [['timeout']];
+    b.received = true;
+    return [['bank_accepted']];
+  }
+  // Bank rail: what it reports on a given day for the current payout.
+  function railOnDay(s) {
+    const b = s.bank, out = [];
+    if (b.acceptedDay === null) return out;
+    const prof = s.profile;
+    if (prof === 'no_account') {
+      if (!b.returnSent && s.day >= b.acceptedDay + 1) { b.returnSent = true; out.push(['bank_returned', 'R03']); }
+      return out;
+    }
+    const lag = prof === 'slow' ? 3 : 1;
+    if (!b.paidSent && s.day >= b.acceptedDay + lag) { b.paidSent = true; b.paidDay = s.day; out.push(['bank_paid']); }
+    if (prof === 'closed' && b.paidSent && !b.returnSent && s.day >= b.paidDay + 2) { b.returnSent = true; out.push(['bank_returned', 'R02']); }
+    return out;
+  }
+
+  function applyOne(s, ev, arg) {
+    const kind = EVENTS[ev][0];
+    const p = s.payout, m = s.merchant, st = p.state;
+    const entries = [];
+    const ok = (msg, follow = []) => ({ outcome: 'applied', msg, entries, follow });
+    const reject = (msg) => ({ outcome: 'rejected', msg, entries: [], follow: [] });
+
+    if (kind === 'fact') {
+      const implied = FACT_IMPLIES[ev];
+      switch (ev) {
+        case 'bank_accepted':
+          if (st === 'sending' || st === 'send_unknown') {
+            move(s, 'sent'); s.bank.acceptedDay = s.day; s.bank.received = true;
+            return ok('The bank accepted the payout. Nothing posts: the money is still in the FBO account until the bank pays it.');
+          }
+          break;
+        case 'bank_rejected':
+          if (st === 'sending' || st === 'send_unknown') {
+            m.inTransit -= p.amount; move(s, 'failed'); p.code = arg; blockAccount(s);
+            creditBack(s, p.amount, 'payouts in transit', entries);
+            return ok(`The bank refused the payout at submit (${CODES[arg]}). The money goes back to available, and the merchant's bank account is blocked until an operator re-confirms it, so the next run doesn't send to it again.`);
+          }
+          break;
+        case 'bank_no_record':
+          if (st === 'send_unknown') {
+            move(s, 'initiated');
+            if (m.hold) {
+              cancelInitiated(s, 'payout hold placed while the send outcome was unknown', entries);
+              return ok('The bank never got the payout, so it is back to initiated, and the payout hold placed meanwhile cancels it at once. The money goes back to available.');
+            }
+            return ok('The bank never got the payout. Back to initiated: the sender sends it again (same key).');
+          }
+          if (['sent', 'paid', 'returned'].includes(st))
+            return { outcome: 'break', msg: 'The bank says it has no record of a payout it already accepted. Reconciliation break: nothing changes; a person investigates.', entries: [], follow: [] };
+          break;
+        case 'bank_paid':
+          if (st === 'sent') {
+            m.inTransit -= p.amount; m.fbo -= p.amount; move(s, 'paid');
+            entries.push(`Dr payouts in transit ${usd(p.amount)} / Cr FBO cash ${usd(p.amount)}`);
+            return ok('The bank paid the merchant: the money leaves the FBO account. Not final yet: a return can still arrive (most within 2 business days).');
+          }
+          break;
+        case 'bank_returned':
+          if (st === 'sent') {
+            m.inTransit -= p.amount; move(s, 'returned'); p.code = arg; blockAccount(s);
+            creditBack(s, p.amount, 'payouts in transit', entries);
+            return ok(`Returned before paid (${CODES[arg]}). The money never left the FBO account, so it moves straight from in transit back to available. Bank account blocked.`);
+          }
+          if (st === 'paid') {
+            m.fbo += p.amount; move(s, 'returned'); p.code = arg; blockAccount(s);
+            creditBack(s, p.amount, 'FBO cash', entries);
+            return ok(`Returned after paid (${CODES[arg]}). The money comes back into the FBO account and to the merchant's available balance. Bank account blocked. No invoice reopens (ADR 0005).`);
+          }
+          break;
+      }
+      if (implied && p.history.includes(implied))
+        return { outcome: 'ignored', msg: `The payout has already been ${STATES[implied].toLowerCase()}; a duplicate or late notice changes nothing.`, entries: [], follow: [] };
+      return { outcome: 'break', msg: `"${EVENTS[ev][2]}" contradicts what Plumb knows (payout is ${STATES[st].toLowerCase()}). Reconciliation break: nothing changes; a person investigates.`, entries: [], follow: [] };
+    }
+
+    switch (ev) {
+      case 'run_initiate': {
+        if (st !== 'scheduled') return reject(`Only a scheduled payout can be initiated; this one is ${STATES[st].toLowerCase()}.`);
+        // One transaction: SELECT ... FOR UPDATE on the merchant's available row, then read hold and account.
+        let why = null;
+        if (m.hold) why = 'payout hold';
+        else if (m.account !== 'verified') why = 'bank account blocked after a return';
+        else if (m.available < MIN_PAYOUT) why = `available ${usd(m.available)} is under the $10 minimum`;
+        if (why) { move(s, 'skipped'); p.reason = why; return ok(`Skipped: ${why}. Nothing posts; the money stays in available for the next run, and the reason is recorded.`); }
+        p.amount = m.available; m.available = 0; m.inTransit += p.amount; move(s, 'initiated');
+        entries.push(`Dr available ${usd(p.amount)} / Cr payouts in transit ${usd(p.amount)}`);
+        return ok(`Under the lock on the available balance row, no hold and a verified account, so the whole available balance (${usd(p.amount)}) moves to payouts in transit. The amount is fixed now.`);
+      }
+      case 'send': {
+        if (st !== 'initiated') return reject(`Only an initiated payout can be sent; this one is ${STATES[st].toLowerCase()}.`);
+        move(s, 'sending');
+        return ok('Sent to the bank rail with the payout id as the idempotency key.', railOnSubmit(s, false));
+      }
+      case 'resend': {
+        if (st !== 'send_unknown') return reject('Resending is only for a payout whose send outcome is unknown.');
+        move(s, 'sending');
+        return ok('Resent with the same key. If the bank already has it, it answers with the original payout, so the merchant is never paid twice.', railOnSubmit(s, true));
+      }
+      case 'query': {
+        if (st !== 'send_unknown') return reject('Asking the bank is for a payout whose send outcome is unknown.');
+        return ok('Asked the bank about this payout id.', [[s.bank.received ? 'bank_accepted' : 'bank_no_record']]);
+      }
+      case 'cancel': {
+        if (st === 'initiated') { cancelInitiated(s, 'canceled by an operator', entries); return ok('Canceled before it reached the bank. The money goes back to available.'); }
+        if (['sending', 'send_unknown', 'sent', 'paid'].includes(st)) return reject('The payout is at the bank, or may be. An ACH credit can\'t be recalled, so cancel is refused. (If the outcome is unknown, ask the bank first.)');
+        return reject(`Nothing to cancel: the payout is ${STATES[st].toLowerCase()}.`);
+      }
+      case 'place_hold': {
+        if (m.hold) return reject('A payout hold is already in place.');
+        m.hold = true;
+        if (st === 'initiated') { cancelInitiated(s, 'payout hold placed', entries); return ok('Hold placed. In the same transaction (same lock on the available row), the initiated payout is canceled and its money goes back to available.'); }
+        if (st === 'scheduled') return ok('Hold placed. The scheduled payout will be skipped when the run initiates it.');
+        if (st === 'sending' || st === 'send_unknown') return ok('Hold placed. The payout may already be at the bank, so it can\'t be canceled now. If the bank turns out to have no record, the hold cancels it then.');
+        return ok('Hold placed. This payout is already at the bank and goes on; the hold stops future payouts.');
+      }
+      case 'release_hold': {
+        if (!m.hold) return reject('There is no payout hold to release.');
+        m.hold = false; return ok('Hold released. The next run pays out as normal.');
+      }
+      case 'reconfirm': {
+        if (m.account === 'verified') return reject('The bank account is not blocked.');
+        m.account = 'verified'; return ok('An operator re-confirmed the merchant\'s bank account (recorded who and why). The next run can pay to it.');
+      }
+      case 'new_run': {
+        if (!TERMINAL.includes(st) && st !== 'paid') return reject('In this prototype the next run waits until the current payout is finished or paid (real runs overlap, one payout per merchant per run date).');
+        s.past.push({ id: p.id, state: p.state, amount: p.amount, reason: p.reason, code: p.code });
+        s.payout = newPayout(s.past.length + 1, s.day);
+        s.bank = { received: false, acceptedDay: null, paidDay: null, paidSent: false, returnSent: false };
+        return ok(`Next run scheduled: ${s.payout.id}. Nothing posts until it is initiated.`);
+      }
+      case 'settle': {
+        m.fbo += 50000;
+        creditBack(s, 50000, 'unsettled (settlement into FBO)', entries);
+        return ok('A $500 settlement lands in the FBO account and moves from unsettled to available (paying due from merchant first).');
+      }
+      case 'refund': {
+        const fromAvail = Math.min(m.available, 30000), short = 30000 - fromAvail;
+        m.available -= fromAvail; m.due += short;
+        entries.push(`Dr available ${usd(fromAvail)}` + (short ? `, Dr due from merchant ${usd(short)}` : '') + ` / Cr PSP clearing $300.00`);
+        if (short) entries.push(`Dr FBO cash ${usd(short)} / Cr operating cash ${usd(short)} (top-up), and the PSP nets the refund from FBO`);
+        m.fbo -= fromAvail;
+        return ok(short ? `A $300 refund. Available covers ${usd(fromAvail)}; the money in transit is never touched (ADR 0006), so ${usd(short)} becomes due from merchant.` : 'A $300 refund taken from available.');
+      }
+      case 'timeout': {
+        if (st !== 'sending') return reject('Only a send in progress can time out.');
+        move(s, 'send_unknown');
+        return ok('The send call timed out. Plumb can\'t tell whether the bank got the payout. The payout can\'t be canceled or sent with a new key; ask the bank or resend with the same key.');
+      }
+      case 'advance': {
+        s.day += 1;
+        return ok(`Clock moves to ${dayLabel(s.day)}.`, railOnDay(s));
+      }
+    }
+    return reject('Unknown event.');
+  }
+
+  function dispatch(state, ev, arg) {
+    const s = clone(state);
+    const results = [];
+    const queue = [[ev, arg]];
+    while (queue.length) {
+      const [e, a] = queue.shift();
+      const r = applyOne(s, e, a);
+      results.push({ ev: e, arg: a, ...r });
+      queue.push(...r.follow);
+    }
+    return { state: s, results };
+  }
+
+  function dayLabel(d) { return ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'][d % 5] + ' week ' + (Math.floor(d / 5) + 1); }
+
+  const TABLE = [
+    ['scheduled', 'Payout run: initiate', 'initiated', 'Dr available / Cr payouts in transit (whole eligible available)', 'One transaction, under SELECT … FOR UPDATE on the available balance row: read hold and account status, fix the amount'],
+    ['scheduled', 'Payout run: initiate, with a hold, a blocked account or under $10', 'skipped', 'none', 'Reason recorded; money stays in available for the next run'],
+    ['scheduled', 'Place payout hold', 'scheduled', 'none', 'The run will skip it'],
+    ['initiated', 'Send to bank rail', 'sending', 'none', 'Conditional update claims the payout; idempotency key = payout id'],
+    ['initiated', 'Place payout hold, or operator cancel', 'canceled', 'Dr payouts in transit / Cr available *', 'Hold placement takes the same available-row lock and cancels every initiated payout of the merchant in its transaction'],
+    ['sending', 'Send call timed out', 'send unknown', 'none', ''],
+    ['sending, send unknown', 'Bank: accepted', 'sent', 'none (money still in FBO)', ''],
+    ['sending, send unknown', 'Bank: rejected at submit (e.g. R04)', 'failed', 'Dr payouts in transit / Cr available *', 'Bank account blocked'],
+    ['send unknown', 'Ask bank for status', '(bank answers: accepted or no record)', 'none', ''],
+    ['send unknown', 'Bank: no record', 'initiated', 'none', 'Then: canceled at once if a hold was placed meanwhile, else sent again'],
+    ['send unknown', 'Resend with same key', 'sending', 'none', 'Bank dedupes on payout id: never paid twice'],
+    ['sent', 'Bank: paid', 'paid', 'Dr payouts in transit / Cr FBO cash', ''],
+    ['sent', 'Bank: returned (before paid)', 'returned', 'Dr payouts in transit / Cr available *', 'Bank account blocked'],
+    ['paid', 'Bank: returned (after paid)', 'returned', 'Dr FBO cash / Cr available *', 'Bank account blocked; no invoice reopens'],
+    ['sending … paid', 'Place payout hold', '(unchanged)', 'none', 'Stops future payouts only; an ACH credit can\'t be recalled'],
+  ];
+
+  return { initial, dispatch, STATES, TERMINAL, EVENTS, PROFILES, CODES, TABLE, usd, dayLabel };
+})();
+
+// ---------------------------------------------------------------------------
+// Page shell
+// ---------------------------------------------------------------------------
+const M = PayoutMachine;
+let S = M.initial();
+let prev = S;
+let lastResults = [];
+let log = [];
+let activeTab = 0, stepIdx = 0;
+
+const SCENARIOS = [
+  { title: 'Happy path', profile: 'healthy',
+    desc: '<p>A healthy account. The run moves the whole available balance into transit, the bank accepts the same day and pays on the next business day.</p><p>Watch: nothing posts at <i>sent</i>; the money leaves FBO only at <i>paid</i>. FBO cash always equals available + in transit.</p>',
+    steps: [['run_initiate'], ['send'], ['advance']] },
+  { title: 'Return after paid', profile: 'closed',
+    desc: '<p>The merchant closed their bank account. The payout is paid, then two business days later the bank returns it with R02.</p><p>Watch: the money comes back into FBO and to available; the bank account is blocked so the next run skips instead of sending to a closed account again, until an operator re-confirms it.</p>',
+    steps: [['run_initiate'], ['send'], ['advance'], ['advance'], ['advance'], ['new_run'], ['run_initiate'], ['reconfirm']] },
+  { title: 'Return before paid', profile: 'no_account',
+    desc: '<p>The account doesn\'t exist. The R03 return arrives on the settlement date, before any paid notice.</p><p>Watch: the posting differs from a return after paid, because the money never left FBO. Then a contradictory "paid" notice arrives: a reconciliation break.</p>',
+    steps: [['run_initiate'], ['send'], ['advance'], ['bank_paid']] },
+  { title: 'Hold after initiation', profile: 'healthy',
+    desc: '<p>The merchant risk policy places a payout hold after the run has initiated the payout but before it is sent.</p><p>Watch: the hold cancels the initiated payout in the same transaction and the money goes back to available. The next run is skipped with the reason "payout hold". Release the hold and the run after pays out.</p>',
+    steps: [['run_initiate'], ['place_hold'], ['new_run'], ['run_initiate'], ['release_hold'], ['new_run'], ['run_initiate'], ['send'], ['advance']] },
+  { title: 'Hold while send is unknown', profile: 'timeout_lost',
+    desc: '<p>The send call times out, and while the outcome is unknown the policy places a hold. Plumb can\'t cancel, because the bank may have it.</p><p>Watch: the sweeper asks the bank, the bank has no record, the payout goes back to initiated and the hold cancels it there.</p>',
+    steps: [['run_initiate'], ['send'], ['place_hold'], ['cancel'], ['query']] },
+  { title: 'Timeout, resend', profile: 'timeout_got',
+    desc: '<p>The send call times out but the bank did record the payout.</p><p>Watch: the sweeper resends with the same key; the bank answers with the original, so there is exactly one payout and one posting.</p>',
+    steps: [['run_initiate'], ['send'], ['resend'], ['advance']] },
+  { title: 'Rejected at submit', profile: 'invalid',
+    desc: '<p>The account number is invalid; the bank refuses the payout at submit with R04.</p><p>Watch: <i>failed</i>, not <i>returned</i>: it never reached the merchant\'s bank. Same reversal posting as a return before paid, and the account is blocked.</p>',
+    steps: [['run_initiate'], ['send']] },
+  { title: 'Duplicate, late notices', profile: 'healthy',
+    desc: '<p>The bank sends notices twice and out of order.</p><p>Watch: a second "paid" and a late "accepted" are ignored. A real return after paid still applies, a "paid" after that is ignored (already been paid), and "no record" for a payout the bank accepted is a break.</p>',
+    steps: [['run_initiate'], ['send'], ['advance'], ['bank_paid'], ['bank_accepted'], ['bank_returned', 'R23'], ['bank_paid'], ['bank_no_record']] },
+  { title: 'Illegal commands', profile: 'healthy',
+    desc: '<p>Try things that shouldn\'t be possible.</p><p>Watch: cancel at the bank is refused, initiating twice is refused, and a hold on a sent payout doesn\'t stop it.</p>',
+    steps: [['run_initiate'], ['run_initiate'], ['send'], ['cancel'], ['place_hold'], ['advance']] },
+  { title: 'Return repays debt', profile: 'closed',
+    desc: '<p>While the payout is in transit a $300 refund arrives. Available is $0 and in-transit money is never touched, so $300 becomes due from merchant. Then the payout is returned.</p><p>Watch: the return pays the $300 debt first; only $564 reaches available.</p>',
+    steps: [['run_initiate'], ['send'], ['refund'], ['advance'], ['advance'], ['advance']] },
+  { title: 'Under $10', profile: 'healthy', available: 500,
+    desc: '<p>The merchant has only $5 available.</p><p>Watch: the run is skipped with the reason recorded (carried forward). After a $500 settlement, the next run pays $505.</p>',
+    steps: [['run_initiate'], ['settle'], ['new_run'], ['run_initiate'], ['send'], ['advance']] },
+];
+
+function label(ev, arg) {
+  const e = M.EVENTS[ev];
+  return `${e[1]}: ${e[2]}${arg ? ' (' + M.CODES[arg] + ')' : ''}`;
+}
+
+function run(ev, arg) {
+  prev = S;
+  const { state, results } = M.dispatch(S, ev, arg);
+  S = state; lastResults = results;
+  results.forEach(r => log.unshift({ day: M.dayLabel(S.day), text: label(r.ev, r.arg), outcome: r.outcome, msg: r.msg }));
+  render();
+}
+
+function reset(profile, available) {
+  S = M.initial(profile, available); prev = S; lastResults = []; log = [];
+}
+
+function ch(a, b) { return a !== b ? ' class="changed"' : ''; }
+
+function renderState() {
+  const p = S.payout, pp = prev.payout, m = S.merchant, pm = prev.merchant;
+  const same = p.id === pp.id;
+  const cls = M.TERMINAL.includes(p.state) ? 'term' : (p.state === 'paid' || p.state === 'sent' ? 'open' : 'warn');
+  const ident = m.fbo === m.available + m.inTransit;
+  let h = `<div class="legend">Payout ${p.id}, run on ${M.dayLabel(p.runDay)}</div>
+    <div class="state-big">${M.STATES[p.state]}</div>
+    <span class="pill ${cls}">${M.TERMINAL.includes(p.state) ? 'final' : p.state === 'paid' ? 'paid, can still be returned' : 'in progress'}</span>
+    <dl>
+      <dt>Today</dt><dd${ch(S.day, prev.day)}>${M.dayLabel(S.day)}</dd>
+      <dt>Bank account behaviour</dt><dd>${M.PROFILES[S.profile].label}</dd>
+      <dt>Payout amount</dt><dd${same ? ch(p.amount, pp.amount) : ''}>${p.amount ? M.usd(p.amount) : 'not fixed until initiated'}</dd>
+      ${p.reason ? `<dt>Reason</dt><dd>${p.reason}</dd>` : ''}
+      ${p.code ? `<dt>Bank code</dt><dd>${M.CODES[p.code]}</dd>` : ''}
+    </dl>
+    <h3>Merchant</h3>
+    <dl>
+      <dt>Available</dt><dd${ch(m.available, pm.available)}>${M.usd(m.available)}</dd>
+      <dt>Payouts in transit</dt><dd${ch(m.inTransit, pm.inTransit)}>${M.usd(m.inTransit)}</dd>
+      <dt>Due from merchant</dt><dd${ch(m.due, pm.due)}>${M.usd(m.due)}</dd>
+      <dt>FBO cash (this merchant)</dt><dd${ch(m.fbo, pm.fbo)}>${M.usd(m.fbo)} <span class="pill ${ident ? 'open' : 'term'}">${ident ? '= available + in transit' : 'identity broken'}</span></dd>
+      <dt>Payout hold</dt><dd${ch(m.hold, pm.hold)}>${m.hold ? 'on hold' : 'none'}</dd>
+      <dt>Bank account</dt><dd${ch(m.account, pm.account)}>${m.account}</dd>
+    </dl>
+    <div class="path">Path: ${p.history.map(x => M.STATES[x].split(' (')[0].toLowerCase()).join(' → ')}</div>`;
+  if (S.past.length) h += `<div class="path">Earlier payouts: ${S.past.map(x => `${x.id} ${x.state}${x.amount ? ' ' + M.usd(x.amount) : ''}${x.reason ? ' (' + x.reason + ')' : ''}`).join('; ')}</div>`;
+  lastResults.forEach(r => {
+    h += `<div class="result ${r.outcome}"><b>${r.outcome === 'break' ? 'reconciliation break' : r.outcome}: ${label(r.ev, r.arg)}</b><div>${r.msg}</div>`;
+    if (r.entries.length) h += `<ul class="entries">${r.entries.map(e => `<li>${e}</li>`).join('')}</ul>`;
+    h += `</div>`;
+  });
+  document.getElementById('state').innerHTML = h;
+}
+
+function renderLog() {
+  document.getElementById('log').innerHTML = log.length ? log.map(l => `<div><span class="k ${l.outcome}">${l.outcome === 'break' ? 'break' : l.outcome}</span>${l.day}: ${l.text}</div>`).join('') : '<span class="legend">Nothing yet.</span>';
+}
+
+function renderTabs() {
+  document.getElementById('tabs').innerHTML = SCENARIOS.map((sc, i) => `<button class="tab ${i === activeTab ? 'active' : ''}" onclick="startScenario(${i})">${sc.title}</button>`).join('');
+  const sc = SCENARIOS[activeTab];
+  let h = `<div class="scenario-desc">${sc.desc}<p class="legend">Bank account: ${M.PROFILES[sc.profile].label}. ${M.PROFILES[sc.profile].desc}</p></div><div class="steps">`;
+  sc.steps.forEach((st, i) => {
+    const c = i < stepIdx ? 'done' : i === stepIdx ? 'next' : '';
+    h += `<button class="${c}" ${i === stepIdx ? '' : 'disabled'} onclick="doStep(${i})">${i + 1}. ${label(st[0], st[1])}</button>`;
+  });
+  h += `</div><p><button onclick="startScenario(${activeTab})">Restart this walkthrough</button></p>`;
+  document.getElementById('scenario').innerHTML = h;
+}
+
+function startScenario(i) { activeTab = i; stepIdx = 0; const sc = SCENARIOS[i]; reset(sc.profile, sc.available); render(); }
+function doStep(i) { if (i !== stepIdx) return; const st = SCENARIOS[activeTab].steps[i]; stepIdx++; run(st[0], st[1]); }
+
+function renderFree() {
+  const groups = [
+    ['Payout run and sender', ['new_run', 'run_initiate', 'send', 'cancel']],
+    ['Sweeper (send outcome unknown)', ['query', 'resend']],
+    ['Merchant risk policy and operator', ['place_hold', 'release_hold', 'reconfirm']],
+    ['Other money movements', ['settle', 'refund']],
+    ['Clock and network', ['advance', 'timeout']],
+    ['Bank facts, by hand (for duplicates and out-of-order notices)', ['bank_accepted', 'bank_no_record', 'bank_paid']],
+  ];
+  let h = `<div class="group"><div class="group-label">Merchant's bank account behaviour (resets)</div>
+    <select onchange="reset(this.value); render()">${Object.entries(M.PROFILES).map(([k, v]) => `<option value="${k}" ${k === S.profile ? 'selected' : ''}>${v.label}</option>`).join('')}</select>
+    <button onclick="reset(S.profile); render()">Reset</button></div>`;
+  groups.forEach(([g, evs]) => {
+    h += `<div class="group"><div class="group-label">${g}</div><div class="btns">${evs.map(e => `<button onclick="run('${e}')">${M.EVENTS[e][2]}</button>`).join('')}</div></div>`;
+  });
+  h += `<div class="group"><div class="group-label">Bank: returned / rejected, by hand</div><div class="btns">
+    ${Object.keys(M.CODES).map(c => `<button onclick="run('bank_returned','${c}')">Returned ${c}</button>`).join('')}
+    <button onclick="run('bank_rejected','R04')">Rejected at submit R04</button></div></div>`;
+  document.getElementById('freeplay').innerHTML = h;
+}
+
+function renderTable() {
+  const st = S.payout.state.replace('_', ' ');
+  document.getElementById('table').innerHTML = '<tr><th>From</th><th>Event</th><th>To</th><th>Posting</th><th>Notes</th></tr>' +
+    M.TABLE.map(r => `<tr class="${r[0].split(', ').includes(st) || (r[0] === 'sending … paid' && ['sending', 'send unknown', 'sent', 'paid'].includes(st)) ? 'live' : ''}"><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td><td>${r[4]}</td></tr>`).join('');
+  document.getElementById('rail').innerHTML = '<tr><th>Behaviour</th><th>What the rail does</th></tr>' +
+    Object.values(M.PROFILES).map(p => `<tr><td>${p.label}</td><td>${p.desc}</td></tr>`).join('');
+}
+
+function render() { renderState(); renderLog(); renderTabs(); renderFree(); renderTable(); }
+startScenario(0);
+</script>
+</body>
+</html>
