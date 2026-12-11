@@ -31,6 +31,7 @@ The per-merchant override is **not** a free-form override of every setting ([ADR
 ## Smaller rules
 
 - **Minimum payout.** An available balance under $10 is not paid out; it is carried forward to the next payout run.
+  - *Amended after [Payout state machine and bank rail simulator](https://github.com/stvijayanand/plumb/issues/32):* the run still creates the merchant's payout for that run date, which ends as *skipped* with its reason and posts nothing. The same applies to a payout hold or a blocked bank account, so every run leaves a record of why a merchant was or wasn't paid.
 - **Business days are weekdays only, with no holidays.** A known simplification: a real ACH calendar skips Federal Reserve holidays, so a real "T+2 business days" is sometimes longer than Plumb's. The same calendar serves every business-day rule in Plumb, including the 5-business-day due-from-merchant debit in ADR 0006.
 - **One clock.** The PSP simulator runs on the same simulated clock as the payout scheduler, for authorization expiry, settlement delay, ACH processing and return windows ([ADR 0008](0008-one-psp-interface-simulator-first.md)), and event timestamps are on it too ([ADR 0009](0009-transactional-outbox-to-kafka.md)). Advancing a day moves settlement, returns, reserve releases and payouts together.
 

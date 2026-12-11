@@ -72,6 +72,10 @@ _Avoid_: Pending balance
 The part of a merchant's payable from settled funds, and the only part eligible for payout.
 _Avoid_: Withdrawable balance, cleared balance, pending balance
 
+**Bank fact**:
+Something the bank rail reports as having already happened to a payout (accepted, rejected at submit, paid, returned, or no record), by notice or in answer to a status query. Like a PSP fact, it is applied, ignored or raised as a reconciliation break, never rejected.
+_Avoid_: Bank event, bank callback
+
 **Payout hold**:
 A block on a merchant's payouts, placed by the merchant risk policy, that keeps the available balance in the FBO account.
 _Avoid_: Freeze, payout block
