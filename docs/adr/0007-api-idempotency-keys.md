@@ -14,7 +14,7 @@ Every mutating Plumb API call carries an **idempotency key**, so a client that r
 | PSP | per-attempt PSP idempotency key | PSP call within an attempt | [payment state machine](https://github.com/stvijayanand/plumb/issues/12) |
 | Ledger | entry id derived from the business event | ledger event | [ADR 0004](0004-postgres-ledger-journal.md) |
 
-A payment keeps its API key across all its attempts; each attempt gets its own PSP key. Webhooks and other PSP facts skip the API layer: the state machine applies, ignores or raises them as reconciliation breaks.
+A payment keeps its API key across all its attempts; each attempt gets its own PSP keys, one per call: `<attempt id>:<operation>` (`authorize`, `capture`, `void`, `submit`, `cancel`), and `<refund id>:refund` for refunds. A resend after a timeout reuses that exact key. *(Amended by [Auth-path failure-mode table](https://github.com/stvijayanand/plumb/issues/22).)* Webhooks and other PSP facts skip the API layer: the state machine applies, ignores or raises them as reconciliation breaks.
 
 ## The rules
 
@@ -35,9 +35,11 @@ The handler commits progress in steps. Step one claims the key and inserts the p
 - *authorizing*, *capturing*, *submitting* or any *_unknown* state: resend with the **same** per-attempt PSP key, never start a new attempt.
 - any later state: build the response from the current payment and save it.
 
+A request that fails with a retryable 503 (a Postgres safety timeout before the PSP call, or in the post-PSP commit after its in-request retries) releases its lock by setting `locked_until = now()`, best effort, so a replay can take over at once; the 30 s expiry is the backstop. *(Amended by [Auth-path failure-mode table](https://github.com/stvijayanand/plumb/issues/22).)*
+
 The lock must outlast the risk budget plus the PSP client timeout (10 s) plus a margin. If a live request outlives it anyway, the PSP key and the ledger entry ids still prevent a double charge or double post. The lock only prevents duplicated work.
 
-Idempotency records are not swept: they finish on replay or expire. Payment progress must not depend on the client coming back, so a separate sweeper resolves payments stuck in an in-flight or unknown state longer than the lock, by status query or by resending with the same PSP key. It belongs to the reconciliation design.
+Idempotency records are not swept: they finish on replay or expire. Payment progress must not depend on the client coming back, so a separate sweeper resolves payments stuck in an in-flight or unknown state longer than the lock, by status query or by resending with the same PSP key. It resumes a payment stuck in *created* too, as a replay would: it asks the risk service again with the same attempt id and carries on. *(Amended by [Auth-path failure-mode table](https://github.com/stvijayanand/plumb/issues/22).)* It belongs to the reconciliation design.
 
 ## Considered options
 
