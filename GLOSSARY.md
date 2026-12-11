@@ -76,6 +76,10 @@ _Avoid_: Withdrawable balance, cleared balance, pending balance
 A block on a merchant's payouts, placed by the merchant risk policy, that keeps the available balance in the FBO account.
 _Avoid_: Freeze, payout block
 
+**Business day**:
+A weekday, Monday to Friday. Plumb's calendar has no bank holidays.
+_Avoid_: Banking day, working day
+
 ### Ledger
 
 **Pending entry**:
