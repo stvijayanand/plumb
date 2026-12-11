@@ -144,6 +144,14 @@ _Avoid_: Risk score, risk result, verdict
 What the platform acts on for one attempt: the risk decision, or the fallback when no decision arrived in time. It is set once and never changes.
 _Avoid_: Final decision, risk decision (when a fallback may have been used)
 
+**Rule set**:
+One fixed version of the payer risk rules, with their thresholds and actions and the score thresholds. Every risk decision names the rule set it was made under.
+_Avoid_: Rules config, policy version, ruleset (when meaning the merchant risk policy)
+
+**Reason code**:
+A stable code recording why a risk decision was made: one for each rule that fired, and one for the model's score band.
+_Avoid_: Decline code, reason, flag
+
 **Merchant risk policy**:
 The deterministic rules that set each merchant's risk reserve percentage and place payout holds, based on the merchant's refund rate, chargeback rate and account age.
 _Avoid_: Merchant scoring, merchant model, underwriting model
