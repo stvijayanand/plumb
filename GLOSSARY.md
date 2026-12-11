@@ -144,12 +144,20 @@ _Avoid_: Risk score, risk result, verdict
 What the platform acts on for one attempt: the risk decision, or the fallback when no decision arrived in time. It is set once and never changes.
 _Avoid_: Final decision, risk decision (when a fallback may have been used)
 
+**Fallback**:
+The risk outcome the platform sets for an attempt when the risk service gives no risk decision in time.
+_Avoid_: Fail-open, fail-closed, default decision
+
+**Fallback policy**:
+One fixed version of the mapping from payment method and amount to a fallback. Every fallback names the fallback policy it was set under.
+_Avoid_: Fail-open/closed rules, degraded rules
+
 **Rule set**:
 One fixed version of the payer risk rules, with their thresholds and actions and the score thresholds. Every risk decision names the rule set it was made under.
 _Avoid_: Rules config, policy version, ruleset (when meaning the merchant risk policy)
 
 **Reason code**:
-A stable code recording why a risk decision was made: one for each rule that fired, and one for the model's score band.
+A stable code recording why a risk outcome was reached: one for each rule that fired, one for the model's score band, or why the fallback was used.
 _Avoid_: Decline code, reason, flag
 
 **Merchant risk policy**:

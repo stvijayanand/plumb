@@ -21,7 +21,7 @@ Every attempt is scored by the risk service **before** the orchestrator calls th
 
 - **Budget:** risk decision p99 under 50 ms, measured server-side on the risk service's own span.
 - **Deadline:** the orchestrator waits at most 100 ms and does not retry within the request. A retry doubles the worst case and adds load to a service that is already slow.
-- **No answer by the deadline** means no decision. What happens then is the fallback, decided in [ADR: Fail-open vs fail-closed per rule](https://github.com/stvijayanand/plumb/issues/18).
+- **No answer by the deadline** means no decision. What happens then is the fallback, decided in [ADR 0012](0012-risk-fallback-by-payment-group.md).
 - **Shadow scoring stays off the response path.** The risk service replies with the live decision first, then scores shadow candidates on the same feature snapshot.
 
 ## One risk outcome per attempt
