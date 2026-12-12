@@ -2,7 +2,7 @@
 
 Payment orchestration, double-entry ledger and real-time risk decisioning for a B2B billing platform that collects invoice payments from payers on behalf of merchants.
 
-> **Status:** design complete; design doc v1 passed peer review (the Phase 1 gate). The repo holds the design doc ([`docs/design-doc.md`](docs/design-doc.md)), the ADRs ([`docs/adr/`](docs/adr/)), the domain model ([`GLOSSARY.md`](GLOSSARY.md)), the project outline (`Plumb-Outline.docx`) and agent tooling. No application code exists yet. Everything under Architecture, Tech stack and Roadmap is the **planned** design; where this README and the design doc differ, the design doc wins.
+> **Status:** design complete; design doc v1 passed peer review (the Phase 1 gate). The repo holds the design doc ([`docs/design-doc.md`](docs/design-doc.md)), the ADRs ([`docs/adr/`](docs/adr/)), the domain model ([`GLOSSARY.md`](GLOSSARY.md)), the project outline (`Plumb-Outline.docx`) and agent tooling, plus the Java build skeleton: a Gradle multi-project build, an empty `ledger` module, the Postgres role convention, a Docker Compose stack (Postgres only) and CI. No domain code exists yet. Everything under Architecture, Tech stack and Roadmap is the **planned** design; where this README and the design doc differ, the design doc wins.
 
 ---
 
@@ -57,7 +57,7 @@ The orchestrator owns every payment's state. Nothing moves until the risk servic
 
 | Layer | Technology | Why |
 | --- | --- | --- |
-| Payments core, ledger and payouts | Java 21+, Spring Boot | Default at banks, card networks and FinTechs; virtual threads suit I/O-heavy PSP calls |
+| Payments core, ledger and payouts | Java 21, Spring Boot 4 | Default at banks, card networks and FinTechs; virtual threads suit I/O-heavy PSP calls |
 | Primary store | PostgreSQL | Strong transactions and constraints |
 | Events | Apache Kafka (KRaft) | Outbox publishing, feature pipelines, audit stream |
 | Risk service | Python, FastAPI | Where fraud and risk ML teams work |
@@ -65,7 +65,7 @@ The orchestrator owns every payment's state. Nothing moves until the risk servic
 | Online features | Redis | Low-latency rolling counters in the auth path |
 | Offline data | Parquet, DuckDB | Cheap local analytics and training sets |
 | Observability | OpenTelemetry, Prometheus, Grafana | Traces across the auth path, SLO dashboards |
-| Testing | JUnit 5 + jqwik, Testcontainers, pytest, k6 | Invariants, real dependencies, load numbers |
+| Testing | JUnit + jqwik, Testcontainers, pytest, k6 | Invariants, real dependencies, load numbers |
 | Deploy | Docker Compose locally; Terraform on AWS (one on-demand instance, destroyed after each demo) | Cloud supports the project without being the story; `demo-up` / `demo-down` scripts keep cost guarded |
 
 ---
@@ -89,7 +89,7 @@ plumb/
   loadtest/        # k6 scenarios
 ```
 
-None of these directories exist yet. See [Repository layout](#repository-layout) for what is in the repo today.
+Of these, only `ledger/` (empty until [#59](https://github.com/stvijayanand/plumb/issues/59)) and `infra/postgres/` exist so far. See [Repository layout](#repository-layout) for what is in the repo today.
 
 ---
 
@@ -137,7 +137,7 @@ Five phases over 26 weeks. A phase starts only when the previous phase's gate is
 
 | Phase | Weeks | Build | Gate | Status |
 | --- | --- | --- | --- | --- |
-| 1. Foundations | 1–2 | Design doc v1, domain model, chart of accounts; monorepo, CI, Docker Compose stack; PSP simulator skeleton | Design doc reviewed by a peer or mentor | 🔄 In progress (design doc v1 reviewed, gate met; monorepo, CI, Compose stack and PSP simulator skeleton to build) |
+| 1. Foundations | 1–2 | Design doc v1, domain model, chart of accounts; monorepo, CI, Docker Compose stack; PSP simulator skeleton | Design doc reviewed by a peer or mentor | 🔄 In progress (design doc v1 reviewed, gate met; monorepo, CI and Compose stack (Postgres) built; PSP simulator skeleton to build) |
 | 2. Ledger + core | 3–8 | Double-entry ledger with database-enforced invariants; payment API, state machine, idempotency keys; transactional outbox to Kafka; PSP routing with health-based failover | Zero double postings under concurrent duplicate retries; property tests green | ⬜ |
 | 3. Risk decisions v1 | 9–13 | Risk API in the auth path with a latency budget; rules engine and Redis online features; decision log with reason codes and replay | p99 within budget under load; any past decision is replayable; fail-open/fail-closed ADR written | ⬜ |
 | 4. Model + review | 14–19 | Model trained on public fraud data, tracked in MLflow; shadow mode with champion vs challenger; review queue with capture holds and label feedback | Cost curve and chosen threshold published; shadow-vs-live report written | ⬜ |
@@ -161,6 +161,33 @@ Stretch goals, in rough order: chargeback and dispute lifecycle, multi-currency 
 | `.claude/skills/`, `.agents/skills/` | Agent skills used to work on this repo |
 | `skills-lock.json` | Pinned versions of the installed skills |
 | `CLAUDE.md` | Entry point for coding agents |
+| `settings.gradle.kts`, `gradle/`, `gradlew` | Gradle multi-project build; `gradle/libs.versions.toml` holds every dependency version |
+| `build-logic/` | The `plumb.java-conventions` plugin every Java module applies (Java 21 toolchain, Spring Boot BOM, compiler and test settings) |
+| `ledger/` | The double-entry ledger module (empty until [#59](https://github.com/stvijayanand/plumb/issues/59)) |
+| `test-support/` | Test fixtures shared by every module: a Testcontainers Postgres with the role convention applied |
+| `infra/postgres/init/` | The Postgres role convention, used by Docker Compose and by tests |
+| `compose.yaml` | Local development stack (Postgres only for now) |
+| `.github/workflows/build.yml` | CI: `./gradlew build` on every push and pull request |
+
+---
+
+## Build, test and run locally
+
+You need a JDK (17 or later) to run Gradle, and Docker for the tests. Gradle uses a local JDK 21 if it finds one, and downloads one otherwise.
+
+```sh
+./gradlew build          # compile and run every test (Testcontainers starts Postgres in Docker)
+docker compose up -d     # local Postgres on localhost:5432, database plumb
+```
+
+**Postgres roles.** [`infra/postgres/init/01-roles.sql`](infra/postgres/init/01-roles.sql) runs when the database is first created, both in Docker Compose and in every test container:
+
+| Role | Used by | Rights |
+| --- | --- | --- |
+| `plumb_migrator` | Flyway | Owns the `plumb` schema and every table in it |
+| `plumb_app` | The application | Owns nothing; each module's migrations grant it only what it needs |
+
+Because the app role owns no table, it can't grant itself back a right a migration revoked (design doc section 5). In tests, `PlumbPostgres.registerProperties` (in `test-support`) wires Spring's data source to `plumb_app` and Flyway to `plumb_migrator`. The passwords in the script are for local development and tests only. After changing the script, run `docker compose down -v` so it runs again.
 
 ---
 

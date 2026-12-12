@@ -24,3 +24,16 @@ hs_err_pid*
 replay_pid*
 
 *.docx
+# The Gradle wrapper jar is checked in, despite *.jar above
+!gradle/wrapper/gradle-wrapper.jar
+
+# Gradle
+.gradle/
+.kotlin/
+build/
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+out/
