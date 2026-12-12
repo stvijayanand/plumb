@@ -11,7 +11,7 @@ A merchant's payout cadence, delay after capture and risk reserve are **configur
 | Setting | Established merchant | New merchant (first 30 days) |
 | --- | --- | --- |
 | Cadence | Daily | Weekly |
-| Delay after capture | T+2 business days | T+7 days |
+| Delay after capture | T+2 business days | T+7 business days |
 | Risk reserve | 0% | 10% of each capture's net, released 30 days later |
 
 The values are illustrative, loosely based on common payment-platform behaviour; real platforms tune them by risk and contract.
@@ -46,8 +46,15 @@ The per-merchant override is **not** a free-form override of every setting ([ADR
 - **Consumer ACH return tail is not covered.** Plumb's payers are businesses, so the 60-day R10/R11 tail mostly doesn't apply, and a 30-day reserve wouldn't cover it anyway. No extra mechanism for it now.
 - **Bust-out exposure for new merchants** is bounded by what the T+7 delay and the 10% reserve still hold (ADR 0002).
 
+## Settled after this ADR
+
+*Amended after [Merchant risk policy thresholds and tier moves](https://github.com/stvijayanand/plumb/issues/34):*
+
+- **Kinds of day.** Delays after capture count business days: new merchants wait **T+7 business days**. Windows count calendar days: the 30-day new-merchant period, the 30-day reserve release and the policy's rate windows; a release falling on a weekend posts on the next business day.
+- **Graduation** happens at the first daily policy run on or after day 30 at which the merchant has normal escalation, at least 20 transactions, a refund rate under 5%, no chargebacks, no unauthorized ACH returns and no covered shortfall. Otherwise it stays new.
+- **No demotion.** The policy tightens a merchant through its escalation level instead ([ADR 0002](0002-merchant-risk-rules-policy.md)): elevated raises the reserve to 25%, held places a payout hold.
+- **The reserve percentage is fixed per capture** when its holdback posts. A change in escalation affects later captures only, and each holdback keeps its own 30-day release.
+
 ## Open, not decided here
 
-- **Thresholds, demotion and hold release** (the refund-rate and chargeback-rate values and their windows, how a merchant is demoted, how a payout hold is released) belong to [Merchant risk policy thresholds and tier moves](https://github.com/stvijayanand/plumb/issues/34).
-- **Whether "T+7 days" means calendar or business days** is also asked there. The 30-day reserve release and the 30-day new-merchant window are written as plain days too; Payout schedule and reserve configuration doesn't say which kind, so they should be settled with it.
 - **How the delay after capture is enforced against the available balance.** Settlement lands in available at T+1, and the worked postings pay out the whole available balance, so a T+2 (or T+7) delay needs a mechanism that keeps funds settled too recently out of a payout run. Not decided anywhere yet; raised as its own ticket, [How the payout delay after capture is enforced](https://github.com/stvijayanand/plumb/issues/51).

@@ -81,7 +81,7 @@ A block on a merchant's payouts, placed by the merchant risk policy, that keeps 
 _Avoid_: Freeze, payout block
 
 **Business day**:
-A weekday, Monday to Friday. Plumb's calendar has no bank holidays.
+A weekday, Monday to Friday. Plumb's calendar has no bank holidays. Delays after capture count business days; windows such as the 30-day reserve release count calendar days.
 _Avoid_: Banking day, working day
 
 ### Ledger
@@ -169,9 +169,17 @@ A stable code recording why a risk outcome was reached: one for each rule that f
 _Avoid_: Decline code, reason, flag
 
 **Merchant risk policy**:
-The deterministic rules that set each merchant's risk reserve percentage and place payout holds, based on the merchant's refund rate, chargeback rate and account age.
+The deterministic rules that move merchants between tiers and escalation levels, based on the merchant's account age, its refund, chargeback and payer ACH return rates, and events such as a covered shortfall, a written-off debt or a payout return.
 _Avoid_: Merchant scoring, merchant model, underwriting model
 
 **Merchant tier**:
-The class a merchant is placed in, new or established, that sets its default payout cadence, delay after capture and risk reserve. The merchant risk policy moves merchants between tiers.
+The class a merchant is placed in, new or established, that sets its default payout cadence, delay after capture and risk reserve. A new merchant graduates to established; there is no move back.
 _Avoid_: Merchant level, risk band, merchant plan
+
+**Escalation level**:
+How far the merchant risk policy has tightened a merchant beyond its tier: normal, elevated (a raised risk reserve) or held (a payout hold). Independent of the merchant tier.
+_Avoid_: Demotion, risk level, watchlist
+
+**Policy decision**:
+A recorded change to a merchant's tier or escalation level, made by the merchant risk policy or by an operator, with its reasons.
+_Avoid_: Policy action, risk event
