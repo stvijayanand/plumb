@@ -3,6 +3,8 @@ package plumb.ledger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.sql.SQLException;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
@@ -55,23 +57,30 @@ class DatabaseSetupTest {
 
     @Test
     void theAppRoleCannotCreateTablesInThePlumbSchema() {
-        assertThatThrownBy(() -> jdbc.execute("CREATE TABLE plumb.probe (id int)"))
-                .isInstanceOf(DataAccessException.class)
-                .hasMessageContaining("permission denied");
+        assertRefused(() -> jdbc.execute("CREATE TABLE plumb.probe (id int)"));
     }
 
     @Test
     void theAppRoleCannotCreateTablesInThePublicSchema() {
-        assertThatThrownBy(() -> jdbc.execute("CREATE TABLE public.probe (id int)"))
-                .isInstanceOf(DataAccessException.class)
-                .hasMessageContaining("permission denied");
+        assertRefused(() -> jdbc.execute("CREATE TABLE public.probe (id int)"));
     }
 
     @Test
     void theAppRoleHasNoRightsOnTablesItWasNotGranted() {
-        assertThatThrownBy(() -> jdbc.queryForList("SELECT * FROM plumb.flyway_schema_history"))
+        assertRefused(() -> jdbc.queryForList("SELECT * FROM plumb.flyway_schema_history"));
+    }
+
+    /** Postgres's SQLSTATE for insufficient_privilege. */
+    private static final String INSUFFICIENT_PRIVILEGE = "42501";
+
+    /** Asserts that Postgres refused the statement for lack of privilege, not for any other reason. */
+    private static void assertRefused(ThrowingCallable statement) {
+        assertThatThrownBy(statement)
                 .isInstanceOf(DataAccessException.class)
-                .hasMessageContaining("permission denied");
+                .cause()
+                .isInstanceOfSatisfying(
+                        SQLException.class,
+                        e -> assertThat(e.getSQLState()).isEqualTo(INSUFFICIENT_PRIVILEGE));
     }
 
     private String tableOwner(String table) {
