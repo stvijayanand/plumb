@@ -58,3 +58,4 @@ The per-merchant override is **not** a free-form override of every setting ([ADR
 ## Open, not decided here
 
 - **How the delay after capture is enforced against the available balance.** Settlement lands in available at T+1, and the worked postings pay out the whole available balance, so a T+2 (or T+7) delay needs a mechanism that keeps funds settled too recently out of a payout run. Not decided anywhere yet; raised as its own ticket, [How the payout delay after capture is enforced](https://github.com/stvijayanand/plumb/issues/51).
+  - *Decided in [How the payout delay after capture is enforced](https://github.com/stvijayanand/plumb/issues/51):* settlement credits a **maturing** sub-account, and a daily maturation run moves each capture's funds to available on its maturity date (capture date + the tier's delay in business days, fixed at capture) ([ADR 0014](0014-maturing-sub-account-enforces-payout-delay.md)).
