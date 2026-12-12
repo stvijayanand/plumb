@@ -33,7 +33,7 @@ The "for benefit of" bank account where funds owed to merchants are held, kept s
 _Avoid_: Platform cash, operating account
 
 **Merchant payable**:
-The amount the platform owes a merchant, split into an unsettled balance and an available balance. It never goes below zero: a shortfall the merchant can't cover becomes due from merchant.
+The amount the platform owes a merchant, split into an unsettled balance, a maturing balance and an available balance. It never goes below zero: a shortfall the merchant can't cover becomes due from merchant.
 _Avoid_: Merchant balance, wallet
 
 **Due from merchant**:
@@ -68,8 +68,16 @@ _Avoid_: Bounce, failed payout
 The part of a merchant's payable from captured payments that the PSP has not yet settled into the FBO account.
 _Avoid_: Pending balance
 
+**Maturing balance**:
+The part of a merchant's payable from settled funds whose maturity date has not yet arrived, so it is not yet eligible for payout.
+_Avoid_: Settled balance, delayed balance, pending balance
+
+**Maturity date**:
+The business day a capture's funds become eligible for payout: the capture's date plus its merchant tier's delay after capture, fixed when the capture posts.
+_Avoid_: Eligibility date, payout date, release date
+
 **Available balance**:
-The part of a merchant's payable from settled funds, and the only part eligible for payout.
+The part of a merchant's payable from settled funds past their maturity date, and the only part eligible for payout.
 _Avoid_: Withdrawable balance, cleared balance, pending balance
 
 **Bank fact**:
