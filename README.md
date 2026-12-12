@@ -2,7 +2,7 @@
 
 Payment orchestration, double-entry ledger and real-time risk decisioning for a B2B billing platform that collects invoice payments from payers on behalf of merchants.
 
-> **Status:** design complete, awaiting the Phase 1 review. The repo holds the design doc ([`docs/design-doc.md`](docs/design-doc.md)), the ADRs ([`docs/adr/`](docs/adr/)), the domain model ([`GLOSSARY.md`](GLOSSARY.md)), the project outline (`Plumb-Outline.docx`) and agent tooling. No application code exists yet. Everything under Architecture, Tech stack and Roadmap is the **planned** design; where this README and the design doc differ, the design doc wins.
+> **Status:** design complete; design doc v1 passed peer review (the Phase 1 gate). The repo holds the design doc ([`docs/design-doc.md`](docs/design-doc.md)), the ADRs ([`docs/adr/`](docs/adr/)), the domain model ([`GLOSSARY.md`](GLOSSARY.md)), the project outline (`Plumb-Outline.docx`) and agent tooling. No application code exists yet. Everything under Architecture, Tech stack and Roadmap is the **planned** design; where this README and the design doc differ, the design doc wins.
 
 ---
 
@@ -137,7 +137,7 @@ Five phases over 26 weeks. A phase starts only when the previous phase's gate is
 
 | Phase | Weeks | Build | Gate | Status |
 | --- | --- | --- | --- | --- |
-| 1. Foundations | 1–2 | Design doc v1, domain model, chart of accounts; monorepo, CI, Docker Compose stack; PSP simulator skeleton | Design doc reviewed by a peer or mentor | 🔄 In progress (design doc v1 written, awaiting review) |
+| 1. Foundations | 1–2 | Design doc v1, domain model, chart of accounts; monorepo, CI, Docker Compose stack; PSP simulator skeleton | Design doc reviewed by a peer or mentor | 🔄 In progress (design doc v1 reviewed, gate met; monorepo, CI, Compose stack and PSP simulator skeleton to build) |
 | 2. Ledger + core | 3–8 | Double-entry ledger with database-enforced invariants; payment API, state machine, idempotency keys; transactional outbox to Kafka; PSP routing with health-based failover | Zero double postings under concurrent duplicate retries; property tests green | ⬜ |
 | 3. Risk decisions v1 | 9–13 | Risk API in the auth path with a latency budget; rules engine and Redis online features; decision log with reason codes and replay | p99 within budget under load; any past decision is replayable; fail-open/fail-closed ADR written | ⬜ |
 | 4. Model + review | 14–19 | Model trained on public fraud data, tracked in MLflow; shadow mode with champion vs challenger; review queue with capture holds and label feedback | Cost curve and chosen threshold published; shadow-vs-live report written | ⬜ |

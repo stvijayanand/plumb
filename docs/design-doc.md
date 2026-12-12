@@ -1,7 +1,7 @@
 ---
-status: draft v1, for the Phase 1 review
+status: v1, accepted at the Phase 1 review
 date: 2026-12-11
-reviewers: one peer or mentor (the Phase 1 gate)
+reviewed: 2026-12-11, peer review (the Phase 1 gate)
 ---
 
 # Plumb design doc v1
