@@ -2,7 +2,7 @@
 
 Payment orchestration, double-entry ledger and real-time risk decisioning for a B2B billing platform that collects invoice payments from payers on behalf of merchants.
 
-> **Status:** early design. The repo holds the domain model ([`GLOSSARY.md`](GLOSSARY.md)), the project outline (`Plumb-Outline.docx`) and agent tooling. No application code exists yet. Everything under Architecture, Tech stack and Roadmap is the **planned** design.
+> **Status:** design complete, awaiting the Phase 1 review. The repo holds the design doc ([`docs/design-doc.md`](docs/design-doc.md)), the ADRs ([`docs/adr/`](docs/adr/)), the domain model ([`GLOSSARY.md`](GLOSSARY.md)), the project outline (`Plumb-Outline.docx`) and agent tooling. No application code exists yet. Everything under Architecture, Tech stack and Roadmap is the **planned** design; where this README and the design doc differ, the design doc wins.
 
 ---
 
@@ -35,13 +35,13 @@ The orchestrator owns every payment's state. Nothing moves until the risk servic
 
 | # | Component | Language | Responsibility |
 | --- | --- | --- | --- |
-| 1 | Payment orchestrator | Java | Explicit state machine (`created → risk_checked → authorized → captured → settled`, with declined, in_review, voided, refunded and failed branches). Idempotency keys on every write API. Unknown-outcome handling for PSP timeouts. Transactional outbox to Kafka. Health-based failover across two simulated PSPs. |
+| 1 | Payment orchestrator | Java | Explicit state machine, one transition table each for card and ACH, with an unknown-outcome state for every PSP call (see the design doc). Idempotency keys on every write API. Unknown-outcome handling for PSP timeouts. Transactional outbox to Kafka. Health-based failover across two simulated PSPs. |
 | 2 | Double-entry ledger | Java | Append-only journal where every entry's lines sum to zero. Corrections are reversing entries. Pending vs posted balances. Invariants enforced in the database and checked by property-based tests. |
-| 3 | Risk decision service | Python | Hard latency budget with per-rule fail-open or fail-closed policy. Rules engine plus one gradient-boosted model, combined into a decision with reason codes. Shadow mode. Every decision stored with inputs, model version and rule version so it can be replayed. |
+| 3 | Risk decision service | Python | Hard latency budget; when it doesn't answer in time, the orchestrator applies a versioned fallback policy by payment method and amount. Rules at launch, plus one gradient-boosted model after shadow mode,, combined into a decision with reason codes. Shadow mode. Every decision stored with inputs, model version and rule version so it can be replayed. |
 | 4 | Review queue and ops console | Python / TS | Transactions scored "review" stay authorized but not captured. Analysts decide against an SLA timer, with auto-void on expiry. Outcomes feed back as training labels. |
 | 5 | Reconciliation and monitoring | Python batch | Daily three-way match of ledger, orchestrator records and PSP settlement file. Breaks are classified and ticketed, not silently fixed. |
 | 6 | PSP simulator | Java | Deterministic by default, with a chaos mode: latency, timeout after success, duplicate and out-of-order webhooks, partial settlements. |
-| 7 | Payouts and merchant risk policy | Java | Payout lifecycle `scheduled → initiated → sent → paid`, with a `returned` branch that puts the money back in available. A simulated bank rail sends ACH-style transfers that can be paid, delayed, or returned days later (e.g. closed account); returns are the payout equivalent of a PSP timeout after success. The merchant risk policy is deterministic, not a model: thresholds on refund rate, chargeback rate and account age set each merchant's reserve percentage and trigger payout holds. It acts on the available balance, outside the auth path. Only settled funds are eligible for payout. Cadence, delay after capture and reserve are per-merchant configuration in a table, by merchant tier: new merchants weekly at T+7 days with a 10% reserve per capture released after 30 days, established merchants daily at T+2 business days with no reserve; the risk policy moves merchants between tiers. Payouts under $10 carry forward, business days are weekdays only, and the scheduler runs on a simulated clock so demos and tests can advance days. |
+| 7 | Payouts and merchant risk policy | Java | Payout lifecycle `scheduled → initiated → sent → paid`, with a `returned` branch that puts the money back in available. A simulated bank rail sends ACH-style transfers that can be paid, delayed, or returned days later (e.g. closed account); returns are the payout equivalent of a PSP timeout after success. The merchant risk policy is deterministic, not a model: thresholds on refund rate, chargeback rate and account age set each merchant's reserve percentage and trigger payout holds. It acts on the available balance, outside the auth path. Only settled funds are eligible for payout. Cadence, delay after capture and reserve are per-merchant configuration in a table, by merchant tier: new merchants weekly at T+7 business days with a 10% reserve per capture released after 30 days, established merchants daily at T+2 business days with no reserve; the risk policy moves merchants between tiers. Payouts under $10 carry forward, business days are weekdays only, and the scheduler runs on a simulated clock so demos and tests can advance days. |
 
 ### Design principles
 
@@ -125,18 +125,9 @@ The headline risk result is a **cost curve**, not an accuracy score: total busin
 
 ---
 
-## Planned ADRs
+## Design doc and ADRs
 
-Recorded in `docs/adr/` as each decision is made.
-
-| Decision | Alternatives |
-| --- | --- |
-| Ledger store | PostgreSQL vs a purpose-built ledger database such as TigerBeetle |
-| Risk check placement | Synchronous vs async with a post-auth hold |
-| Failure policy | Fail-open vs fail-closed, per rule |
-| Event publishing | Kafka with outbox vs direct publishing |
-| Launch scoring | Rules only vs rules plus model |
-| PSP abstraction | One interface: simulator first, Stripe test-mode adapter later |
+The design doc, [`docs/design-doc.md`](docs/design-doc.md), describes the whole system and links each fork's one-page ADR in [`docs/adr/`](docs/adr/) (ADRs 0001–0014: ledger sub-accounts, merchant risk policy, deployment, ledger store, FBO funds, negative balances, idempotency, PSP interface, outbox, risk placement, launch scoring, risk fallback, payout schedule, payout delay). Its last section lists the questions still open.
 
 ---
 
@@ -146,7 +137,7 @@ Five phases over 26 weeks. A phase starts only when the previous phase's gate is
 
 | Phase | Weeks | Build | Gate | Status |
 | --- | --- | --- | --- | --- |
-| 1. Foundations | 1–2 | Design doc v1, domain model, chart of accounts; monorepo, CI, Docker Compose stack; PSP simulator skeleton | Design doc reviewed by a peer or mentor | 🔄 In progress (domain model done) |
+| 1. Foundations | 1–2 | Design doc v1, domain model, chart of accounts; monorepo, CI, Docker Compose stack; PSP simulator skeleton | Design doc reviewed by a peer or mentor | 🔄 In progress (design doc v1 written, awaiting review) |
 | 2. Ledger + core | 3–8 | Double-entry ledger with database-enforced invariants; payment API, state machine, idempotency keys; transactional outbox to Kafka; PSP routing with health-based failover | Zero double postings under concurrent duplicate retries; property tests green | ⬜ |
 | 3. Risk decisions v1 | 9–13 | Risk API in the auth path with a latency budget; rules engine and Redis online features; decision log with reason codes and replay | p99 within budget under load; any past decision is replayable; fail-open/fail-closed ADR written | ⬜ |
 | 4. Model + review | 14–19 | Model trained on public fraud data, tracked in MLflow; shadow mode with champion vs challenger; review queue with capture holds and label feedback | Cost curve and chosen threshold published; shadow-vs-live report written | ⬜ |
@@ -164,7 +155,8 @@ Stretch goals, in rough order: chargeback and dispute lifecycle, multi-currency 
 | --- | --- |
 | `GLOSSARY.md` | The domain language: parties, money held, ledger and risk terms |
 | `Plumb-Outline.docx` | Project outline: scope, architecture, stack, build plan, metrics |
-| `docs/adr/` | Architecture decision records (created as decisions are made) |
+| `docs/design-doc.md` | Design doc v1 (RFC) |
+| `docs/adr/` | Architecture decision records |
 | `docs/agents/` | How coding agents use the issue tracker, triage labels and domain docs |
 | `.claude/skills/`, `.agents/skills/` | Agent skills used to work on this repo |
 | `skills-lock.json` | Pinned versions of the installed skills |
