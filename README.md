@@ -127,7 +127,7 @@ The headline risk result is a **cost curve**, not an accuracy score: total busin
 
 ## Design doc and ADRs
 
-The design doc, [`docs/design-doc.md`](docs/design-doc.md), describes the whole system and links each fork's one-page ADR in [`docs/adr/`](docs/adr/) (ADRs 0001–0014: ledger sub-accounts, merchant risk policy, deployment, ledger store, FBO funds, negative balances, idempotency, PSP interface, outbox, risk placement, launch scoring, risk fallback, payout schedule, payout delay). Its last section lists the questions still open.
+The design doc, [`docs/design-doc.md`](docs/design-doc.md), describes the whole system and links each fork's one-page ADR in [`docs/adr/`](docs/adr/) (ADRs 0001–0015: ledger sub-accounts, merchant risk policy, deployment, ledger store, FBO funds, negative balances, idempotency, PSP interface, outbox, risk placement, launch scoring, risk fallback, payout schedule, payout delay, simulated clock). Its last section lists the questions still open.
 
 ---
 

@@ -352,7 +352,7 @@ One `PspGateway` interface shaped by the state machine, not by any vendor; seale
 
 ### Schedule
 
-Cadence, delay after capture and risk reserve are configuration by merchant tier, read on a simulated clock shared with the PSP simulator ([ADR 0013](adr/0013-tiered-payout-schedule-on-simulated-clock.md)):
+Cadence, delay after capture and risk reserve are configuration by merchant tier, read on a simulated clock shared with the PSP simulator ([ADR 0013](adr/0013-tiered-payout-schedule-on-simulated-clock.md)). The Java core owns that clock and pushes each advance to the other processes ([ADR 0015](adr/0015-core-owns-the-simulated-clock.md)):
 
 | Setting | Established | New (first 30 days, until graduation) |
 | --- | --- | --- |
@@ -532,6 +532,7 @@ Each fork has its own ADR with the options and why they lost. The headline trade
 | Launch scoring | Rules first; most restrictive wins | Rules plus model from day one | No evidence the score fits Plumb's traffic; model can only tighten | [0011](adr/0011-rules-first-most-restrictive-wins.md) |
 | Risk service down | Fallback by payment group | Fail-open/closed per rule | No rule runs when the service is down | [0012](adr/0012-risk-fallback-by-payment-group.md) |
 | Payout timing | Tiered configuration on a simulated clock | Hard-coded; one global schedule; real time | Changes without deploys; demos and tests advance days | [0013](adr/0013-tiered-payout-schedule-on-simulated-clock.md) |
+| Simulated clock across processes | The Java core owns it in Postgres and pushes advances; frozen between advances; business time only | A clock service; a script with no owner; time ticking from an offset | No new service, survives restarts, drills replay exactly | [0015](adr/0015-core-owns-the-simulated-clock.md) |
 | Delay enforcement | Maturing sub-account | Delay the settlement posting; compute at payout | Keeps the FBO identity and a one-row eligibility read | [0014](adr/0014-maturing-sub-account-enforces-payout-delay.md) |
 
 ## 13. Deployment, cost and load testing
@@ -652,7 +653,7 @@ Nothing here blocks Phase 2's ledger and core work, except where marked. Each is
 | Decision | Where it lives |
 | --- | --- |
 | Domain vocabulary | [`GLOSSARY.md`](../GLOSSARY.md) |
-| ADRs 0001–0014 | [`docs/adr/`](adr/) |
+| ADRs 0001–0015 | [`docs/adr/`](adr/) |
 | Chart of accounts and worked postings | [ticket](https://github.com/stvijayanand/plumb/issues/3), [prototype](https://github.com/stvijayanand/plumb/blob/prototype/chart-of-accounts/ledger/PROTOTYPE-postings.html) |
 | Payment state machine | [ticket](https://github.com/stvijayanand/plumb/issues/12), [prototype](https://github.com/stvijayanand/plumb/blob/prototype/payment-state-machine/orchestrator/PROTOTYPE-payment-state-machine.html) |
 | Payout state machine and bank rail simulator | [ticket](https://github.com/stvijayanand/plumb/issues/32), [prototype](https://github.com/stvijayanand/plumb/blob/prototype/payout-state-machine/payouts/PROTOTYPE-payout-state-machine.html) |
