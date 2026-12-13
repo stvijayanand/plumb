@@ -92,6 +92,10 @@ _Avoid_: Freeze, payout block
 A weekday, Monday to Friday. Plumb's calendar has no bank holidays. Delays after capture count business days; windows such as the 30-day reserve release count calendar days.
 _Avoid_: Banking day, working day
 
+**Simulated clock**:
+Plumb's one source of business time, shared by every part of the system. It stands still until advanced, so a demo or test can jump days ahead. Latency, locks and retry delays are measured in real time instead.
+_Avoid_: Fake time, demo clock, system time
+
 ### Ledger
 
 **Pending entry**:
