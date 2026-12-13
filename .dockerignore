@@ -1,0 +1,13 @@
+# Docker build context is the repository root (psp-simulator/Dockerfile).
+# Keep it to what Gradle needs.
+.git
+.gradle
+.kotlin
+**/build
+.idea
+.vscode
+.claude
+.agents
+docs
+*.docx
+*.html

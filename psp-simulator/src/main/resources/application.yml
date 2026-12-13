@@ -1,0 +1,41 @@
+# Defaults for one PSP simulator instance. Docker Compose overrides the name,
+# port, webhook URL and secret per instance (SIMULATOR_NAME, SERVER_PORT,
+# SIMULATOR_WEBHOOK_URL, SIMULATOR_WEBHOOK_SECRET).
+spring:
+  application:
+    name: psp-simulator
+  jackson:
+    deserialization:
+      # An unknown field is a 400, so two bodies under one key can't differ unseen.
+      fail-on-unknown-properties: true
+  threads:
+    virtual:
+      # Timeout scenarios hold a request for the hang; virtual threads make that cheap.
+      enabled: true
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+simulator:
+  name: psp-a
+  # A Monday. Reset puts the clock back here.
+  clock-start: 2027-01-04T15:00:00Z
+  ach-processing-days: 2
+  # Longer than any client timeout Plumb uses.
+  hang: 30s
+  retry-after: 1s
+  webhook:
+    # Blank: facts are recorded (GET /admin/facts) and not delivered.
+    url: ""
+    # Dev-only.
+    secret: whsec_dev_only
+    max-deliveries: 8
+    initial-backoff: 1s
+    max-backoff: 5m
+    timeout: 5s

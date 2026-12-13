@@ -18,3 +18,4 @@ rootProject.name = "plumb"
 
 include("test-support")
 include("ledger")
+include("psp-simulator")
