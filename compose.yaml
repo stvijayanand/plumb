@@ -1,8 +1,21 @@
-# Local development stack. Postgres only for now; each spec adds the services
-# it needs (Kafka, Redis, ...).
+# Local development stack: Postgres and the two PSP simulator instances. Each
+# spec adds the services it needs (Kafka, Redis, ...).
 #
 # Roles and schema come from infra/postgres/init/01-roles.sql, which runs only
 # when the volume is empty. After changing it: docker compose down -v
+
+# Shared by psp-a and psp-b below.
+x-psp-simulator: &psp-simulator
+  build:
+    context: .
+    dockerfile: psp-simulator/Dockerfile
+  image: plumb/psp-simulator
+
+x-psp-simulator-healthcheck: &psp-simulator-healthcheck
+  interval: 5s
+  timeout: 5s
+  retries: 20
+
 services:
   postgres:
     # Keep in step with PlumbPostgres.IMAGE in the test-support module.
@@ -21,6 +34,35 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  # PSP A and PSP B (ADR 0008): one image, each instance with its own name,
+  # port, webhook URL and secret. See psp-simulator/README.md.
+  psp-a:
+    <<: *psp-simulator
+    environment:
+      SIMULATOR_NAME: psp-a
+      SERVER_PORT: 8081
+      # Where PSP A's facts are POSTed. Unset: recorded (GET /admin/facts), not delivered.
+      SIMULATOR_WEBHOOK_URL: ${PSP_A_WEBHOOK_URL:-}
+      SIMULATOR_WEBHOOK_SECRET: whsec_dev_only_psp_a
+    ports:
+      - "8081:8081"
+    healthcheck:
+      <<: *psp-simulator-healthcheck
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/actuator/health"]
+
+  psp-b:
+    <<: *psp-simulator
+    environment:
+      SIMULATOR_NAME: psp-b
+      SERVER_PORT: 8082
+      SIMULATOR_WEBHOOK_URL: ${PSP_B_WEBHOOK_URL:-}
+      SIMULATOR_WEBHOOK_SECRET: whsec_dev_only_psp_b
+    ports:
+      - "8082:8082"
+    healthcheck:
+      <<: *psp-simulator-healthcheck
+      test: ["CMD", "curl", "-fsS", "http://localhost:8082/actuator/health"]
 
 volumes:
   postgres-data:
