@@ -3,8 +3,10 @@ package plumb.ledger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -39,6 +41,12 @@ class TransactionsTest extends LedgerTestBase {
         assertThatThrownBy(() -> ledger.recordAuthorization(authorization))
                 .isInstanceOf(IllegalTransactionStateException.class);
         assertThatThrownBy(() -> ledger.recordVoid(paymentId))
+                .isInstanceOf(IllegalTransactionStateException.class);
+        assertThatThrownBy(() -> ledger.recordCapture(capture()))
+                .isInstanceOf(IllegalTransactionStateException.class);
+        assertThatThrownBy(() -> ledger.recordAchSucceeded(capture()))
+                .isInstanceOf(IllegalTransactionStateException.class);
+        assertThatThrownBy(() -> ledger.capture(paymentId))
                 .isInstanceOf(IllegalTransactionStateException.class);
         assertThatThrownBy(() -> ledger.openMerchantAccounts(newMerchantId()))
                 .isInstanceOf(IllegalTransactionStateException.class);
@@ -110,6 +118,50 @@ class TransactionsTest extends LedgerTestBase {
         } finally {
             holder.close();
         }
+    }
+
+    @Test
+    void aCaptureWaitsForTheHotBalanceRowsItPostsTo() throws Exception {
+        inTransaction(() -> ledger.recordAuthorization(authorization));
+        try (RowLockHolder holder = new RowLockHolder(Account.platformFeeRevenue())) {
+            CompletableFuture<Recorded> capture =
+                    CompletableFuture.supplyAsync(
+                            () -> inTransaction(() -> ledger.recordCapture(capture())));
+
+            assertBlocked(capture);
+
+            holder.release();
+            assertThat(capture.get(UNBLOCKED.toMillis(), TimeUnit.MILLISECONDS).outcome())
+                    .isEqualTo(Recorded.Outcome.POSTED);
+        }
+    }
+
+    @Test
+    void whenTheCallersTransactionRollsBackTheCaptureAndItsRecordAreGone() {
+        inTransaction(() -> ledger.recordAuthorization(authorization));
+
+        transactions.executeWithoutResult(
+                status -> {
+                    ledger.recordCapture(capture());
+                    status.setRollbackOnly();
+                });
+
+        assertThat(inTransaction(() -> ledger.capture(paymentId))).isEmpty();
+        Balance unsettled = inTransaction(() -> ledger.balance(Account.unsettled(merchantId)));
+        assertThat(unsettled.posted()).isZero();
+        assertThat(unsettled.pending()).isEqualTo(100_000);
+    }
+
+    private Capture capture() {
+        return new Capture(
+                paymentId,
+                merchantId,
+                "psp-a",
+                100_000,
+                4_000,
+                3_000,
+                LocalDate.parse("2026-12-16"),
+                new CaptureTerms(2, BigDecimal.ZERO));
     }
 
     private <T> T inOtherTransaction(java.util.function.Supplier<T> work) {

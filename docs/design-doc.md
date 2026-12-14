@@ -225,7 +225,7 @@ The ledger is a Postgres journal that copies TigerBeetle's data model, not Tiger
 A review of ADR 0004 asked the ledger section to settle these or list them as open. These follow from decisions already taken:
 
 - **Sign convention.** Merchant payable accounts (unsettled, maturing, available, risk reserve, payouts in transit) are liabilities and credit-normal: their balance is credits minus debits, and `CHECK (balance >= 0)` applies to that figure. Platform asset and expense accounts are debit-normal.
-- **No over-capture.** The payment state machine allows one capture per authorization, at most the authorized amount. The ledger enforces it too: a capture posts no more than its pending entry's amount, to the same accounts, checked under a `FOR UPDATE` lock on the pending entry. The remainder lapses, as with TigerBeetle's partial post.
+- **No over-capture.** The payment state machine allows one capture per authorization, at most the authorized amount. The ledger enforces it too: a capture posts no more than its pending entry's amount, to the same accounts. The remainder lapses, as with TigerBeetle's partial post. *Amended by [#72](https://github.com/stvijayanand/plumb/issues/72):* the check takes no lock on the pending entry. A pending entry is never changed, so its amount and accounts can be read without one, and if another entry closes it first, `UNIQUE (pending_entry_id)` stops the capture's insert. (A `FOR UPDATE` lock would also need `UPDATE` privilege on the journal, which the app role doesn't have.)
 - **Hardening for Phase 2:**
   - `REVOKE TRUNCATE` as well as `UPDATE` and `DELETE` on journal tables, because row-level triggers don't fire on `TRUNCATE`.
   - The app role doesn't own the journal tables, since an owner can grant itself back what was revoked.
@@ -236,6 +236,12 @@ Two more were settled with the ledger's first code ([#70](https://github.com/stv
 
 - **Balance limits apply to posted balances only.** `CHECK (balance >= 0)` is on the posted balance; pending entries never count against it.
 - **Pending legs skip the hot accounts' balance rows.** A pending entry writes its journal lines and updates the merchant's unsettled pending totals, but leaves the PSP clearing balance row alone, so the auth path takes no hot-row lock. The load tests' "before" curve measures this design.
+
+Settled with captures ([#72](https://github.com/stvijayanand/plumb/issues/72)):
+
+- **The caller gives the fees in cents.** A capture carries its platform fee and PSP fee, both on the captured amount, and the ledger records them as given: the PSP fee must match the PSP's own figure for PSP clearing to reconcile, so the ledger doesn't recompute it from a rate.
+- **Each capture has a capture record** beside its entry: payment, merchant, capture entry, the capture's business date (from the simulated clock, passed by the caller), its maturity date, its reserve percentage and where its money is now (unsettled at capture). The terms are fixed by privilege as well as by code: the app role may update only the location.
+- **Lock order.** A posting writes its entry, lines and capture record first, then takes `SELECT … FOR UPDATE` on every balance row it changes, in account-id order, then updates them.
 
 ## 6. Payments
 

@@ -3,9 +3,11 @@ package plumb.ledger;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -192,7 +194,27 @@ final class Journal {
         }
     }
 
-    /** Adds to the account's balance row, which locks it until the caller's transaction ends. */
+    /**
+     * Locks the balance rows with {@code SELECT ... FOR UPDATE}, in account-id order, until the
+     * caller's transaction ends.
+     */
+    void lockBalances(Collection<Long> accountIds) {
+        if (accountIds.isEmpty()) {
+            return;
+        }
+        jdbc.sql(
+                        """
+                        SELECT account_id FROM ledger_balance
+                        WHERE account_id IN (:accountIds)
+                        ORDER BY account_id
+                        FOR UPDATE
+                        """)
+                .param("accountIds", accountIds)
+                .query(Long.class)
+                .list();
+    }
+
+    /** Adds to the account's balance row, which the caller has locked. */
     void change(long accountId, BalanceChange change) {
         jdbc.sql(
                         """
@@ -262,5 +284,46 @@ final class Journal {
                 Optional.ofNullable(rs.getObject("expires_at", OffsetDateTime.class))
                         .map(OffsetDateTime::toInstant),
                 lines);
+    }
+
+    void insertCapture(CaptureRecord capture) {
+        jdbc.sql(
+                        """
+                        INSERT INTO ledger_capture
+                            (payment_id, merchant_id, entry_id, captured_on, maturity_date,
+                             reserve_percentage, location)
+                        VALUES (:paymentId, :merchantId, :entryId, :capturedOn, :maturityDate,
+                                :reservePercentage, :location)
+                        """)
+                .param("paymentId", capture.paymentId())
+                .param("merchantId", capture.merchantId())
+                .param("entryId", capture.captureEntry().value())
+                .param("capturedOn", capture.capturedOn())
+                .param("maturityDate", capture.maturityDate())
+                .param("reservePercentage", capture.reservePercentage())
+                .param("location", capture.location().name())
+                .update();
+    }
+
+    Optional<CaptureRecord> capture(String paymentId) {
+        return jdbc.sql(
+                        """
+                        SELECT payment_id, merchant_id, entry_id, captured_on, maturity_date,
+                               reserve_percentage, location
+                        FROM ledger_capture
+                        WHERE payment_id = :paymentId
+                        """)
+                .param("paymentId", paymentId)
+                .query(
+                        (rs, rowNumber) ->
+                                new CaptureRecord(
+                                        rs.getString("payment_id"),
+                                        rs.getString("merchant_id"),
+                                        new EntryId(rs.getObject("entry_id", UUID.class)),
+                                        rs.getObject("captured_on", LocalDate.class),
+                                        rs.getObject("maturity_date", LocalDate.class),
+                                        rs.getBigDecimal("reserve_percentage"),
+                                        CaptureRecord.Location.valueOf(rs.getString("location"))))
+                .optional();
     }
 }

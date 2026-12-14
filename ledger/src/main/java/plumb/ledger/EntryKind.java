@@ -11,5 +11,10 @@ public enum EntryKind {
      * Closes a pending entry and posts nothing. Its lines repeat the pending entry's, as a
      * TigerBeetle void transfer does, and count toward no balance.
      */
-    VOID
+    VOID,
+    /**
+     * A posted entry for a capture: the captured amount and both fees. It closes the
+     * authorization's pending entry when there is one; an ACH capture has none.
+     */
+    CAPTURE
 }
