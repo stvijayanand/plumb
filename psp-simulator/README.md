@@ -1,10 +1,10 @@
 # PSP simulator
 
-A PSP that misbehaves on demand, so the payment state machine, PSP routing and unknown-outcome handling can be built and tested ([ADR 0008](../docs/adr/0008-one-psp-interface-simulator-first.md), spec [#62](https://github.com/stvijayanand/plumb/issues/62)). It runs as a separate process with its own HTTP API, so timeouts and webhook delivery cross a real network hop. Docker Compose runs two instances, PSP A and PSP B, from one image.
+A PSP that misbehaves on demand, so the payment state machine, PSP routing and unknown-outcome handling can be built and tested ([ADR 0008](../docs/adr/0008-one-psp-interface-simulator-first.md), specs [#62](https://github.com/stvijayanand/plumb/issues/62) and [#66](https://github.com/stvijayanand/plumb/issues/66)). It runs as a separate process with its own HTTP API, so timeouts and webhook delivery cross a real network hop. Docker Compose runs two instances, PSP A and PSP B, from one image.
 
-The API is Plumb's own, shaped by `PspGateway`'s operations, not by any vendor's. Behaviour is deterministic: the happy path is the default, and failure scenarios are chosen by the test token a payment is created with (see [Scenario tokens](#scenario-tokens)). State is kept in memory, so a restart loses everything. To Plumb that looks like a PSP with no record.
+The API is Plumb's own, shaped by `PspGateway`'s operations, not by any vendor's. Behaviour is deterministic: the happy path is the default, and failure scenarios are chosen by the test token a payment is created with (see [Scenario tokens](#scenario-tokens)). On top of that, an opt-in [chaos profile](#chaos) injects faults at random from a seed, so a drill replays exactly. State is kept in memory, so a restart loses everything. To Plumb that looks like a PSP with no record.
 
-Chaos profiles, step-up, ACH returns, authorization expiry and daily settlement files are not built yet. They come in a later spec.
+Daily settlement files and PSP fees are not built yet. They come in a later spec (#67).
 
 ## Run
 
@@ -28,6 +28,12 @@ Each instance is configured under `simulator.*` (defaults in [`application.yml`]
 | `simulator.webhook.timeout` | | `5s` | How long one delivery waits for the receiver |
 | `simulator.clock-start` | | `2027-01-04T15:00:00Z` (a Monday) | Where the simulated clock starts and where a reset puts it back |
 | `simulator.ach-processing-days` | | `2` | Business days from an ACH submit or ACH refund to its success |
+| `simulator.ach-failure-days` | | `1` | Business days from an ACH submit to its failure, for a failing-debit token |
+| `simulator.ach-return-days` | | `2` | Business days from an ACH success to its return, or from an ACH refund's success to its failure |
+| `simulator.authorization-expiry` | | `7d` | How long a card authorization lasts if not captured or voided (calendar time) |
+| `simulator.step-up-timeout` | | `15m` | How long the PSP waits for the payer's step-up before giving up |
+| `simulator.clock-owner-url` | `SIMULATOR_CLOCKOWNERURL` | blank | The clock owner's `GET` clock URL ([ADR 0015](../docs/adr/0015-core-owns-the-simulated-clock.md)), answering `{"now": ...}`. Blank: the instance keeps its own clock |
+| `simulator.clock-owner-retry` | | `1s` | Wait between tries to reach the clock owner |
 | `simulator.hang` | | `30s` | How long a timeout or in-flight scenario holds the call; longer than any client timeout |
 | `simulator.retry-after` | | `1s` | The `Retry-After` of a 429 |
 
@@ -39,7 +45,7 @@ Amounts are integer cents, and the only currency is `USD`: anything else is a 40
 
 | Call | Body | Success |
 | --- | --- | --- |
-| `POST /v1/card/authorize` | `attemptId`, `amount`, `currency`, `cardToken` | 200 `authorized` |
+| `POST /v1/card/authorize` | `attemptId`, `amount`, `currency`, `cardToken`, optional `authenticate` | 200 `authorized`; with `authenticate: true`, 202 `awaiting_step_up` |
 | `POST /v1/card/capture` | `attemptId`, `amount`, `currency` | 200 `captured` |
 | `POST /v1/card/void` | `attemptId` | 200 `voided` |
 | `POST /v1/ach/submit` | `attemptId`, `amount`, `currency`, `bankAccountToken` | 202 `processing` |
@@ -57,6 +63,7 @@ Every other answer is `{psp, error, ...}`, and each maps onto exactly one of ADR
 | --- | --- |
 | `Completed(fact)` | 200 |
 | `Pending(fact)` | 202 (ACH processing, ACH refund pending) |
+| `ActionRequired(nextAction)` | 202 `{payment: {state: "awaiting_step_up"}, nextAction: "authenticate_payer"}`, with no fact |
 | `Declined(soft \| hard, pspCode)` | 402 `{error: "declined", decline: "soft" \| "hard", pspCode}` |
 | `Rejected(reason)` | 400 `{error: "invalid_request", reason}` for an invalid request; 409 `{error: "rejected", reason}` for a wrong state or a reused key |
 | `NotExecutedRetry(after)` | 429 `{error: "retry_later", reason: "rate_limited" \| "key_in_flight"}` with `Retry-After` in seconds |
@@ -66,7 +73,17 @@ Every other answer is `{psp, error, ...}`, and each maps onto exactly one of ADR
 ### Rules
 
 - **Card:** one capture, up to the authorized amount (`capture_exceeds_authorized`, `already_captured`). Void only before capture (`already_captured`, `payment_voided`). Refunds only after capture (`not_captured`): partial and repeated, up to the captured amount less earlier refunds (`refund_exceeds_captured`). They complete at once.
-- **ACH:** submit answers `processing`, and *debit succeeded* follows two whole business days later, at the same time of day (`ach-processing-days`): a Monday 15:00 submit succeeds Wednesday 15:00, a Friday 15:00 submit Tuesday 15:00, and a weekend submit counts from the start of Monday. Cancel works until the end of the submit business day; after that it's `too_late_to_cancel`. A refund needs a succeeded debit (`debit_not_succeeded`), must be for the full amount (`partial_refund_not_supported`) and is allowed once (`already_refunded`). It stays pending for the same processing period.
+- **Step-up:** an authorize with `authenticate: true` (and a token that doesn't decline) waits for the payer. The admin call `POST /admin/payments/{attemptId}/step-up` reports the payer's outcome: `passed` authorizes (*authorized*), `failed` fails the payment (*authentication failed*). With no outcome after `step-up-timeout` (15 minutes of simulated time), the PSP gives up with *authentication failed*. Capture and void wait for it (`awaiting_step_up`); after a failure they are `payment_failed`.
+- **Authorization expiry:** an authorization not captured or voided within `authorization-expiry` (7 days, counted from the authorization) expires with an *expired* fact. Capture and void are then `authorization_expired`.
+- **ACH:** submit answers `processing`, and *debit succeeded* follows two whole business days later, at the same time of day (`ach-processing-days`): a Monday 15:00 submit succeeds Wednesday 15:00, a Friday 15:00 submit Tuesday 15:00, and a weekend submit counts from the start of Monday. Cancel works until the end of the submit business day; after that it's `too_late_to_cancel`. A refund needs a succeeded debit (`debit_not_succeeded`), must be for the full amount (`partial_refund_not_supported`) and is allowed once (`already_refunded`). It stays pending for the same processing period. A returned debit can't be refunded (`debit_returned`); a failed one can't be canceled (`debit_failed`) or refunded (`debit_not_succeeded`).
+- **ACH failures and returns** come from [tokens](#bank-account-tokens). A failing debit fails `ach-failure-days` (1) business day after submit, before it would succeed; a returned debit succeeds as usual, then returns `ach-return-days` (2) business days later. Both facts carry the Nacha code as `pspCode` and its category as `returnCategory`:
+
+  | Code | Category |
+  | --- | --- |
+  | R01 | `insufficient_funds` |
+  | R02, R03, R04 | `other` |
+  | R10, R29 | `unauthorized` |
+
 - **Business days** are weekdays on the simulated clock, in UTC, with no holidays (glossary). Something that happens at a weekend belongs to the start of the following Monday.
 - **Other rejections:** `no_payment` (a mutating call for an attempt the PSP has never seen), `attempt_exists`, `refund_exists`, `payment_declined`, `already_voided`, `already_canceled`, `not_a_card_payment`, `not_an_ach_payment`.
 - **Capabilities:** card `{partialCapture: true, partialRefund: true, cancelWindow: "none"}`. ACH `{partialCapture: null, partialRefund: false, cancelWindow: "end_of_submit_business_day"}`, where `null` means the capability doesn't apply.
@@ -83,7 +100,7 @@ Per instance and per key:
 
 ## Webhooks
 
-Every change to a payment or refund produces one PSP fact. That includes changes that were also answered synchronously. The fact types are `authorized`, `captured`, `voided`, `debit_processing`, `debit_succeeded`, `canceled`, `refund_pending` and `refund_succeeded`.
+Every change to a payment or refund produces one PSP fact. That includes changes that were also answered synchronously. The fact types are `authorized`, `authentication_failed`, `captured`, `voided`, `expired`, `debit_processing`, `debit_succeeded`, `debit_failed`, `canceled`, `return`, `refund_pending`, `refund_succeeded` and `refund_failed`.
 
 ```json
 {"psp": "psp-a", "eventId": "evt_3", "type": "captured", "attemptId": "att_1", "pspReference": "pay_1",
@@ -91,13 +108,13 @@ Every change to a payment or refund produces one PSP fact. That includes changes
  "currency": "USD", "occurredAt": "2027-01-04T15:00:00Z"}
 ```
 
-`amount` is the size of this change. `paymentAmount`, `capturedAmount` and `refundedAmount` are the payment's totals after it, so a receiver can apply a fact without calling back. Refund facts also carry `refundId`, and their `pspReference` is the refund's. `occurredAt` is simulated time. Event ids are unique per instance and never repeat within a process, even across resets. Two instances number independently, so a fact is identified by `(psp, eventId)`.
+`amount` is the size of this change. *Debit failed* and *return* facts add `pspCode` (`R01`) and `returnCategory` (`insufficient_funds`). *Refund failed* puts the amount back: its `refundedAmount` no longer counts the refund. `paymentAmount`, `capturedAmount` and `refundedAmount` are the payment's totals after it, so a receiver can apply a fact without calling back. Refund facts also carry `refundId`, and their `pspReference` is the refund's. `occurredAt` is simulated time. Event ids are unique per instance and never repeat within a process, even across resets. Two instances number independently, so a fact is identified by `(psp, eventId)`.
 
 - **Signature:** the `Psp-Signature` header is `t=<unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `<t>.<body>` under the instance's secret, and `t` is the wall-clock time of the delivery.
 - **Delivery:** at least once. A delivery that isn't answered with a 2xx is retried with exponential backoff on wall-clock time, up to `max-deliveries`. After that the fact is marked undelivered.
 - **Reset:** a reset waits for a delivery in progress to finish, and drops every delivery still scheduled, so no fact from before a reset arrives after it.
-- **Order:** facts are delivered in fact order, except that a retried fact arrives late, and the out-of-order scenario forces disorder.
-- **Facts due later** (*debit succeeded*, ACH *refund succeeded*) are emitted when the simulated clock passes their due time.
+- **Order:** facts are delivered in fact order, except that a retried fact arrives late, and the out-of-order scenario (or chaos) forces disorder.
+- **Facts due later** (*authentication failed* on give-up, *expired*, *debit succeeded*, *debit failed*, *return*, ACH *refund succeeded* and *refund failed*) are emitted when the simulated clock passes their due time.
 
 ## Admin API
 
@@ -106,15 +123,42 @@ For tests, demos and drills. It is on the same port, under `/admin`.
 | Call | Does |
 | --- | --- |
 | `GET /admin/clock` | `{psp, now}` |
-| `POST /admin/clock/advance` `{"by": "P3D"}` | Moves the clock forward by an ISO-8601 duration |
-| `POST /admin/clock/set` `{"to": "2027-01-11T00:00:00Z"}` | Moves the clock to a later instant; an earlier one is a 409 |
-| `POST /admin/reset` | Clears payments, refunds, idempotency records and facts; the clock goes back to its start |
-| `GET /admin/facts` | Every fact since the last reset, in fact order, with its delivery: `sending`, `delivered`, `undelivered`, `held` or `not_sent` |
+| `POST /admin/clock/advance` `{"by": "P3D"}` | Moves the clock forward by an ISO-8601 duration. With a clock owner: 409 `clock_owned` |
+| `POST /admin/clock/set` `{"to": "2027-01-11T00:00:00Z"}` | Moves the clock to a later instant; an earlier one is a 409. With a clock owner: 409 `clock_owned` |
+| `POST /admin/clock/push` `{"to": "..."}` | The owner's push. Moves the clock to `to`, or, if the clock is already there or later, changes nothing |
+| `POST /admin/payments/{attemptId}/step-up` `{"outcome": "passed" \| "failed"}` | The payer's step-up outcome. 409 `not_awaiting_step_up`, 404 `no_record` |
+| `GET /admin/chaos` | `{psp, chaos}`: the profile in force, or `null` |
+| `PUT /admin/chaos` | Sets the [chaos profile](#chaos) |
+| `DELETE /admin/chaos` | Turns chaos off |
+| `POST /admin/reset` | Clears payments, refunds, idempotency records, facts and the chaos profile; the clock goes back to its start (with an owner: to the owner's time) |
+| `GET /admin/facts` | Every fact since the last reset, in fact order, with its delivery: `sending`, `delivered`, `undelivered`, `held`, `not_sent` or `dropped` |
 | `GET /admin/facts/undelivered` | The facts whose delivery gave up |
 
-Moving the clock applies every change that fell due on the way, in time order and each at its own time, and delivers their facts. The clock never moves backwards.
+Moving the clock applies every change that fell due on the way, in time order and each at its own time, and delivers their facts. A change can schedule the next one (a success schedules its return), and one move applies both if both fall due. The clock never moves backwards. Every move (advance, set, push) answers `{psp, now, emittedEventIds}`: the event ids of the facts it emitted, in order.
 
-Until "one clock" across processes is decided (ADR 0013, see #62's further notes), each instance's clock is advanced through its own admin API. Whoever advances time advances both instances.
+### One clock
+
+[ADR 0015](../docs/adr/0015-core-owns-the-simulated-clock.md): the Java core owns simulated time. An instance with `clock-owner-url` set asks the owner for the time when it starts and after a reset, retrying every `clock-owner-retry` until the owner answers, and applies everything that fell due on the way. After that the owner pushes each advance. The instance refuses direct advances, so it can't run ahead. A push for a time it has passed is acknowledged and changes nothing, so the owner can retry a push safely. The push's `emittedEventIds` let the owner wait until those facts reach its inbox before running the day's jobs.
+
+With no owner (the default, and how the simulator's own tests run) the instance keeps its own clock and admin API.
+
+### Chaos
+
+`PUT /admin/chaos` sets the profile. Absent fields are 0 or false:
+
+```json
+{"seed": 42, "latencyRate": 0.2, "latency": "PT2S",
+ "timeoutAfterSuccessRate": 0.05, "errorWithEffectRate": 0.05, "errorWithoutEffectRate": 0.05,
+ "dropWebhookRate": 0.02, "duplicateWebhookRate": 0.05, "outOfOrderWebhookRate": 0.05}
+```
+
+- **Call faults** fire, like scenario failures, on the first call for a PSP idempotency key only: a resend gets the true outcome. Latency delays the answer; the other three are the scenario failures of the same names. The three fault rates are exclusive and must add up to at most 1.
+- **Webhook faults** apply per fact: dropped (recorded as `dropped`, never sent), duplicated (sent twice with one event id) or held until the payment's next fact. These rates must add up to at most 1 too.
+- **Replay:** a generator seeded by `seed` makes two draws on every first call (latency, then fault) and one on every fact, whatever the outcome. So the same seed and the same calls in the same order give the same faults.
+- **Scenario tokens take priority:** a token's failure on an operation replaces chaos's call fault, and a webhook token replaces chaos's webhook fault. The draws still happen, so the rest of the sequence doesn't shift.
+- **"PSP A all timeouts":** `PUT /admin/chaos {"allTimeouts": true}` on PSP A takes it down in one call. Every PSP API call, queries included, hangs for `hang` and does nothing. `DELETE /admin/chaos` brings it back.
+
+Chaos combines with the tokens that fix no failure, such as `bank_debit_failed_r01` with a timeout on submit or a 5xx without effect on cancel, so a debit can fail while Plumb is still submitting or canceling.
 
 ## Scenario tokens
 
@@ -151,6 +195,10 @@ Token strings are an API: once published, they don't change meaning. In code the
 | `bank_5xx_with_effect_on_<op>` | As the card token |
 | `bank_rate_limited_on_<op>` | As the card token |
 | `bank_in_flight_on_<op>` | As the card token |
+
+| `bank_debit_failed_<code>` | The debit fails `ach-failure-days` business days after submit, with *debit failed* and the code. `<code>` is `r01`, `r02`, `r03`, `r04`, `r10` or `r29` |
+| `bank_returned_<code>` | The debit succeeds, then is returned `ach-return-days` business days later, with *return* and the code |
+| `bank_refund_failed_after_success` | The debit succeeds; an ACH refund on it succeeds, then fails `ach-return-days` business days later with *refund failed* |
 
 `<op>` is `submit`, `cancel` or `refund`.
 

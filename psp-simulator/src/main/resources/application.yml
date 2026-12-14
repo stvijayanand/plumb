@@ -27,6 +27,17 @@ simulator:
   # A Monday. Reset puts the clock back here.
   clock-start: 2027-01-04T15:00:00Z
   ach-processing-days: 2
+  # A failing debit fails this many business days after submit (before it would succeed).
+  ach-failure-days: 1
+  # A return, or a refund failure, comes this many business days after the success.
+  ach-return-days: 2
+  # Calendar time, as card networks count it.
+  authorization-expiry: 7d
+  step-up-timeout: 15m
+  # ADR 0015: the owner's clock URL, answering {"now": ...}. Blank: this
+  # instance keeps its own clock, advanced through its own admin API.
+  clock-owner-url: ""
+  clock-owner-retry: 1s
   # Longer than any client timeout Plumb uses.
   hang: 30s
   retry-after: 1s

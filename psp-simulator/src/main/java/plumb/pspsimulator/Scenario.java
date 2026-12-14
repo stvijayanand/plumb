@@ -16,8 +16,9 @@ import java.util.Optional;
  * @param method the payment method the token belongs to
  * @param behaviour what happens
  * @param operation the operation the behaviour applies to, or null if it applies to the payment
+ * @param returnCode the Nacha code of a failing or returned debit, else null
  */
-record Scenario(String token, Method method, Behaviour behaviour, Operation operation) {
+record Scenario(String token, Method method, Behaviour behaviour, Operation operation, AchReturnCode returnCode) {
 
     enum Behaviour {
         /** The happy path. */
@@ -39,7 +40,13 @@ record Scenario(String token, Method method, Behaviour behaviour, Operation oper
         /** The operation answers 429 with a Retry-After, having done nothing. */
         RATE_LIMITED(true),
         /** The operation stays in flight for the hang, then is applied and answers normally. */
-        IN_FLIGHT(true);
+        IN_FLIGHT(true),
+        /** The ACH debit fails before it would succeed, with a return code. A true outcome. */
+        DEBIT_FAILS(false),
+        /** The ACH debit succeeds, then is returned with a return code. A true outcome. */
+        RETURNED_AFTER_SUCCESS(false),
+        /** An ACH refund on the payment succeeds, then fails. A true outcome. */
+        REFUND_FAILS_AFTER_SUCCESS(false);
 
         /** A failure fires on the first call for a PSP idempotency key only. */
         final boolean failure;
@@ -59,6 +66,14 @@ record Scenario(String token, Method method, Behaviour behaviour, Operation oper
                 add("card_soft_decline", method, Behaviour.SOFT_DECLINE, Operation.AUTHORIZE);
                 add("card_hard_decline", method, Behaviour.HARD_DECLINE, Operation.AUTHORIZE);
             }
+            if (method == Method.ACH) {
+                for (AchReturnCode code : AchReturnCode.values()) {
+                    String c = code.name().toLowerCase(java.util.Locale.ROOT);
+                    add("bank_debit_failed_" + c, method, Behaviour.DEBIT_FAILS, null, code);
+                    add("bank_returned_" + c, method, Behaviour.RETURNED_AFTER_SUCCESS, null, code);
+                }
+                add("bank_refund_failed_after_success", method, Behaviour.REFUND_FAILS_AFTER_SUCCESS, null);
+            }
             add(prefix + "duplicate_webhooks", method, Behaviour.DUPLICATE_WEBHOOKS, null);
             add(prefix + "out_of_order_webhooks", method, Behaviour.OUT_OF_ORDER_WEBHOOKS, null);
             for (Operation op : Operation.values()) {
@@ -76,7 +91,12 @@ record Scenario(String token, Method method, Behaviour behaviour, Operation oper
     }
 
     private static void add(String token, Method method, Behaviour behaviour, Operation operation) {
-        CATALOGUE.put(token, new Scenario(token, method, behaviour, operation));
+        add(token, method, behaviour, operation, null);
+    }
+
+    private static void add(
+            String token, Method method, Behaviour behaviour, Operation operation, AchReturnCode code) {
+        CATALOGUE.put(token, new Scenario(token, method, behaviour, operation, code));
     }
 
     /** The scenario of a token of the given method, if the token is in the catalogue. */
