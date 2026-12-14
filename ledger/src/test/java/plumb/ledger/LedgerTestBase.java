@@ -1,0 +1,62 @@
+package plumb.ledger;
+
+import java.util.UUID;
+import java.util.function.Supplier;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.SpringBootConfiguration;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
+import plumb.testsupport.PlumbPostgres;
+
+/**
+ * The ledger module as a caller sees it: a Spring application that imports {@link
+ * LedgerConfiguration}, against the shared Postgres container. Tests call only the {@link Ledger}
+ * interface, each inside its own transaction, as the ledger's callers do.
+ */
+@SpringBootTest(
+        classes = LedgerTestBase.TestApplication.class,
+        properties = "plumb.ledger.authorization-grace-period=PT30M")
+abstract class LedgerTestBase {
+
+    @SpringBootConfiguration
+    @EnableAutoConfiguration
+    @Import(LedgerConfiguration.class)
+    static class TestApplication {}
+
+    @DynamicPropertySource
+    static void postgres(DynamicPropertyRegistry registry) {
+        PlumbPostgres.registerProperties(registry);
+    }
+
+    @Autowired Ledger ledger;
+    @Autowired TransactionTemplate transactions;
+
+    /** Runs the work in a transaction of its own, which commits unless the work throws. */
+    <T> T inTransaction(Supplier<T> work) {
+        return transactions.execute(status -> work.get());
+    }
+
+    void inTransaction(Runnable work) {
+        transactions.executeWithoutResult(status -> work.run());
+    }
+
+    /** A merchant no other test uses, so tests sharing the database don't see each other. */
+    static String newMerchantId() {
+        return "merchant-" + UUID.randomUUID();
+    }
+
+    /** A merchant whose accounts are open. */
+    String openMerchant() {
+        String merchantId = newMerchantId();
+        inTransaction(() -> ledger.openMerchantAccounts(merchantId));
+        return merchantId;
+    }
+
+    static String newPaymentId() {
+        return "pay-" + UUID.randomUUID();
+    }
+}

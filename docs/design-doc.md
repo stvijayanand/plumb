@@ -216,7 +216,7 @@ The ledger is a Postgres journal that copies TigerBeetle's data model, not Tiger
 
 - Pending entries are closed by post or void entries that name them, once only (`UNIQUE (pending_entry_id)`). A pending entry carries `expires_at` (the PSP's authorization expiry plus a grace period), and a job voids it when it lapses. The PSP, not the ledger, decides expiry: a capture the PSP confirms after the void still posts, and raises a reconciliation break.
 - The journal is append-only. Entry ids are idempotency keys derived from the business event (`payment:<id>:capture`, `refund:<refund id>`, `payout:<payout id>`, `settlement:<line id>:<merchant id>`); the same id with a different payload is an error.
-- Each account has a balance row with pending and posted totals, updated in the posting's transaction. Postings lock the rows they touch with `SELECT … FOR UPDATE` in account-id order.
+- Each account has a balance row with pending and posted totals, updated in the posting's transaction. Postings lock the rows they touch with `SELECT … FOR UPDATE` in account-id order. Pending legs skip the hot accounts' balance rows: authorization, void and expiry update unsettled's pending totals but neither update nor lock PSP clearing's row, whose pending figure is computed from the journal.
 - Fee revenue and PSP clearing are single hot rows in Phase 2, on purpose. The fix is chosen from load-test data (section 13).
 - Posting logic lives only in the Java ledger module; the database enforces invariants as a backstop. No stored procedures.
 
@@ -232,7 +232,10 @@ A review of ADR 0004 asked the ledger section to settle these or list them as op
   - The zero-sum trigger also rejects entries with fewer than two lines.
   - A posting takes its hot-row locks as late as possible in the transaction, after the payment state update and the outbox row are prepared, because row locks are held until commit.
 
-Two choices remain open and are in section 15: whether pending debits count against a balance limit, and whether pending legs touch the hot accounts' balance rows at all.
+Two more were settled with the ledger's first code ([#70](https://github.com/stvijayanand/plumb/issues/70), amending ADR 0004):
+
+- **Balance limits apply to posted balances only.** `CHECK (balance >= 0)` is on the posted balance; pending entries never count against it.
+- **Pending legs skip the hot accounts' balance rows.** A pending entry writes its journal lines and updates the merchant's unsettled pending totals, but leaves the PSP clearing balance row alone, so the auth path takes no hot-row lock. The load tests' "before" curve measures this design.
 
 ## 6. Payments
 
@@ -604,8 +607,6 @@ Nothing here blocks Phase 2's ledger and core work, except where marked. Each is
 
 ### Ledger (settle before Phase 2 coding)
 
-- **Do pending debits count against a balance limit**, as in TigerBeetle? It doesn't matter for unsettled (the pending leg is a credit). It should be explicit for risk reserve and payouts in transit, which have no pending entries today; the simplest rule is that limits apply to posted balances only.
-- **Do pending legs touch the hot accounts' balance rows?** The pending leg is Dr PSP clearing / Cr unsettled, so authorization, capture and void each lock PSP clearing. A pending entry counts toward no balance a merchant can be paid from, so leaving pending legs off the hot rows' balance (journal lines still written) would take a lock off the auth path. Decide before load tests, so the "before" curve measures the chosen design.
 - **Which payment state an uncounted attempt leaves** (`risk_unavailable`, `psp_unavailable`), and how the next attempt re-enters the state machine.
 
 ### Payer risk, model and features (Phases 3–4)

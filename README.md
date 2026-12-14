@@ -2,7 +2,7 @@
 
 Payment orchestration, double-entry ledger and real-time risk decisioning for a B2B billing platform that collects invoice payments from payers on behalf of merchants.
 
-> **Status:** design complete; design doc v1 passed peer review (the Phase 1 gate). The repo holds the design doc ([`docs/design-doc.md`](docs/design-doc.md)), the ADRs ([`docs/adr/`](docs/adr/)), the domain model ([`GLOSSARY.md`](GLOSSARY.md)), the project outline (`Plumb-Outline.docx`) and agent tooling, plus the Java build skeleton: a Gradle multi-project build, an empty `ledger` module, the Postgres role convention, a Docker Compose stack (Postgres and two PSP simulator instances) and CI. The PSP simulator ([`psp-simulator/`](psp-simulator/README.md)) is the first runnable service: deterministic scenarios, step-up, expiry, ACH failures and returns, seeded chaos, and the clock-owner side of ADR 0015. No Plumb domain code (orchestrator, ledger, payouts) exists yet. Everything under Architecture, Tech stack and Roadmap is the **planned** design; where this README and the design doc differ, the design doc wins.
+> **Status:** design complete; design doc v1 passed peer review (the Phase 1 gate). The repo holds the design doc ([`docs/design-doc.md`](docs/design-doc.md)), the ADRs ([`docs/adr/`](docs/adr/)), the domain model ([`GLOSSARY.md`](GLOSSARY.md)), the project outline (`Plumb-Outline.docx`) and agent tooling, plus the Java build skeleton: a Gradle multi-project build, the `ledger` module, the Postgres role convention, a Docker Compose stack (Postgres and two PSP simulator instances) and CI. The PSP simulator ([`psp-simulator/`](psp-simulator/README.md)) is the first runnable service: deterministic scenarios, step-up, expiry, ACH failures and returns, seeded chaos, and the clock-owner side of ADR 0015. Phase 2 has started with the ledger module ([#59](https://github.com/stvijayanand/plumb/issues/59)): its journal tracer bullet ([#70](https://github.com/stvijayanand/plumb/issues/70)) opens merchant accounts and records authorizations and voids as pending entries with idempotent entry ids. Captures, settlement, refunds and the rest of the ledger, and the orchestrator and payouts, don't exist yet. Everything under Architecture, Tech stack and Roadmap is the **planned** design; where this README and the design doc differ, the design doc wins.
 
 ---
 
@@ -89,7 +89,7 @@ plumb/
   loadtest/        # k6 scenarios
 ```
 
-Of these, only `ledger/` (empty until [#59](https://github.com/stvijayanand/plumb/issues/59)), `psp-simulator/` (deterministic and chaos modes; settlement files come in [#67](https://github.com/stvijayanand/plumb/issues/67)) and `infra/postgres/` exist so far. See [Repository layout](#repository-layout) for what is in the repo today.
+Of these, only `ledger/` (in progress under [#59](https://github.com/stvijayanand/plumb/issues/59)), `psp-simulator/` (deterministic and chaos modes; settlement files come in [#67](https://github.com/stvijayanand/plumb/issues/67)) and `infra/postgres/` exist so far. See [Repository layout](#repository-layout) for what is in the repo today.
 
 ---
 
@@ -138,7 +138,7 @@ Five phases over 26 weeks. A phase starts only when the previous phase's gate is
 | Phase | Weeks | Build | Gate | Status |
 | --- | --- | --- | --- | --- |
 | 1. Foundations | 1–2 | Design doc v1, domain model, chart of accounts; monorepo, CI, Docker Compose stack; PSP simulator skeleton | Design doc reviewed by a peer or mentor | ✅ Done (design doc v1 reviewed, gate met; monorepo and CI built; Compose stack has Postgres and PSP A/B, other services join with the specs that need them; PSP simulator skeleton built, [#62](https://github.com/stvijayanand/plumb/issues/62)) |
-| 2. Ledger + core | 3–8 | Double-entry ledger with database-enforced invariants; payment API, state machine, idempotency keys; transactional outbox to Kafka; PSP routing with health-based failover | Zero double postings under concurrent duplicate retries; property tests green | ⬜ |
+| 2. Ledger + core | 3–8 | Double-entry ledger with database-enforced invariants; payment API, state machine, idempotency keys; transactional outbox to Kafka; PSP routing with health-based failover | Zero double postings under concurrent duplicate retries; property tests green | 🚧 In progress (ledger journal tracer bullet, [#70](https://github.com/stvijayanand/plumb/issues/70)) |
 | 3. Risk decisions v1 | 9–13 | Risk API in the auth path with a latency budget; rules engine and Redis online features; decision log with reason codes and replay | p99 within budget under load; any past decision is replayable; fail-open/fail-closed ADR written | ⬜ |
 | 4. Model + review | 14–19 | Model trained on public fraud data, tracked in MLflow; shadow mode with champion vs challenger; review queue with capture holds and label feedback | Cost curve and chosen threshold published; shadow-vs-live report written | ⬜ |
 | 5. Harden + publish | 20–26 | Payouts, bank rail simulator, merchant risk policy; reconciliation, monitoring rules, Stripe test-mode adapter; chaos drills, SLO dashboards, load tests; `demo-up` / `demo-down` scripts with cost guardrails; write-ups, demo video | Two game-day reports, two public posts, resume and LinkedIn live | ⬜ |
@@ -163,7 +163,7 @@ Stretch goals, in rough order: chargeback and dispute lifecycle, multi-currency 
 | `CLAUDE.md` | Entry point for coding agents |
 | `settings.gradle.kts`, `gradle/`, `gradlew` | Gradle multi-project build; `gradle/libs.versions.toml` holds every dependency version |
 | `build-logic/` | The `plumb.java-conventions` plugin every Java module applies (Java 21 toolchain, Spring Boot BOM, compiler and test settings), and `plumb.spring-boot-application` for runnable services (Spring Boot plugin, one executable jar) |
-| `ledger/` | The double-entry ledger module (empty until [#59](https://github.com/stvijayanand/plumb/issues/59)) |
+| `ledger/` | The double-entry ledger module ([#59](https://github.com/stvijayanand/plumb/issues/59)): the journal schema in Flyway migrations, and the `Ledger` interface that records business events. So far: accounts, authorization and void |
 | `psp-simulator/` | The PSP simulator: a Spring Boot service run as PSP A and PSP B. Its [README](psp-simulator/README.md) describes the API, webhooks, admin API, scenario tokens and chaos profiles |
 | `test-support/` | Test fixtures shared by every module: a Testcontainers Postgres with the role convention applied |
 | `infra/postgres/init/` | The Postgres role convention, used by Docker Compose and by tests |
