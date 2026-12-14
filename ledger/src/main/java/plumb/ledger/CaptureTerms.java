@@ -8,7 +8,8 @@ import java.util.Objects;
  * stores them on the capture record, and they never change after (ADRs 0013 and 0014): a merchant
  * that graduates, or whose escalation level changes, keeps the old terms on earlier captures.
  *
- * @param delayAfterCapture business days from the capture's date to its maturity date
+ * @param delayAfterCapture business days from the capture's date to its maturity date, one or
+ *     more
  * @param reservePercentage the percentage of the capture's net held back in risk reserve at
  *     settlement, from 0 to 100, at most two decimal places
  */
@@ -16,9 +17,10 @@ public record CaptureTerms(int delayAfterCapture, BigDecimal reservePercentage) 
 
     public CaptureTerms {
         Objects.requireNonNull(reservePercentage, "reservePercentage");
-        if (delayAfterCapture < 0) {
+        // At least one day, so Friday, Saturday and Sunday captures share a maturity date.
+        if (delayAfterCapture < 1) {
             throw new IllegalArgumentException(
-                    "delayAfterCapture must be zero or more business days: " + delayAfterCapture);
+                    "delayAfterCapture must be one or more business days: " + delayAfterCapture);
         }
         if (reservePercentage.signum() < 0
                 || reservePercentage.compareTo(BigDecimal.valueOf(100)) > 0

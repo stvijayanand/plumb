@@ -170,8 +170,8 @@ public class Ledger {
      * closes it meanwhile, UNIQUE (pending_entry_id) stops the capture's insert.
      */
     private static void checkFits(Capture capture, Entry pending) {
-        Line held = debitLine(pending);
-        Account heldCredit = creditLine(pending).account();
+        Line held = line(pending, Side.DEBIT);
+        Account heldCredit = line(pending, Side.CREDIT).account();
         if (!held.account().equals(Account.pspClearing(capture.psp()))
                 || !heldCredit.equals(Account.unsettled(capture.merchantId()))) {
             throw new CaptureRejectedException(
@@ -192,12 +192,9 @@ public class Ledger {
         }
     }
 
-    private static Line debitLine(Entry entry) {
-        return entry.lines().stream().filter(l -> l.side() == Side.DEBIT).findFirst().orElseThrow();
-    }
-
-    private static Line creditLine(Entry entry) {
-        return entry.lines().stream().filter(l -> l.side() == Side.CREDIT).findFirst().orElseThrow();
+    /** A pending entry's line on {@code side}: it has one line on each. */
+    private static Line line(Entry entry, Side side) {
+        return entry.lines().stream().filter(l -> l.side() == side).findFirst().orElseThrow();
     }
 
     /** The payment's capture record, if the payment has been captured. */
@@ -283,19 +280,14 @@ public class Ledger {
             EntryKind kind, List<Journal.NewLine> lines, Map<Long, Journal.BalanceChange> changes) {
         for (Journal.NewLine line : lines) {
             long amount = line.line().amount();
-            boolean debit = line.line().side() == Side.DEBIT;
+            Side side = line.line().side();
             Journal.BalanceChange change =
                     switch (kind) {
                         case AUTHORIZATION ->
                                 line.line().account().type().hot()
                                         ? null
-                                        : debit
-                                                ? new Journal.BalanceChange(0, 0, amount, 0)
-                                                : new Journal.BalanceChange(0, 0, 0, amount);
-                        case CAPTURE ->
-                                debit
-                                        ? new Journal.BalanceChange(amount, 0, 0, 0)
-                                        : new Journal.BalanceChange(0, amount, 0, 0);
+                                        : Journal.BalanceChange.pending(side, amount);
+                        case CAPTURE -> Journal.BalanceChange.posted(side, amount);
                         case VOID -> null;
                     };
             if (change != null) {
@@ -313,12 +305,10 @@ public class Ledger {
             if (line.account().type().hot()) {
                 continue;
             }
-            long amount = -line.amount();
-            Journal.BalanceChange change =
-                    line.side() == Side.DEBIT
-                            ? new Journal.BalanceChange(0, 0, amount, 0)
-                            : new Journal.BalanceChange(0, 0, 0, amount);
-            changes.merge(accountId(line.account()), change, Journal.BalanceChange::plus);
+            changes.merge(
+                    accountId(line.account()),
+                    Journal.BalanceChange.pending(line.side(), -line.amount()),
+                    Journal.BalanceChange::plus);
         }
     }
 }

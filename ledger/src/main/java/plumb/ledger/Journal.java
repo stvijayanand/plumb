@@ -33,6 +33,20 @@ final class Journal {
     record BalanceChange(
             long postedDebits, long postedCredits, long pendingDebits, long pendingCredits) {
 
+        /** A change of {@code amount} to the posted total on {@code side}. */
+        static BalanceChange posted(Side side, long amount) {
+            return side == Side.DEBIT
+                    ? new BalanceChange(amount, 0, 0, 0)
+                    : new BalanceChange(0, amount, 0, 0);
+        }
+
+        /** A change of {@code amount} to the pending total on {@code side}. */
+        static BalanceChange pending(Side side, long amount) {
+            return side == Side.DEBIT
+                    ? new BalanceChange(0, 0, amount, 0)
+                    : new BalanceChange(0, 0, 0, amount);
+        }
+
         BalanceChange plus(BalanceChange other) {
             return new BalanceChange(
                     postedDebits + other.postedDebits,

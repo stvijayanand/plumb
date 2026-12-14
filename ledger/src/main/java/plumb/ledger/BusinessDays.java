@@ -13,8 +13,8 @@ final class BusinessDays {
     /**
      * A capture's maturity date: its date plus the delay in business days (ADR 0014). A weekend
      * capture counts from the next Monday, so Friday, Saturday and Sunday captures share a maturity
-     * date: Tuesday for an established merchant's two days. With no delay, a weekday capture
-     * matures the same day and a weekend one on Monday.
+     * date: Tuesday for an established merchant's two days. The delay is at least one day
+     * (CaptureTerms), so the date found is always a business day.
      */
     static LocalDate maturityDate(LocalDate capturedOn, int delay) {
         LocalDate date = capturedOn;
@@ -23,9 +23,6 @@ final class BusinessDays {
             if (isBusinessDay(date)) {
                 counted++;
             }
-        }
-        while (!isBusinessDay(date)) {
-            date = date.plusDays(1);
         }
         return date;
     }

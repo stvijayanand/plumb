@@ -86,9 +86,6 @@ class CaptureRecordTest extends LedgerTestBase {
         "2026-12-18, 7, 2026-12-29",
         "2026-12-19, 7, 2026-12-29",
         "2026-12-20, 7, 2026-12-29",
-        // No delay: a weekday capture matures the same day, a weekend one on Monday.
-        "2026-12-16, 0, 2026-12-16",
-        "2026-12-19, 0, 2026-12-21",
     })
     void maturityDatesCountBusinessDays(String capturedOn, int delay, String maturityDate) {
         String merchantId = openMerchant();
@@ -105,6 +102,14 @@ class CaptureRecordTest extends LedgerTestBase {
 
         assertThat(inTransaction(() -> ledger.capture(paymentId)).orElseThrow().maturityDate())
                 .isEqualTo(LocalDate.parse(maturityDate));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0", "-1"})
+    void aDelayAfterCaptureIsAtLeastOneBusinessDay(int delay) {
+        // With no delay a Friday capture would mature on Friday but a weekend one on Monday.
+        assertThatThrownBy(() -> new CaptureTerms(delay, BigDecimal.ZERO))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
