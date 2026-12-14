@@ -1,0 +1,167 @@
+package plumb.ledger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.transaction.IllegalTransactionStateException;
+
+/** The ledger joins the caller's transaction, never commits it, and locks only what it must. */
+class TransactionsTest extends LedgerTestBase {
+
+    /** Long enough for a statement that isn't blocked to finish. */
+    static final Duration UNBLOCKED = Duration.ofSeconds(10);
+
+    /** Long enough for a statement that would finish to have finished, were it not blocked. */
+    static final Duration BLOCKED = Duration.ofMillis(500);
+
+    String merchantId;
+    String paymentId;
+    Authorization authorization;
+
+    @BeforeEach
+    void aMerchantWithOpenAccounts() {
+        merchantId = openMerchant();
+        paymentId = newPaymentId();
+        authorization =
+                new Authorization(
+                        paymentId, merchantId, "psp-a", 100_000, Instant.parse("2026-12-20T09:00:00Z"));
+    }
+
+    @Test
+    void everyOperationRequiresTheCallersTransaction() {
+        assertThatThrownBy(() -> ledger.recordAuthorization(authorization))
+                .isInstanceOf(IllegalTransactionStateException.class);
+        assertThatThrownBy(() -> ledger.recordVoid(paymentId))
+                .isInstanceOf(IllegalTransactionStateException.class);
+        assertThatThrownBy(() -> ledger.openMerchantAccounts(newMerchantId()))
+                .isInstanceOf(IllegalTransactionStateException.class);
+        assertThatThrownBy(() -> ledger.balanceForUpdate(Account.unsettled(merchantId)))
+                .isInstanceOf(IllegalTransactionStateException.class);
+    }
+
+    @Test
+    void whenTheCallersTransactionRollsBackTheEntryIsGone() {
+        EntryId id =
+                transactions.execute(
+                        status -> {
+                            Recorded recorded = ledger.recordAuthorization(authorization);
+                            status.setRollbackOnly();
+                            return recorded.entry().id();
+                        });
+
+        assertThat(inTransaction(() -> ledger.entry(id))).isEmpty();
+        assertThat(inTransaction(() -> ledger.balance(Account.unsettled(merchantId))).pending())
+                .isZero();
+    }
+
+    @Test
+    void theLedgerNeverCommitsTheCallersTransaction() {
+        EntryId id =
+                transactions.execute(
+                        status -> {
+                            EntryId recorded = ledger.recordAuthorization(authorization).entry().id();
+                            ledger.recordVoid(paymentId);
+                            ledger.balanceForUpdate(Account.unsettled(merchantId));
+                            // Still uncommitted: another transaction can't see the entry yet.
+                            assertThat(inOtherTransaction(() -> ledger.entry(recorded)))
+                                    .isEmpty();
+                            status.setRollbackOnly();
+                            return recorded;
+                        });
+
+        assertThat(inTransaction(() -> ledger.entry(id))).isEmpty();
+    }
+
+    @Test
+    void aBalanceReadForUpdateHoldsItsRowLockUntilTheCallersTransactionEnds() throws Exception {
+        Account unsettled = Account.unsettled(merchantId);
+        try (RowLockHolder holder = new RowLockHolder(unsettled)) {
+            CompletableFuture<Balance> other =
+                    CompletableFuture.supplyAsync(
+                            () -> inTransaction(() -> ledger.balanceForUpdate(unsettled)));
+
+            assertBlocked(other);
+
+            holder.release();
+            assertThat(other.get(UNBLOCKED.toMillis(), TimeUnit.MILLISECONDS).posted()).isZero();
+        }
+    }
+
+    @Test
+    void authorizationAndVoidTakeNoLockOnThePspClearingBalanceRow() throws Exception {
+        RowLockHolder holder = new RowLockHolder(Account.pspClearing("psp-a"));
+        try {
+            CompletableFuture<Recorded> authorizeThenVoid =
+                    CompletableFuture.supplyAsync(
+                            () -> {
+                                inTransaction(() -> ledger.recordAuthorization(authorization));
+                                return inTransaction(() -> ledger.recordVoid(paymentId));
+                            });
+
+            assertThat(authorizeThenVoid.get(UNBLOCKED.toMillis(), TimeUnit.MILLISECONDS).outcome())
+                    .isEqualTo(Recorded.Outcome.POSTED);
+        } finally {
+            holder.close();
+        }
+    }
+
+    private <T> T inOtherTransaction(java.util.function.Supplier<T> work) {
+        return CompletableFuture.supplyAsync(() -> inTransaction(work)).join();
+    }
+
+    private static void assertBlocked(CompletableFuture<?> call) throws InterruptedException {
+        Thread.sleep(BLOCKED.toMillis());
+        assertThat(call).isNotDone();
+    }
+
+    /**
+     * Holds a row lock on an account's balance row, taken with {@link Ledger#balanceForUpdate}, in
+     * a transaction on another thread until released.
+     */
+    private final class RowLockHolder implements AutoCloseable {
+
+        private final CountDownLatch locked = new CountDownLatch(1);
+        private final CountDownLatch release = new CountDownLatch(1);
+        private final CompletableFuture<Void> transaction;
+
+        RowLockHolder(Account account) throws InterruptedException {
+            transaction =
+                    CompletableFuture.runAsync(
+                            () ->
+                                    inTransaction(
+                                            () -> {
+                                                ledger.balanceForUpdate(account);
+                                                locked.countDown();
+                                                awaitRelease();
+                                            }));
+            if (!locked.await(UNBLOCKED.toMillis(), TimeUnit.MILLISECONDS)) {
+                throw new IllegalStateException("Never took the lock on " + account);
+            }
+        }
+
+        private void awaitRelease() {
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        void release() {
+            release.countDown();
+        }
+
+        @Override
+        public void close() {
+            release();
+            transaction.orTimeout(UNBLOCKED.toMillis(), TimeUnit.MILLISECONDS).join();
+        }
+    }
+}

@@ -1,0 +1,266 @@
+package plumb.ledger;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.jdbc.core.simple.JdbcClient;
+
+/** The ledger's SQL: every read and write of the ledger tables goes through here. */
+final class Journal {
+
+    /** An entry about to be written. */
+    record NewEntry(
+            EntryId id,
+            String businessKey,
+            EntryKind kind,
+            byte[] payloadHash,
+            Optional<EntryId> closesPendingEntry,
+            Optional<Instant> expiresAt,
+            List<Line> lines) {}
+
+    /** A line of a new entry, with its account's id. */
+    record NewLine(long accountId, Line line) {}
+
+    /** Amounts to add to a balance row's totals; negative to take away. */
+    record BalanceChange(
+            long postedDebits, long postedCredits, long pendingDebits, long pendingCredits) {
+
+        BalanceChange plus(BalanceChange other) {
+            return new BalanceChange(
+                    postedDebits + other.postedDebits,
+                    postedCredits + other.postedCredits,
+                    pendingDebits + other.pendingDebits,
+                    pendingCredits + other.pendingCredits);
+        }
+    }
+
+    /** What identifies the event an existing entry recorded. */
+    record Recording(String businessKey, byte[] payloadHash) {
+
+        boolean sameAs(NewEntry entry) {
+            return businessKey.equals(entry.businessKey())
+                    && Arrays.equals(payloadHash, entry.payloadHash());
+        }
+    }
+
+    private final JdbcClient jdbc;
+
+    Journal(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    /** Opens the account and its balance row, unless it is already open. */
+    void open(Account account) {
+        jdbc.sql(
+                        """
+                        WITH opened AS (
+                            INSERT INTO ledger_account (type, owner, normal_side)
+                            VALUES (:type, :owner, :normalSide)
+                            ON CONFLICT (type, owner) DO NOTHING
+                            RETURNING id
+                        )
+                        INSERT INTO ledger_balance (account_id, merchant_payable)
+                        SELECT id, :merchantPayable FROM opened
+                        """)
+                .param("type", account.type().name())
+                .param("owner", account.owner())
+                .param("normalSide", account.type().normalSide().name())
+                .param("merchantPayable", account.type().merchantPayable())
+                .update();
+    }
+
+    Optional<Long> accountId(Account account) {
+        return jdbc.sql("SELECT id FROM ledger_account WHERE type = :type AND owner = :owner")
+                .param("type", account.type().name())
+                .param("owner", account.owner())
+                .query(Long.class)
+                .optional();
+    }
+
+    /**
+     * The account's balance row, optionally locked until the caller's transaction ends. A hot
+     * account's balance row carries posted totals only, so its pending totals are read from the
+     * lines of its open pending entries.
+     */
+    Optional<Balance> balance(Account account, boolean forUpdate) {
+        return jdbc.sql(
+                                """
+                                SELECT b.account_id, b.posted_debits, b.posted_credits,
+                                       b.pending_debits, b.pending_credits
+                                FROM ledger_balance b
+                                JOIN ledger_account a ON a.id = b.account_id
+                                WHERE a.type = :type AND a.owner = :owner
+                                """
+                                        + (forUpdate ? " FOR UPDATE OF b" : ""))
+                        .param("type", account.type().name())
+                        .param("owner", account.owner())
+                        .query(
+                                (rs, rowNumber) -> {
+                                    long accountId = rs.getLong("account_id");
+                                    long postedDebits = rs.getLong("posted_debits");
+                                    long postedCredits = rs.getLong("posted_credits");
+                                    if (account.type().hot()) {
+                                        return withOpenPendingTotals(account, accountId, postedDebits, postedCredits);
+                                    }
+                                    return new Balance(
+                                            account,
+                                            postedDebits,
+                                            postedCredits,
+                                            rs.getLong("pending_debits"),
+                                            rs.getLong("pending_credits"));
+                                })
+                        .optional();
+    }
+
+    private Balance withOpenPendingTotals(
+            Account account, long accountId, long postedDebits, long postedCredits) {
+        return jdbc.sql(
+                        """
+                        SELECT coalesce(sum(l.amount) FILTER (WHERE l.side = 'DEBIT'), 0)  AS debits,
+                               coalesce(sum(l.amount) FILTER (WHERE l.side = 'CREDIT'), 0) AS credits
+                        FROM ledger_line l
+                        JOIN ledger_entry e ON e.id = l.entry_id
+                        WHERE l.account_id = :accountId
+                          AND e.kind = :pendingKind
+                          AND NOT EXISTS (
+                              SELECT 1 FROM ledger_entry c WHERE c.pending_entry_id = e.id)
+                        """)
+                .param("accountId", accountId)
+                .param("pendingKind", EntryKind.AUTHORIZATION.name())
+                .query(
+                        (rs, rowNumber) ->
+                                new Balance(
+                                        account,
+                                        postedDebits,
+                                        postedCredits,
+                                        rs.getLong("debits"),
+                                        rs.getLong("credits")))
+                .single();
+    }
+
+    /**
+     * Inserts the entry, unless an entry with its id already exists or the pending entry it
+     * closes is already closed. A concurrent insert of the same id waits for the other transaction
+     * and then reports a conflict, so duplicates never both get in.
+     *
+     * @return whether this call inserted it
+     */
+    boolean insert(NewEntry entry) {
+        return jdbc.sql(
+                                """
+                                INSERT INTO ledger_entry
+                                    (id, business_key, kind, payload_hash, pending_entry_id, expires_at)
+                                VALUES (:id, :businessKey, :kind, :payloadHash, :pendingEntryId, :expiresAt)
+                                ON CONFLICT DO NOTHING
+                                """)
+                        .param("id", entry.id().value())
+                        .param("businessKey", entry.businessKey())
+                        .param("kind", entry.kind().name())
+                        .param("payloadHash", entry.payloadHash())
+                        .param(
+                                "pendingEntryId",
+                                entry.closesPendingEntry().map(EntryId::value).orElse(null))
+                        .param(
+                                "expiresAt",
+                                entry.expiresAt()
+                                        .map(at -> at.atOffset(ZoneOffset.UTC))
+                                        .orElse(null))
+                        .update()
+                == 1;
+    }
+
+    void insertLines(EntryId entryId, List<NewLine> lines) {
+        for (int i = 0; i < lines.size(); i++) {
+            NewLine line = lines.get(i);
+            jdbc.sql(
+                            """
+                            INSERT INTO ledger_line (entry_id, line_number, account_id, side, amount)
+                            VALUES (:entryId, :lineNumber, :accountId, :side, :amount)
+                            """)
+                    .param("entryId", entryId.value())
+                    .param("lineNumber", i + 1)
+                    .param("accountId", line.accountId())
+                    .param("side", line.line().side().name())
+                    .param("amount", line.line().amount())
+                    .update();
+        }
+    }
+
+    /** Adds to the account's balance row, which locks it until the caller's transaction ends. */
+    void change(long accountId, BalanceChange change) {
+        jdbc.sql(
+                        """
+                        UPDATE ledger_balance
+                        SET posted_debits   = posted_debits   + :postedDebits,
+                            posted_credits  = posted_credits  + :postedCredits,
+                            pending_debits  = pending_debits  + :pendingDebits,
+                            pending_credits = pending_credits + :pendingCredits
+                        WHERE account_id = :accountId
+                        """)
+                .param("postedDebits", change.postedDebits())
+                .param("postedCredits", change.postedCredits())
+                .param("pendingDebits", change.pendingDebits())
+                .param("pendingCredits", change.pendingCredits())
+                .param("accountId", accountId)
+                .update();
+    }
+
+    Optional<Recording> recording(EntryId id) {
+        return jdbc.sql("SELECT business_key, payload_hash FROM ledger_entry WHERE id = :id")
+                .param("id", id.value())
+                .query(
+                        (rs, rowNumber) ->
+                                new Recording(
+                                        rs.getString("business_key"), rs.getBytes("payload_hash")))
+                .optional();
+    }
+
+    Optional<Entry> entry(EntryId id) {
+        List<Line> lines =
+                jdbc.sql(
+                                """
+                                SELECT a.type, a.owner, l.side, l.amount
+                                FROM ledger_line l
+                                JOIN ledger_account a ON a.id = l.account_id
+                                WHERE l.entry_id = :id
+                                ORDER BY l.line_number
+                                """)
+                        .param("id", id.value())
+                        .query(
+                                (rs, rowNumber) ->
+                                        new Line(
+                                                new Account(
+                                                        AccountType.valueOf(rs.getString("type")),
+                                                        rs.getString("owner")),
+                                                Side.valueOf(rs.getString("side")),
+                                                rs.getLong("amount")))
+                        .list();
+        return jdbc.sql(
+                        """
+                        SELECT id, business_key, kind, sequence, pending_entry_id, expires_at
+                        FROM ledger_entry
+                        WHERE id = :id
+                        """)
+                .param("id", id.value())
+                .query((rs, rowNumber) -> entry(rs, lines))
+                .optional();
+    }
+
+    private static Entry entry(ResultSet rs, List<Line> lines) throws SQLException {
+        return new Entry(
+                new EntryId(rs.getObject("id", UUID.class)),
+                rs.getString("business_key"),
+                EntryKind.valueOf(rs.getString("kind")),
+                rs.getLong("sequence"),
+                Optional.ofNullable(rs.getObject("pending_entry_id", UUID.class)).map(EntryId::new),
+                Optional.ofNullable(rs.getObject("expires_at", OffsetDateTime.class))
+                        .map(OffsetDateTime::toInstant),
+                lines);
+    }
+}

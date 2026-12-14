@@ -1,4 +1,4 @@
-// The double-entry ledger (design doc section 5). Empty until #59.
+// The double-entry ledger (design doc section 5), built under #59.
 
 plugins {
     id("plumb.java-conventions")
