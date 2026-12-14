@@ -17,6 +17,8 @@ import java.time.Instant;
  * @param paymentAmount the payment's authorized (card) or debit (ACH) amount
  * @param capturedAmount the payment's captured amount after this change (card)
  * @param refundedAmount the payment's refunded amount after this change
+ * @param pspCode the Nacha return code, on debit failed and return facts only
+ * @param returnCategory the code's category (insufficient_funds, unauthorized or other), with it
  * @param occurredAt when it happened, on the simulated clock
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -31,5 +33,7 @@ record Fact(
         long paymentAmount,
         long capturedAmount,
         long refundedAmount,
+        String pspCode,
+        String returnCategory,
         String currency,
         Instant occurredAt) {}

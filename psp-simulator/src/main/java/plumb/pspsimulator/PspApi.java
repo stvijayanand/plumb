@@ -11,7 +11,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * The PSP API: the PSP calls of the payment state machine (ADR 0008), in Plumb's own shape.
- * Mutating calls carry the PSP idempotency key in an {@code Idempotency-Key} header.
+ * Mutating calls carry the PSP idempotency key in an {@code Idempotency-Key} header. Every call
+ * here, queries included, is subject to the chaos profile's "all timeouts".
  */
 @RestController
 @RequestMapping("/v1")

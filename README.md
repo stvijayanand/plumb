@@ -2,7 +2,7 @@
 
 Payment orchestration, double-entry ledger and real-time risk decisioning for a B2B billing platform that collects invoice payments from payers on behalf of merchants.
 
-> **Status:** design complete; design doc v1 passed peer review (the Phase 1 gate). The repo holds the design doc ([`docs/design-doc.md`](docs/design-doc.md)), the ADRs ([`docs/adr/`](docs/adr/)), the domain model ([`GLOSSARY.md`](GLOSSARY.md)), the project outline (`Plumb-Outline.docx`) and agent tooling, plus the Java build skeleton: a Gradle multi-project build, an empty `ledger` module, the Postgres role convention, a Docker Compose stack (Postgres and two PSP simulator instances) and CI. The PSP simulator skeleton ([`psp-simulator/`](psp-simulator/README.md)) is the first runnable service. No Plumb domain code (orchestrator, ledger, payouts) exists yet. Everything under Architecture, Tech stack and Roadmap is the **planned** design; where this README and the design doc differ, the design doc wins.
+> **Status:** design complete; design doc v1 passed peer review (the Phase 1 gate). The repo holds the design doc ([`docs/design-doc.md`](docs/design-doc.md)), the ADRs ([`docs/adr/`](docs/adr/)), the domain model ([`GLOSSARY.md`](GLOSSARY.md)), the project outline (`Plumb-Outline.docx`) and agent tooling, plus the Java build skeleton: a Gradle multi-project build, an empty `ledger` module, the Postgres role convention, a Docker Compose stack (Postgres and two PSP simulator instances) and CI. The PSP simulator ([`psp-simulator/`](psp-simulator/README.md)) is the first runnable service: deterministic scenarios, step-up, expiry, ACH failures and returns, seeded chaos, and the clock-owner side of ADR 0015. No Plumb domain code (orchestrator, ledger, payouts) exists yet. Everything under Architecture, Tech stack and Roadmap is the **planned** design; where this README and the design doc differ, the design doc wins.
 
 ---
 
@@ -89,7 +89,7 @@ plumb/
   loadtest/        # k6 scenarios
 ```
 
-Of these, only `ledger/` (empty until [#59](https://github.com/stvijayanand/plumb/issues/59)), `psp-simulator/` (deterministic mode only; chaos comes in a later spec) and `infra/postgres/` exist so far. See [Repository layout](#repository-layout) for what is in the repo today.
+Of these, only `ledger/` (empty until [#59](https://github.com/stvijayanand/plumb/issues/59)), `psp-simulator/` (deterministic and chaos modes; settlement files come in [#67](https://github.com/stvijayanand/plumb/issues/67)) and `infra/postgres/` exist so far. See [Repository layout](#repository-layout) for what is in the repo today.
 
 ---
 
@@ -164,7 +164,7 @@ Stretch goals, in rough order: chargeback and dispute lifecycle, multi-currency 
 | `settings.gradle.kts`, `gradle/`, `gradlew` | Gradle multi-project build; `gradle/libs.versions.toml` holds every dependency version |
 | `build-logic/` | The `plumb.java-conventions` plugin every Java module applies (Java 21 toolchain, Spring Boot BOM, compiler and test settings), and `plumb.spring-boot-application` for runnable services (Spring Boot plugin, one executable jar) |
 | `ledger/` | The double-entry ledger module (empty until [#59](https://github.com/stvijayanand/plumb/issues/59)) |
-| `psp-simulator/` | The PSP simulator: a Spring Boot service run as PSP A and PSP B. Its [README](psp-simulator/README.md) describes the API, webhooks, admin API and scenario tokens |
+| `psp-simulator/` | The PSP simulator: a Spring Boot service run as PSP A and PSP B. Its [README](psp-simulator/README.md) describes the API, webhooks, admin API, scenario tokens and chaos profiles |
 | `test-support/` | Test fixtures shared by every module: a Testcontainers Postgres with the role convention applied |
 | `infra/postgres/init/` | The Postgres role convention, used by Docker Compose and by tests |
 | `infra/docker/extra-ca/` | Local CA certificates for Docker builds behind HTTPS-inspecting antivirus or proxies (git ignores the certificates) |

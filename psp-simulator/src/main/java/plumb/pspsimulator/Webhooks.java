@@ -44,7 +44,9 @@ final class Webhooks implements AutoCloseable {
         /** The receiver never acknowledged it within {@code max-deliveries}. */
         UNDELIVERED,
         /** No webhook URL is configured: recorded, never sent. */
-        NOT_SENT
+        NOT_SENT,
+        /** Dropped by the chaos profile: recorded, never sent. */
+        DROPPED
     }
 
     /** A recorded fact and how its delivery stands. */
@@ -110,6 +112,11 @@ final class Webhooks implements AutoCloseable {
         Entry entry = record(fact);
         entry.delivery = Delivery.HELD;
         return entry;
+    }
+
+    /** Records {@code fact} and never delivers it, as a lost webhook. */
+    synchronized void drop(Fact fact) {
+        record(fact).delivery = Delivery.DROPPED;
     }
 
     synchronized void release(Entry entry) {

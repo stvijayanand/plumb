@@ -85,8 +85,11 @@ final class SimulatorInstance implements AutoCloseable {
         return sharedReceiver;
     }
 
-    /** Starts an instance; {@code webhookUrl} may be null for one that delivers nothing. */
-    static SimulatorInstance start(String name, String webhookUrl) {
+    /**
+     * Starts an instance; {@code webhookUrl} may be null for one that delivers nothing, and
+     * {@code moreArgs} adds or overrides settings ({@code --simulator.x=y}).
+     */
+    static SimulatorInstance start(String name, String webhookUrl, String... moreArgs) {
         List<String> args =
                 new ArrayList<>(
                         List.of(
@@ -101,6 +104,7 @@ final class SimulatorInstance implements AutoCloseable {
                                 "--simulator.webhook.max-deliveries=3",
                                 "--simulator.webhook.initial-backoff=50ms",
                                 "--simulator.webhook.timeout=2s"));
+        args.addAll(List.of(moreArgs));
         ConfigurableApplicationContext context =
                 new SpringApplicationBuilder(PspSimulatorApplication.class).run(args.toArray(String[]::new));
         return new SimulatorInstance(name, context);
@@ -142,6 +146,16 @@ final class SimulatorInstance implements AutoCloseable {
                 {"attemptId":"%s","amount":%d,"currency":"USD"}""".formatted(attempt, amount));
     }
 
+    /** An authorize asking for payer step-up. */
+    Response authorizeWithStepUp(String attempt, long amount, String cardToken) {
+        return post(
+                "/v1/card/authorize",
+                attempt + ":authorize",
+                """
+                {"attemptId":"%s","amount":%d,"currency":"USD","cardToken":"%s","authenticate":true}"""
+                        .formatted(attempt, amount, cardToken));
+    }
+
     Response voidPayment(String attempt) {
         return post("/v1/card/void", attempt + ":void", "{\"attemptId\":\"%s\"}".formatted(attempt));
     }
@@ -168,12 +182,13 @@ final class SimulatorInstance implements AutoCloseable {
                         .formatted(refundId, attempt, amount));
     }
 
+    /** A status query is a PSP call: it has the short client timeout. */
     Response payment(String attempt) {
-        return get("/v1/payments/" + attempt);
+        return send(HttpRequest.newBuilder(base.resolve("/v1/payments/" + attempt)).timeout(CLIENT_TIMEOUT).GET());
     }
 
     Response refundStatus(String refundId) {
-        return get("/v1/refunds/" + refundId);
+        return send(HttpRequest.newBuilder(base.resolve("/v1/refunds/" + refundId)).timeout(CLIENT_TIMEOUT).GET());
     }
 
     // ---- Admin API. ----
@@ -188,6 +203,24 @@ final class SimulatorInstance implements AutoCloseable {
 
     Response setClock(Instant to) {
         return admin("/admin/clock/set", "{\"to\":\"%s\"}".formatted(to));
+    }
+
+    Response push(Instant to) {
+        return admin("/admin/clock/push", "{\"to\":\"%s\"}".formatted(to));
+    }
+
+    Response stepUp(String attempt, String outcome) {
+        return admin("/admin/payments/" + attempt + "/step-up", "{\"outcome\":\"%s\"}".formatted(outcome));
+    }
+
+    Response setChaos(String profileJson) {
+        return send(postRequest("/admin/chaos", profileJson)
+                .method("PUT", HttpRequest.BodyPublishers.ofString(profileJson))
+                .timeout(ADMIN_TIMEOUT));
+    }
+
+    Response clearChaos() {
+        return send(HttpRequest.newBuilder(base.resolve("/admin/chaos")).timeout(ADMIN_TIMEOUT).DELETE());
     }
 
     void reset() {
