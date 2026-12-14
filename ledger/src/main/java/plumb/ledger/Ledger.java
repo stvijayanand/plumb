@@ -67,7 +67,8 @@ public class Ledger {
                                 authorization
                                         .pspAuthorizationExpiresAt()
                                         .plus(properties.authorizationGracePeriod())),
-                        List.of(debit, credit)));
+                        List.of(debit, credit)),
+                Optional.empty());
     }
 
     /**
@@ -91,7 +92,114 @@ public class Ledger {
                         Hashing.payloadHash("void", paymentId),
                         Optional.of(pending.id()),
                         Optional.empty(),
-                        pending.lines()));
+                        pending.lines()),
+                Optional.of(pending));
+    }
+
+    /**
+     * Records a card capture: one posted entry with the captured amount and both fees (see {@link
+     * Capture}), which closes the payment's authorization pending entry. A partial capture closes
+     * it too: the remainder lapses, as with TigerBeetle's partial post, and the whole hold leaves
+     * unsettled's pending totals.
+     *
+     * <p>The capture locks the balance rows it posts to, PSP clearing and platform fee revenue
+     * among them, as late as it can: after every check and every journal row is written.
+     *
+     * @throws PendingEntryNotFoundException if the payment's authorization was never recorded
+     * @throws CaptureRejectedException if the capture is for more than the authorization, or for a
+     *     different merchant or PSP; nothing is posted
+     */
+    public Recorded recordCapture(Capture capture) {
+        String pendingKey = BusinessKeys.authorization(capture.paymentId());
+        Entry pending =
+                journal.entry(EntryId.forBusinessKey(pendingKey))
+                        .orElseThrow(() -> new PendingEntryNotFoundException(pendingKey));
+        checkFits(capture, pending);
+        return recordCapture(capture, "card", Optional.of(pending));
+    }
+
+    /**
+     * Records an ACH debit that succeeded: a capture with no pending entry, since ACH has no
+     * authorization. It posts the same lines as a card capture and stores the same capture record.
+     */
+    public Recorded recordAchSucceeded(Capture capture) {
+        return recordCapture(capture, "ach", Optional.empty());
+    }
+
+    private Recorded recordCapture(Capture capture, String method, Optional<Entry> pending) {
+        Account pspClearing = Account.pspClearing(capture.psp());
+        Account unsettled = Account.unsettled(capture.merchantId());
+        List<Line> lines = new ArrayList<>();
+        lines.add(new Line(pspClearing, Side.DEBIT, capture.amount()));
+        lines.add(new Line(unsettled, Side.CREDIT, capture.amount()));
+        if (capture.platformFee() > 0) {
+            lines.add(new Line(unsettled, Side.DEBIT, capture.platformFee()));
+            lines.add(new Line(Account.platformFeeRevenue(), Side.CREDIT, capture.platformFee()));
+        }
+        if (capture.pspFee() > 0) {
+            lines.add(new Line(Account.pspFeeExpense(), Side.DEBIT, capture.pspFee()));
+            lines.add(new Line(pspClearing, Side.CREDIT, capture.pspFee()));
+        }
+        String businessKey = capture.businessKey();
+        EntryId id = EntryId.forBusinessKey(businessKey);
+        CaptureRecord record =
+                new CaptureRecord(
+                        capture.paymentId(),
+                        capture.merchantId(),
+                        id,
+                        capture.capturedOn(),
+                        capture.maturityDate(),
+                        capture.terms().reservePercentage(),
+                        CaptureRecord.Location.UNSETTLED);
+        return record(
+                new Journal.NewEntry(
+                        id,
+                        businessKey,
+                        EntryKind.CAPTURE,
+                        capture.payloadHash(method),
+                        pending.map(Entry::id),
+                        Optional.empty(),
+                        lines),
+                pending,
+                () -> journal.insertCapture(record));
+    }
+
+    /**
+     * A capture posts no more than its pending entry's amount, to the same accounts (design doc
+     * section 5). A pending entry is never changed, so this needs no lock on it; if another entry
+     * closes it meanwhile, UNIQUE (pending_entry_id) stops the capture's insert.
+     */
+    private static void checkFits(Capture capture, Entry pending) {
+        Line held = line(pending, Side.DEBIT);
+        Account heldCredit = line(pending, Side.CREDIT).account();
+        if (!held.account().equals(Account.pspClearing(capture.psp()))
+                || !heldCredit.equals(Account.unsettled(capture.merchantId()))) {
+            throw new CaptureRejectedException(
+                    capture.paymentId(),
+                    "it is against "
+                            + capture.psp()
+                            + " and merchant "
+                            + capture.merchantId()
+                            + ", but the authorization is against "
+                            + held.account().owner()
+                            + " and merchant "
+                            + heldCredit.owner());
+        }
+        if (capture.amount() > held.amount()) {
+            throw new CaptureRejectedException(
+                    capture.paymentId(),
+                    capture.amount() + " is more than the authorized " + held.amount());
+        }
+    }
+
+    /** A pending entry's line on {@code side}: it has one line on each. */
+    private static Line line(Entry entry, Side side) {
+        return entry.lines().stream().filter(l -> l.side() == side).findFirst().orElseThrow();
+    }
+
+    /** The payment's capture record, if the payment has been captured. */
+    public Optional<CaptureRecord> capture(String paymentId) {
+        return journal.capture(paymentId);
     }
 
     /** The account's posted and pending balance. */
@@ -112,28 +220,43 @@ public class Ledger {
         return journal.entry(id);
     }
 
-    private Recorded record(Journal.NewEntry entry) {
+    private Recorded record(Journal.NewEntry entry, Optional<Entry> closesPending) {
+        return record(entry, closesPending, () -> {});
+    }
+
+    /**
+     * Writes the entry, its lines and anything else the event records ({@code alsoWrite}), then
+     * locks and updates the balance rows; or finds the entry already recorded and writes nothing.
+     */
+    private Recorded record(
+            Journal.NewEntry entry, Optional<Entry> closesPending, Runnable alsoWrite) {
         List<Journal.NewLine> lines = new ArrayList<>();
         for (Line line : entry.lines()) {
-            long accountId =
-                    journal.accountId(line.account())
-                            .orElseThrow(() -> new AccountNotFoundException(line.account()));
-            lines.add(new Journal.NewLine(accountId, line));
+            lines.add(new Journal.NewLine(accountId(line.account()), line));
         }
         if (!journal.insert(entry)) {
             return alreadyRecorded(entry);
         }
         journal.insertLines(entry.id(), lines);
-        // Balance rows are locked as they are updated, so update them in account-id order: two
-        // postings can then never wait on each other's rows (ADR 0004).
-        balanceChanges(entry.kind(), lines).forEach(journal::change);
+        alsoWrite.run();
+        Map<Long, Journal.BalanceChange> changes = new TreeMap<>();
+        addPostingChanges(entry.kind(), lines, changes);
+        closesPending.ifPresent(pending -> addClosingChanges(pending, changes));
+        // Lock the balance rows last, in account-id order, so two postings can never wait on each
+        // other's rows and the locks are held as briefly as the transaction allows (ADR 0004).
+        journal.lockBalances(changes.keySet());
+        changes.forEach(journal::change);
         return new Recorded(Recorded.Outcome.POSTED, journal.entry(entry.id()).orElseThrow());
+    }
+
+    private long accountId(Account account) {
+        return journal.accountId(account).orElseThrow(() -> new AccountNotFoundException(account));
     }
 
     private Recorded alreadyRecorded(Journal.NewEntry entry) {
         // No entry with this id means the insert lost on UNIQUE (pending_entry_id): another entry
-        // closed the pending entry first. Only a void closes one so far, so this can't happen yet;
-        // #73 (capture/expiry race) makes it a result the caller handles, not an error.
+        // closed the pending entry first, e.g. a capture arriving after its authorization's void.
+        // #73 (capture/expiry race, late captures) makes this a result the caller handles.
         Journal.Recording existing =
                 journal.recording(entry.id())
                         .orElseThrow(
@@ -149,29 +272,43 @@ public class Ledger {
     }
 
     /**
-     * How an entry's lines change balance rows, by account id. A pending entry's lines add to
-     * pending totals; a void's lines, which repeat its pending entry's, take them away again.
+     * How an entry's own lines change balance rows: a pending entry's add to pending totals, a
+     * posted entry's to posted totals, and a void's, which repeat its pending entry's, to nothing.
      * Pending legs on a hot account skip its balance row: it carries posted totals only.
      */
-    private static Map<Long, Journal.BalanceChange> balanceChanges(
-            EntryKind kind, List<Journal.NewLine> lines) {
-        Map<Long, Journal.BalanceChange> changes = new TreeMap<>();
+    private static void addPostingChanges(
+            EntryKind kind, List<Journal.NewLine> lines, Map<Long, Journal.BalanceChange> changes) {
         for (Journal.NewLine line : lines) {
-            if (line.line().account().type().hot()) {
+            long amount = line.line().amount();
+            Side side = line.line().side();
+            Journal.BalanceChange change =
+                    switch (kind) {
+                        case AUTHORIZATION ->
+                                line.line().account().type().hot()
+                                        ? null
+                                        : Journal.BalanceChange.pending(side, amount);
+                        case CAPTURE -> Journal.BalanceChange.posted(side, amount);
+                        case VOID -> null;
+                    };
+            if (change != null) {
+                changes.merge(line.accountId(), change, Journal.BalanceChange::plus);
+            }
+        }
+    }
+
+    /**
+     * Closing a pending entry takes its whole hold out of pending totals, whatever the closing
+     * entry posts: a partial capture's remainder lapses.
+     */
+    private void addClosingChanges(Entry pending, Map<Long, Journal.BalanceChange> changes) {
+        for (Line line : pending.lines()) {
+            if (line.account().type().hot()) {
                 continue;
             }
-            long sign =
-                    switch (kind) {
-                        case AUTHORIZATION -> 1;
-                        case VOID -> -1;
-                    };
-            long amount = sign * line.line().amount();
-            Journal.BalanceChange change =
-                    line.line().side() == Side.DEBIT
-                            ? new Journal.BalanceChange(0, 0, amount, 0)
-                            : new Journal.BalanceChange(0, 0, 0, amount);
-            changes.merge(line.accountId(), change, Journal.BalanceChange::plus);
+            changes.merge(
+                    accountId(line.account()),
+                    Journal.BalanceChange.pending(line.side(), -line.amount()),
+                    Journal.BalanceChange::plus);
         }
-        return changes;
     }
 }

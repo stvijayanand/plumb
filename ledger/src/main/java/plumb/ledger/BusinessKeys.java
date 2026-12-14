@@ -12,6 +12,10 @@ final class BusinessKeys {
         return "payment:" + paymentId + ":authorization";
     }
 
+    static String capture(String paymentId) {
+        return "payment:" + paymentId + ":capture";
+    }
+
     static String voidOf(String paymentId) {
         return "payment:" + paymentId + ":void";
     }
