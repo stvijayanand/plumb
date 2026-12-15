@@ -289,7 +289,7 @@ public class Ledger {
                                         new SettlementRejectedException(
                                                 line.lineId(),
                                                 "payment " + line.paymentId() + " was never captured"));
-        Captured captured = Captured.of(journal.entry(capture.captureEntry()).orElseThrow());
+        Captured captured = captured(capture);
         checkSettles(line, capture, captured);
 
         long merchantNet = captured.amount() - captured.platformFee();
@@ -316,7 +316,7 @@ public class Ledger {
         }
         Postings postings = new Postings();
         List<Recorded> results = new ArrayList<>();
-        results.add(
+        Recorded lineEntry =
                 postings.write(
                         new Journal.NewEntry(
                                 EntryId.forBusinessKey(line.businessKey()),
@@ -326,13 +326,8 @@ public class Ledger {
                                 Optional.empty(),
                                 Optional.empty(),
                                 fboLines),
-                        Optional.empty(),
-                        () -> {
-                            if (!journal.moveCapture(
-                                    line.paymentId(), CaptureRecord.Location.UNSETTLED, location)) {
-                                throw alreadySettled(line);
-                            }
-                        }));
+                        Optional.empty());
+        results.add(lineEntry);
 
         Optional<Recorded> merchantEntry = Optional.empty();
         if (merchantNet > 0) {
@@ -375,6 +370,14 @@ public class Ledger {
             results.add(merchantEntry.get());
         }
         postings.apply();
+        // The capture's money moves under the locks on the balance rows just taken, which a refund
+        // takes before it reads where the money is. A concurrent line for the same capture waits
+        // for those locks, then finds it moved.
+        if (lineEntry.outcome() == Recorded.Outcome.POSTED
+                && !journal.moveCapture(
+                        line.paymentId(), CaptureRecord.Location.UNSETTLED, location)) {
+            throw alreadySettled(line);
+        }
         // The buckets change under the lock on the merchant's maturing balance row, just taken.
         if (!matured
                 && toMaturingOrAvailable > 0
@@ -424,6 +427,11 @@ public class Ledger {
             lines.add(new Line(credit, Side.DEBIT, -amount));
             lines.add(new Line(debit, Side.CREDIT, -amount));
         }
+    }
+
+    /** What the capture record's entry posted. */
+    private Captured captured(CaptureRecord capture) {
+        return Captured.of(journal.entry(capture.captureEntry()).orElseThrow());
     }
 
     /** What a capture entry posted: the PSP, the captured amount and both fees. */
@@ -509,6 +517,81 @@ public class Ledger {
         }
         postings.apply();
         return results;
+    }
+
+    /**
+     * Records a refund the PSP confirmed, full or partial: {@code refund:<refund id>}, Dr the
+     * merchant payable account where the payment's money is / Cr PSP clearing (design doc section
+     * 4). Before settlement that is unsettled; while the payment is maturing it is maturing, and
+     * the refund takes from that payment's maturity bucket (ADR 0014); after maturation it is
+     * available. Both fees stay. A payment may have several refunds, each its own entry.
+     *
+     * <p>Settlement and maturation move a capture's money only while they hold the locks on the
+     * merchant's balance rows, so the refund takes those locks before it reads where the money is:
+     * PSP clearing, unsettled, maturing and available, in one call, in account-id order. Unlike
+     * other postings, it locks before it writes, and so holds PSP clearing's row a little longer.
+     *
+     * @throws RefundRejectedException if the payment was never captured, or the account where its
+     *     money is (for a maturing payment, its maturity bucket) holds less than the refund. The
+     *     waterfall and due from merchant, which cover such a refund, come in #77
+     */
+    public Recorded recordRefund(Refund refund) {
+        CaptureRecord found =
+                journal.capture(refund.paymentId())
+                        .orElseThrow(
+                                () ->
+                                        new RefundRejectedException(
+                                                refund.refundId(),
+                                                "payment " + refund.paymentId() + " was never captured"));
+        String merchantId = found.merchantId();
+        Account pspClearing = Account.pspClearing(captured(found).psp());
+        journal.lockBalances(
+                List.of(
+                        accountId(pspClearing),
+                        accountId(Account.unsettled(merchantId)),
+                        accountId(Account.merchant(merchantId, AccountType.MATURING)),
+                        accountId(Account.merchant(merchantId, AccountType.AVAILABLE))));
+        // Read again under the locks: settlement or maturation may have moved the money meanwhile.
+        CaptureRecord capture = journal.capture(refund.paymentId()).orElseThrow();
+        Account from = Account.merchant(merchantId, capture.location().accountType());
+        boolean maturing = capture.location() == CaptureRecord.Location.MATURING;
+
+        EntryId id = EntryId.forBusinessKey(refund.businessKey());
+        if (journal.recording(id).isEmpty()) {
+            long holds =
+                    maturing
+                            ? journal.maturityBucket(merchantId, capture.maturityDate())
+                            : journal.balance(from, false).orElseThrow().posted();
+            if (holds < refund.amount()) {
+                throw new RefundRejectedException(
+                        refund.refundId(),
+                        "it is "
+                                + refund.amount()
+                                + ", but "
+                                + (maturing ? "the payment's maturity bucket" : from.type())
+                                + " holds "
+                                + holds);
+            }
+        }
+        return record(
+                new Journal.NewEntry(
+                        id,
+                        refund.businessKey(),
+                        EntryKind.REFUND,
+                        refund.payloadHash(),
+                        Optional.empty(),
+                        Optional.empty(),
+                        List.of(
+                                new Line(from, Side.DEBIT, refund.amount()),
+                                new Line(pspClearing, Side.CREDIT, refund.amount()))),
+                Optional.empty(),
+                () -> {
+                    // Under the lock on maturing, taken above.
+                    if (maturing) {
+                        journal.takeFromMaturityBucket(
+                                merchantId, capture.maturityDate(), refund.amount());
+                    }
+                });
     }
 
     /** The merchant's maturity buckets that hold money, soonest maturity date first. */
@@ -631,7 +714,7 @@ public class Ledger {
                                 line.line().account().type().hot()
                                         ? null
                                         : Journal.BalanceChange.pending(side, amount);
-                        case CAPTURE, SETTLEMENT, MATURATION ->
+                        case CAPTURE, SETTLEMENT, MATURATION, REFUND ->
                                 Journal.BalanceChange.posted(side, amount);
                         case VOID -> null;
                     };

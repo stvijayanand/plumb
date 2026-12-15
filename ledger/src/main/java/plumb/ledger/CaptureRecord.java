@@ -30,6 +30,15 @@ public record CaptureRecord(
         /** Settled, in the maturity bucket for its maturity date. */
         MATURING,
         /** Settled and matured, eligible for payout. */
-        AVAILABLE
+        AVAILABLE;
+
+        /** The merchant payable account that holds a capture's money at this location. */
+        AccountType accountType() {
+            return switch (this) {
+                case UNSETTLED -> AccountType.UNSETTLED;
+                case MATURING -> AccountType.MATURING;
+                case AVAILABLE -> AccountType.AVAILABLE;
+            };
+        }
     }
 }

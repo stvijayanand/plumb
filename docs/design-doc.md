@@ -260,6 +260,12 @@ Settled with maturation ([#75](https://github.com/stvijayanand/plumb/issues/75))
 - **One entry per merchant per date,** keyed `maturation:<date>:<merchant id>`: Dr maturing / Cr available for every bucket due on that date or earlier. The run reads and empties each merchant's due buckets under the lock on its maturing balance row, and moves their capture records to available.
 - **Rerunning a date posts nothing.** Money that reaches a due bucket after the merchant's entry for that date has posted (a settlement processed late) waits for the run of a later date, rather than changing an entry already posted.
 
+Settled with refunds from where the payment's money is ([#76](https://github.com/stvijayanand/plumb/issues/76)):
+
+- **One entry per refund,** keyed `refund:<refund id>`: Dr unsettled, maturing or available, whichever the capture record says holds the payment's money / Cr PSP clearing of the capture's PSP. A refund on a maturing payment takes from that payment's maturity bucket, not the soonest. Both fees stay.
+- **A refund locks before it reads where the money is.** It takes the locks on PSP clearing and the merchant's unsettled, maturing and available balance rows in one call, in account-id order, then reads the capture record. Settlement and maturation move a capture record only while they hold those balance-row locks, so the location it reads can't change before it posts.
+- **Until the waterfall ([#77](https://github.com/stvijayanand/plumb/issues/77)),** a refund that account (or bucket) can't cover is rejected and posts nothing.
+
 ## 6. Payments
 
 ### Payment state machine
