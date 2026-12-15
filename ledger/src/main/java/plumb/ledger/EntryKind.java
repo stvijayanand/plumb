@@ -16,5 +16,11 @@ public enum EntryKind {
      * A posted entry for a capture: the captured amount and both fees. It closes the
      * authorization's pending entry when there is one; an ACH capture has none.
      */
-    CAPTURE
+    CAPTURE,
+    /**
+     * A posted entry for a PSP settlement line: the line's own entry (FBO cash / PSP clearing and
+     * the margin sweep), or one merchant's part of it (unsettled to risk reserve and maturing or
+     * available).
+     */
+    SETTLEMENT
 }

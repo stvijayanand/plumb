@@ -46,7 +46,18 @@ class TransactionsTest extends LedgerTestBase {
                 .isInstanceOf(IllegalTransactionStateException.class);
         assertThatThrownBy(() -> ledger.recordAchSucceeded(capture()))
                 .isInstanceOf(IllegalTransactionStateException.class);
+        assertThatThrownBy(() -> ledger.expirePendingEntries(Instant.parse("2000-01-01T00:00:00Z")))
+                .isInstanceOf(IllegalTransactionStateException.class);
+        assertThatThrownBy(
+                        () ->
+                                ledger.recordSettlementLine(
+                                        new SettlementLine(
+                                                "line-1", "psp-a", paymentId, 97_000,
+                                                LocalDate.parse("2026-12-17"))))
+                .isInstanceOf(IllegalTransactionStateException.class);
         assertThatThrownBy(() -> ledger.capture(paymentId))
+                .isInstanceOf(IllegalTransactionStateException.class);
+        assertThatThrownBy(() -> ledger.maturityBuckets(merchantId))
                 .isInstanceOf(IllegalTransactionStateException.class);
         assertThatThrownBy(() -> ledger.openMerchantAccounts(newMerchantId()))
                 .isInstanceOf(IllegalTransactionStateException.class);

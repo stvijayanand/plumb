@@ -188,7 +188,7 @@ Example: $1,000 card payment, platform fee 4% ($40), PSP fee 3% ($30), new merch
 Rules from the same decisions:
 
 - The pending leg is gross only; fees post at capture, so PSP clearing always equals the PSP's own balance net of its fee. Total unsettled differs from what the PSP owes by the platform margin on unsettled payments ($960 vs $970).
-- Settlement posts one entry per settlement line, whether it covers one capture or a batch: one FBO line for the net, plus one move per merchant from the line's items. A batch line without item detail can't post and is a reconciliation break. A negative batch net flips the FBO line.
+- Settlement posts one entry per settlement line, whether it covers one capture or a batch: the FBO line for the net with the margin sweep, then one entry per merchant from the line's items (`settlement:<line id>:<merchant id>`). A batch line without item detail can't post and is a reconciliation break. A negative batch net flips the FBO line.
 - Refunds keep both fees. Holdback is the reserve percentage of what the capture put into the payable, net of the platform fee and same-batch refunds, never below zero, and fixed per capture.
 - A capture whose maturity date has already passed when settlement lands (common for ACH, whose settlement waits out the return window) is credited straight to available.
 
@@ -242,6 +242,18 @@ Settled with captures ([#72](https://github.com/stvijayanand/plumb/issues/72)):
 - **The caller gives the fees in cents.** A capture carries its platform fee and PSP fee, both on the captured amount, and the ledger records them as given: the PSP fee must match the PSP's own figure for PSP clearing to reconcile, so the ledger doesn't recompute it from a rate.
 - **Each capture has a capture record** beside its entry: payment, merchant, capture entry, the capture's business date (from the simulated clock, passed by the caller), its maturity date, its reserve percentage and where its money is now (unsettled at capture). The terms are fixed by privilege as well as by code: the app role may update only the location.
 - **Lock order.** A posting writes its entry, lines and capture record first, then takes `SELECT … FOR UPDATE` on every balance row it changes, in account-id order, then updates them.
+
+Settled with expiry ([#73](https://github.com/stvijayanand/plumb/issues/73)):
+
+- **Expiry writes a void per lapsed pending entry**, keyed `payment:<id>:expiry`, for every open pending entry whose `expires_at` is before the instant the caller gives. A run writes all its voids before it locks any balance row, so a run waiting on a racing capture's insert holds no lock that capture needs.
+- **Losing the race is a result, not an error.** Whichever closing entry loses on `UNIQUE (pending_entry_id)` (a capture, a void or an expiry) gets "pending entry already closed", with the entry that won. A capture recorded once its pending entry is closed by a void or an expiry posts with no pending entry to close, as "posted as a late capture"; raising the reconciliation break is Phase 5's.
+
+Settled with single-capture settlement ([#74](https://github.com/stvijayanand/plumb/issues/74)):
+
+- **The ledger works the settlement out from the capture.** A settlement line names the payment it settles (its item detail), the PSP, the net the PSP paid and the business date it landed. The ledger takes the amount and both fees from the capture entry and the reserve percentage and maturity date from the capture record, and posts nothing if the line's PSP or net (the captured amount less the PSP fee) differs, or the capture is already settled by another line: posting a guess would hide the break.
+- **Holdback rounds half up to the cent.** It is the reserve percentage of the merchant's net, so $960.05 at 10% holds back $96.01.
+- **A margin sweep below zero flips,** Dr FBO cash / Cr operating cash, when the PSP fee is more than the platform fee, so the FBO account still holds exactly the merchant's net.
+- **Maturity buckets** are a mutable snapshot table beside the balance rows, changed only under the lock on the merchant's maturing balance row. "Arrived" means on or before the settlement date: a capture settling on its maturity date goes straight to available.
 
 ## 6. Payments
 
