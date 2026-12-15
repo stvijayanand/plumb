@@ -489,7 +489,8 @@ public class Ledger {
                             + refund.refundId()
                             + " was recorded for another payment or amount");
         }
-        String psp = line(journal.entry(id).orElseThrow(), Side.CREDIT).account().owner();
+        // The refund's PSP is its payment's capture PSP: the hash check above pins the payment.
+        String psp = captured(journal.capture(refund.paymentId()).orElseThrow()).psp();
         if (!psp.equals(line.psp())) {
             throw new SettlementRejectedException(
                     line.lineId(),
