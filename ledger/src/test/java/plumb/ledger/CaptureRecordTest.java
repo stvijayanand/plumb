@@ -51,7 +51,8 @@ class CaptureRecordTest extends LedgerTestBase {
                                 LocalDate.parse("2026-12-16"),
                                 LocalDate.parse("2026-12-25"),
                                 new BigDecimal("10.00"),
-                                CaptureRecord.Location.UNSETTLED));
+                                CaptureRecord.Location.UNSETTLED,
+                                96_000));
     }
 
     @Test

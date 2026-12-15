@@ -35,6 +35,11 @@ final class BusinessKeys {
         return "refund:" + refundId;
     }
 
+    /** A payer's ACH return of the payment: an ACH debit is returned at most once. */
+    static String payerAchReturn(String paymentId) {
+        return "payment:" + paymentId + ":ach-return";
+    }
+
     /** A merchant's maturation run for a date. */
     static String maturation(LocalDate date, String merchantId) {
         return "maturation:" + date + ":" + merchantId;

@@ -336,9 +336,9 @@ final class Journal {
                         """
                         INSERT INTO ledger_capture
                             (payment_id, merchant_id, entry_id, captured_on, maturity_date,
-                             reserve_percentage, location)
+                             reserve_percentage, location, unsettled)
                         VALUES (:paymentId, :merchantId, :entryId, :capturedOn, :maturityDate,
-                                :reservePercentage, :location)
+                                :reservePercentage, :location, :unsettled)
                         """)
                 .param("paymentId", capture.paymentId())
                 .param("merchantId", capture.merchantId())
@@ -347,6 +347,7 @@ final class Journal {
                 .param("maturityDate", capture.maturityDate())
                 .param("reservePercentage", capture.reservePercentage())
                 .param("location", capture.location().name())
+                .param("unsettled", capture.unsettled())
                 .update();
     }
 
@@ -501,21 +502,62 @@ final class Journal {
         return jdbc.sql(
                         """
                         SELECT payment_id, merchant_id, entry_id, captured_on, maturity_date,
-                               reserve_percentage, location
+                               reserve_percentage, location, unsettled
                         FROM ledger_capture
                         WHERE payment_id = :paymentId
                         """)
                 .param("paymentId", paymentId)
-                .query(
-                        (rs, rowNumber) ->
-                                new CaptureRecord(
-                                        rs.getString("payment_id"),
-                                        rs.getString("merchant_id"),
-                                        new EntryId(rs.getObject("entry_id", UUID.class)),
-                                        rs.getObject("captured_on", LocalDate.class),
-                                        rs.getObject("maturity_date", LocalDate.class),
-                                        rs.getBigDecimal("reserve_percentage"),
-                                        CaptureRecord.Location.valueOf(rs.getString("location"))))
+                .query(Journal::captureRecord)
                 .optional();
+    }
+
+    /**
+     * The merchant's unsettled captures that still hold money in unsettled, oldest capture first
+     * (then by payment id). The caller holds the lock on the merchant's unsettled balance row.
+     */
+    List<CaptureRecord> unsettledCaptures(String merchantId) {
+        return jdbc.sql(
+                        """
+                        SELECT payment_id, merchant_id, entry_id, captured_on, maturity_date,
+                               reserve_percentage, location, unsettled
+                        FROM ledger_capture
+                        WHERE merchant_id = :merchantId AND location = 'UNSETTLED'
+                          AND unsettled > 0
+                        ORDER BY captured_on, payment_id
+                        """)
+                .param("merchantId", merchantId)
+                .query(Journal::captureRecord)
+                .list();
+    }
+
+    /**
+     * Takes from what an unsettled capture holds in unsettled. The caller holds the lock on the
+     * merchant's unsettled balance row, which this changes with.
+     */
+    void takeFromCaptureUnsettled(String paymentId, long amount) {
+        int updated =
+                jdbc.sql(
+                                """
+                                UPDATE ledger_capture SET unsettled = unsettled - :amount
+                                WHERE payment_id = :paymentId AND location = 'UNSETTLED'
+                                """)
+                        .param("paymentId", paymentId)
+                        .param("amount", amount)
+                        .update();
+        if (updated != 1) {
+            throw new IllegalStateException("payment " + paymentId + " is not unsettled");
+        }
+    }
+
+    private static CaptureRecord captureRecord(ResultSet rs, int rowNumber) throws SQLException {
+        return new CaptureRecord(
+                rs.getString("payment_id"),
+                rs.getString("merchant_id"),
+                new EntryId(rs.getObject("entry_id", UUID.class)),
+                rs.getObject("captured_on", LocalDate.class),
+                rs.getObject("maturity_date", LocalDate.class),
+                rs.getBigDecimal("reserve_percentage"),
+                CaptureRecord.Location.valueOf(rs.getString("location")),
+                rs.getLong("unsettled"));
     }
 }

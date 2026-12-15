@@ -32,5 +32,9 @@ public enum EntryKind {
      * A posted entry for a refund: Dr the merchant payable account where the payment's money is /
      * Cr PSP clearing.
      */
-    REFUND
+    REFUND,
+    /**
+     * A posted entry for a payer's ACH return: the same lines as a refund of the same amount.
+     */
+    PAYER_ACH_RETURN
 }
