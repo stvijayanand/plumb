@@ -1,11 +1,14 @@
 package plumb.ledger;
 
 /**
- * A settlement line the ledger can't post as given: its payment was never captured, was captured
- * through another PSP or is already settled, or its net differs from the capture's. Posting it
- * would be a guess, so it posts nothing and reconciliation raises the break.
+ * A settlement line the ledger can't post as given: a payment it settles was never captured, was
+ * captured through another PSP or is already settled, a refund it nets was never recorded, its net
+ * differs from its items', or it has no item detail at all ({@link
+ * SettlementWithoutItemDetailException}). Posting it would be a guess, so it posts nothing and
+ * reconciliation raises the break.
  */
-public final class SettlementRejectedException extends LedgerException {
+public sealed class SettlementRejectedException extends LedgerException
+        permits SettlementWithoutItemDetailException {
 
     private static final long serialVersionUID = 1L;
 

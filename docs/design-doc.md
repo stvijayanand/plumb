@@ -274,6 +274,12 @@ Settled with the waterfall and due from merchant ([#77](https://github.com/stvij
 - **A reversal locks everything it may post to before it reads:** PSP clearing, FBO cash, operating cash and the merchant's unsettled, maturing, available, risk reserve and due from merchant, in one call, in account-id order, since how much each holds decides the lines. Taking FBO cash and operating cash later would break the lock order.
 - **The FBO identity holds after a top-up once the PSP nets the refund:** for a refund of settled money, FBO cash exceeds the merchant's settled balances by exactly the refund until then, whatever share of it the platform covered.
 
+Settled with batch settlement lines ([#79](https://github.com/stvijayanand/plumb/issues/79)):
+
+- **A batch line's item detail is its captures and the refunds it nets,** each refund one the ledger has already recorded. The ledger posts nothing if a capture isn't the line's PSP's or is already settled, a refund wasn't recorded for that payment and amount, or the line's net isn't the captures' amounts less PSP fees less the refunds. A line with no items at all gets its own error, so reconciliation can tell a missing breakdown from a mismatch. A single-capture line posts as a batch of one.
+- **A refund the line nets moved its money when it was recorded,** so the line only nets it in the FBO line. A same-batch refund (one on a payment the line also settles) lowers that payment's part of its merchant's entry and its holdback. If it takes more than the payment put in (a full refund keeps the platform fee), the rest comes out of the merchant's other credits in the line, available first, then maturing, soonest bucket first; a merchant whose same-batch refunds exceed everything its captures in the line put in is rejected until the waterfall can cover it.
+- **The line locks every merchant's unsettled, maturing and available rows** with its postings, in one call, even for a merchant whose entry nets to nothing, since its capture records still move under those locks.
+
 ## 6. Payments
 
 ### Payment state machine

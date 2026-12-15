@@ -1,0 +1,316 @@
+package plumb.ledger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/**
+ * A PSP settlement line that covers a batch: several captures, possibly for several merchants, net
+ * of PSP fees and refunds (design doc section 4, ADR 0014). One entry for the line and the margin
+ * sweep, then one entry per merchant in the line.
+ *
+ * <p>Merchant A is new (delay after capture 7 business days, 10% reserve): $1,000 (platform fee
+ * $40, PSP fee $30) and $500 ($20, $15). Merchant B is established (2 business days, no reserve):
+ * $2,000 ($80, $60). All three are ACH captures on Wednesday, settled in one line on Thursday.
+ */
+class BatchSettlementTest extends LedgerTestBase {
+
+    static final LocalDate WEDNESDAY = LocalDate.parse("2026-12-16");
+    static final LocalDate THURSDAY = LocalDate.parse("2026-12-17");
+    /** Wednesday plus 2 business days. */
+    static final LocalDate FRIDAY = LocalDate.parse("2026-12-18");
+    /** Wednesday plus 7 business days. */
+    static final LocalDate NEW_MERCHANTS_MATURITY_DATE = LocalDate.parse("2026-12-25");
+    static final CaptureTerms NEW_MERCHANT = new CaptureTerms(7, new BigDecimal("10"));
+    static final CaptureTerms ESTABLISHED_MERCHANT = new CaptureTerms(2, BigDecimal.ZERO);
+
+    String merchantA;
+    String merchantB;
+    String a1000;
+    String a500;
+    String b2000;
+    SettlementTest.Balances beforeA;
+    SettlementTest.Balances beforeB;
+
+    @BeforeEach
+    void threeCaptures() {
+        merchantA = openMerchant();
+        merchantB = openMerchant();
+        a1000 = captured(merchantA, 100_000, 4_000, 3_000, NEW_MERCHANT);
+        a500 = captured(merchantA, 50_000, 2_000, 1_500, NEW_MERCHANT);
+        b2000 = captured(merchantB, 200_000, 8_000, 6_000, ESTABLISHED_MERCHANT);
+        beforeA = SettlementTest.Balances.read(this, merchantA);
+        beforeB = SettlementTest.Balances.read(this, merchantB);
+    }
+
+    @Test
+    void aBatchAcrossTwoMerchantsPostsOneLineEntryAndOneEntryPerMerchant() {
+        String lineId = SettlementTest.newLineId();
+        BatchSettlementLine line =
+                new BatchSettlementLine(
+                        lineId, "psp-a", List.of(a1000, a500, b2000), List.of(), 339_500, THURSDAY);
+
+        List<Recorded> recorded = inTransaction(() -> ledger.recordSettlementLine(line));
+
+        assertThat(recorded).extracting(Recorded::outcome).containsOnly(Recorded.Outcome.POSTED);
+        assertThat(recorded)
+                .extracting(r -> r.entry().businessKey())
+                .containsExactlyInAnyOrder(
+                        "settlement:" + lineId,
+                        "settlement:" + lineId + ":" + merchantA,
+                        "settlement:" + lineId + ":" + merchantB);
+        assertThat(recorded.get(0).entry().lines())
+                .containsExactly(
+                        new Line(Account.fboCash(), Side.DEBIT, 339_500),
+                        new Line(Account.pspClearing("psp-a"), Side.CREDIT, 339_500),
+                        new Line(Account.operatingCash(), Side.DEBIT, 3_500),
+                        new Line(Account.fboCash(), Side.CREDIT, 3_500));
+        assertThat(entryFor(recorded, merchantA).lines())
+                .containsExactly(
+                        new Line(Account.unsettled(merchantA), Side.DEBIT, 144_000),
+                        new Line(Account.merchant(merchantA, AccountType.RISK_RESERVE), Side.CREDIT, 14_400),
+                        new Line(Account.merchant(merchantA, AccountType.MATURING), Side.CREDIT, 129_600));
+        assertThat(entryFor(recorded, merchantB).lines())
+                .containsExactly(
+                        new Line(Account.unsettled(merchantB), Side.DEBIT, 192_000),
+                        new Line(Account.merchant(merchantB, AccountType.MATURING), Side.CREDIT, 192_000));
+
+        SettlementTest.Balances changeA = SettlementTest.Balances.read(this, merchantA).minus(beforeA);
+        SettlementTest.Balances changeB = SettlementTest.Balances.read(this, merchantB).minus(beforeB);
+        // FBO cash, operating cash and PSP clearing are platform accounts: both reads see the line.
+        assertThat(changeA.fboCash()).isEqualTo(336_000);
+        assertThat(changeA.operatingCash()).isEqualTo(3_500);
+        assertThat(changeA.pspClearing()).isEqualTo(-339_500);
+        assertThat(changeA.unsettled()).isEqualTo(-144_000);
+        assertThat(changeA.riskReserve()).isEqualTo(14_400);
+        assertThat(changeA.maturing()).isEqualTo(129_600);
+        assertThat(changeB.unsettled()).isEqualTo(-192_000);
+        assertThat(changeB.riskReserve()).isZero();
+        assertThat(changeB.maturing()).isEqualTo(192_000);
+        assertThat(inTransaction(() -> ledger.maturityBuckets(merchantA)))
+                .containsExactly(new MaturityBucket(NEW_MERCHANTS_MATURITY_DATE, 129_600));
+        assertThat(inTransaction(() -> ledger.maturityBuckets(merchantB)))
+                .containsExactly(new MaturityBucket(FRIDAY, 192_000));
+        for (String paymentId : List.of(a1000, a500, b2000)) {
+            assertThat(inTransaction(() -> ledger.capture(paymentId)).orElseThrow().location())
+                    .isEqualTo(CaptureRecord.Location.MATURING);
+        }
+    }
+
+    @Test
+    void aSameBatchRefundReducesItsPaymentsHoldback() {
+        Refund refund = refunded(a1000, 30_000);
+
+        List<Recorded> recorded =
+                inTransaction(
+                        () ->
+                                ledger.recordSettlementLine(
+                                        batch(List.of(a1000, a500, b2000), List.of(refund), 309_500)));
+
+        // $1,000 less the $40 fee less the $300 refund is $660: $66 held back. $500's is $48.
+        assertThat(entryFor(recorded, merchantA).lines())
+                .containsExactly(
+                        new Line(Account.unsettled(merchantA), Side.DEBIT, 114_000),
+                        new Line(Account.merchant(merchantA, AccountType.RISK_RESERVE), Side.CREDIT, 11_400),
+                        new Line(Account.merchant(merchantA, AccountType.MATURING), Side.CREDIT, 102_600));
+        SettlementTest.Balances changeA = SettlementTest.Balances.read(this, merchantA).minus(beforeA);
+        assertThat(changeA.unsettled()).isEqualTo(-144_000);
+        assertThat(changeA.pspClearing()).isEqualTo(-339_500);
+        assertThat(changeA.fboCash()).isEqualTo(306_000);
+        assertThat(changeA.fboCash())
+                .isEqualTo(
+                        changeA.riskReserve()
+                                + changeA.maturing()
+                                + SettlementTest.Balances.read(this, merchantB).minus(beforeB).maturing());
+        assertThat(inTransaction(() -> ledger.maturityBuckets(merchantA)))
+                .containsExactly(new MaturityBucket(NEW_MERCHANTS_MATURITY_DATE, 102_600));
+    }
+
+    @Test
+    void aSameBatchRefundLargerThanWhatItsPaymentPutInHoldsNothingBackAndNeverGoesBelowZero() {
+        // A full refund of $1,000 takes $40 more than the payment put in, net of its fee.
+        Refund refund = refunded(a1000, 100_000);
+
+        List<Recorded> recorded =
+                inTransaction(
+                        () ->
+                                ledger.recordSettlementLine(
+                                        batch(List.of(a1000, a500, b2000), List.of(refund), 239_500)));
+
+        // Only the $500 capture holds back ($48); the $40 comes out of its maturing credit.
+        assertThat(entryFor(recorded, merchantA).lines())
+                .containsExactly(
+                        new Line(Account.unsettled(merchantA), Side.DEBIT, 44_000),
+                        new Line(Account.merchant(merchantA, AccountType.RISK_RESERVE), Side.CREDIT, 4_800),
+                        new Line(Account.merchant(merchantA, AccountType.MATURING), Side.CREDIT, 39_200));
+        SettlementTest.Balances changeA = SettlementTest.Balances.read(this, merchantA).minus(beforeA);
+        assertThat(changeA.unsettled()).isEqualTo(-144_000);
+        assertThat(changeA.riskReserve()).isEqualTo(4_800);
+        assertThat(changeA.fboCash()).isEqualTo(236_000);
+        assertThat(inTransaction(() -> ledger.maturityBuckets(merchantA)))
+                .containsExactly(new MaturityBucket(NEW_MERCHANTS_MATURITY_DATE, 39_200));
+    }
+
+    @Test
+    void aBatchWithANegativeNetFlipsTheFboLine() {
+        inTransaction(
+                () ->
+                        ledger.recordSettlementLine(
+                                new SettlementLine(
+                                        SettlementTest.newLineId(), "psp-a", a1000, 97_000, THURSDAY)));
+        Refund refund = refunded(a1000, 60_000);
+        SettlementTest.Balances before = SettlementTest.Balances.read(this, merchantA);
+
+        List<Recorded> recorded =
+                inTransaction(
+                        () ->
+                                ledger.recordSettlementLine(
+                                        batch(List.of(a500), List.of(refund), -11_500)));
+
+        assertThat(recorded.get(0).entry().lines())
+                .containsExactly(
+                        new Line(Account.pspClearing("psp-a"), Side.DEBIT, 11_500),
+                        new Line(Account.fboCash(), Side.CREDIT, 11_500),
+                        new Line(Account.operatingCash(), Side.DEBIT, 500),
+                        new Line(Account.fboCash(), Side.CREDIT, 500));
+        SettlementTest.Balances change = SettlementTest.Balances.read(this, merchantA).minus(before);
+        assertThat(change.fboCash()).isEqualTo(-12_000);
+        assertThat(change.pspClearing()).isEqualTo(11_500);
+        assertThat(change.riskReserve()).isEqualTo(4_800);
+        assertThat(change.maturing()).isEqualTo(43_200);
+        // The refund's own entry took the $600 from maturing; the line only nets it.
+        SettlementTest.Balances all = SettlementTest.Balances.read(this, merchantA).minus(beforeA);
+        assertThat(all.riskReserve() + all.maturing() + all.available()).isEqualTo(84_000);
+    }
+
+    @Test
+    void aBatchLineWithoutItemDetailIsRejectedWithADistinctErrorAndPostsNothing() {
+        BatchSettlementLine line = batch(List.of(), List.of(), 339_500);
+
+        assertThatThrownBy(() -> inTransaction(() -> ledger.recordSettlementLine(line)))
+                .isInstanceOf(SettlementWithoutItemDetailException.class);
+
+        assertThat(SettlementTest.Balances.read(this, merchantA)).isEqualTo(beforeA);
+        assertThat(inTransaction(() -> ledger.entry(EntryId.forBusinessKey("settlement:" + line.lineId()))))
+                .isEmpty();
+    }
+
+    @Test
+    void aBatchNettingARefundTheLedgerNeverRecordedIsRejectedAndPostsNothing() {
+        Refund neverRecorded = new Refund("refund-" + UUID.randomUUID(), a1000, 30_000);
+
+        assertThatThrownBy(
+                        () ->
+                                inTransaction(
+                                        () ->
+                                                ledger.recordSettlementLine(
+                                                        batch(
+                                                                List.of(a1000, a500, b2000),
+                                                                List.of(neverRecorded),
+                                                                309_500))))
+                .isInstanceOf(SettlementRejectedException.class)
+                .isNotInstanceOf(SettlementWithoutItemDetailException.class);
+
+        assertThat(SettlementTest.Balances.read(this, merchantA)).isEqualTo(beforeA);
+        assertThat(inTransaction(() -> ledger.capture(a1000)).orElseThrow().location())
+                .isEqualTo(CaptureRecord.Location.UNSETTLED);
+    }
+
+    @Test
+    void aBatchWhoseNetDiffersFromItsItemsIsRejectedAndPostsNothing() {
+        assertThatThrownBy(
+                        () ->
+                                inTransaction(
+                                        () ->
+                                                ledger.recordSettlementLine(
+                                                        batch(List.of(a1000, a500, b2000), List.of(), 339_501))))
+                .isInstanceOf(SettlementRejectedException.class);
+
+        assertThat(SettlementTest.Balances.read(this, merchantA)).isEqualTo(beforeA);
+        assertThat(SettlementTest.Balances.read(this, merchantB)).isEqualTo(beforeB);
+    }
+
+    @Test
+    void manyConcurrentDuplicateBatchLinesLeaveExactlyOneSetOfEntriesAndCorrectBalances()
+            throws Exception {
+        BatchSettlementLine line = batch(List.of(a1000, a500, b2000), List.of(), 339_500);
+        int callers = 16;
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<List<Recorded>>> calls = new ArrayList<>();
+        try (ExecutorService pool = Executors.newFixedThreadPool(callers)) {
+            for (int i = 0; i < callers; i++) {
+                calls.add(
+                        pool.submit(
+                                () -> {
+                                    start.await();
+                                    return inTransaction(() -> ledger.recordSettlementLine(line));
+                                }));
+            }
+            start.countDown();
+            List<Recorded> results = new ArrayList<>();
+            for (Future<List<Recorded>> call : calls) {
+                results.addAll(call.get());
+            }
+
+            assertThat(results).filteredOn(r -> r.outcome() == Recorded.Outcome.POSTED).hasSize(3);
+            assertThat(results)
+                    .filteredOn(r -> r.outcome() == Recorded.Outcome.ALREADY_POSTED)
+                    .hasSize(3 * (callers - 1));
+        }
+        SettlementTest.Balances changeA = SettlementTest.Balances.read(this, merchantA).minus(beforeA);
+        SettlementTest.Balances changeB = SettlementTest.Balances.read(this, merchantB).minus(beforeB);
+        assertThat(changeA.fboCash()).isEqualTo(336_000);
+        assertThat(changeA.pspClearing()).isEqualTo(-339_500);
+        assertThat(changeA.unsettled()).isEqualTo(-144_000);
+        assertThat(changeA.riskReserve()).isEqualTo(14_400);
+        assertThat(changeA.maturing()).isEqualTo(129_600);
+        assertThat(changeB.unsettled()).isEqualTo(-192_000);
+        assertThat(changeB.maturing()).isEqualTo(192_000);
+        assertThat(inTransaction(() -> ledger.maturityBuckets(merchantA)))
+                .containsExactly(new MaturityBucket(NEW_MERCHANTS_MATURITY_DATE, 129_600));
+        assertThat(inTransaction(() -> ledger.maturityBuckets(merchantB)))
+                .containsExactly(new MaturityBucket(FRIDAY, 192_000));
+    }
+
+    private BatchSettlementLine batch(List<String> captures, List<Refund> refunds, long net) {
+        return new BatchSettlementLine(
+                SettlementTest.newLineId(), "psp-a", captures, refunds, net, THURSDAY);
+    }
+
+    private Refund refunded(String paymentId, long amount) {
+        Refund refund = new Refund("refund-" + UUID.randomUUID(), paymentId, amount);
+        inTransaction(() -> ledger.recordRefund(refund));
+        return refund;
+    }
+
+    private static Entry entryFor(List<Recorded> recorded, String merchantId) {
+        return recorded.stream()
+                .map(Recorded::entry)
+                .filter(e -> e.businessKey().endsWith(":" + merchantId))
+                .findFirst()
+                .orElseThrow();
+    }
+
+    private String captured(
+            String merchantId, long amount, long platformFee, long pspFee, CaptureTerms terms) {
+        String paymentId = newPaymentId();
+        inTransaction(
+                () ->
+                        ledger.recordAchSucceeded(
+                                new Capture(
+                                        paymentId, merchantId, "psp-a", amount, platformFee, pspFee,
+                                        WEDNESDAY, terms)));
+        return paymentId;
+    }
+}
