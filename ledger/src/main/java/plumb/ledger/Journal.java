@@ -386,6 +386,61 @@ final class Journal {
                 .update();
     }
 
+    /** The merchants with a bucket due on {@code date} or earlier that holds money, in id order. */
+    List<String> merchantsWithBucketsDueBy(LocalDate date) {
+        return jdbc.sql(
+                        """
+                        SELECT DISTINCT merchant_id FROM ledger_maturity_bucket
+                        WHERE maturity_date <= :date AND amount > 0
+                        ORDER BY merchant_id
+                        """)
+                .param("date", date)
+                .query(String.class)
+                .list();
+    }
+
+    /**
+     * What the merchant's buckets due on {@code date} or earlier hold. The caller holds the lock
+     * on the merchant's maturing balance row, under which the buckets change.
+     */
+    long dueBucketsTotal(String merchantId, LocalDate date) {
+        return jdbc.sql(
+                        """
+                        SELECT coalesce(sum(amount), 0) FROM ledger_maturity_bucket
+                        WHERE merchant_id = :merchantId AND maturity_date <= :date
+                        """)
+                .param("merchantId", merchantId)
+                .param("date", date)
+                .query(Long.class)
+                .single();
+    }
+
+    /**
+     * Empties the merchant's buckets due on {@code date} or earlier, and moves the capture records
+     * whose money was in them from maturing to available. The caller holds the lock on the
+     * merchant's maturing balance row.
+     */
+    void matureDueBuckets(String merchantId, LocalDate date) {
+        jdbc.sql(
+                        """
+                        DELETE FROM ledger_maturity_bucket
+                        WHERE merchant_id = :merchantId AND maturity_date <= :date
+                        """)
+                .param("merchantId", merchantId)
+                .param("date", date)
+                .update();
+        jdbc.sql(
+                        """
+                        UPDATE ledger_capture SET location = 'AVAILABLE'
+                        WHERE merchant_id = :merchantId
+                          AND location = 'MATURING'
+                          AND maturity_date <= :date
+                        """)
+                .param("merchantId", merchantId)
+                .param("date", date)
+                .update();
+    }
+
     /** The merchant's maturity buckets that hold money, soonest first. */
     List<MaturityBucket> maturityBuckets(String merchantId) {
         return jdbc.sql(

@@ -255,6 +255,11 @@ Settled with single-capture settlement ([#74](https://github.com/stvijayanand/pl
 - **A margin sweep below zero flips,** Dr FBO cash / Cr operating cash, when the PSP fee is more than the platform fee, so the FBO account still holds exactly the merchant's net.
 - **Maturity buckets** are a mutable snapshot table beside the balance rows, changed only under the lock on the merchant's maturing balance row. "Arrived" means on or before the settlement date: a capture settling on its maturity date goes straight to available.
 
+Settled with maturation ([#75](https://github.com/stvijayanand/plumb/issues/75)):
+
+- **One entry per merchant per date,** keyed `maturation:<date>:<merchant id>`: Dr maturing / Cr available for every bucket due on that date or earlier. The run reads and empties each merchant's due buckets under the lock on its maturing balance row, and moves their capture records to available.
+- **Rerunning a date posts nothing.** Money that reaches a due bucket after the merchant's entry for that date has posted (a settlement processed late) waits for the run of a later date, rather than changing an entry already posted.
+
 ## 6. Payments
 
 ### Payment state machine
