@@ -139,8 +139,12 @@ class BatchSettlementTest extends LedgerTestBase {
 
     @Test
     void aSameBatchRefundLargerThanWhatItsPaymentPutInHoldsNothingBackAndNeverGoesBelowZero() {
-        // A full refund of $1,000 takes $40 more than the payment put in, net of its fee.
+        // A full refund of $1,000 takes the payment's $960 and, through the waterfall, $40 of the
+        // $500 capture's share of unsettled.
         Refund refund = refunded(a1000, 100_000);
+        assertThat(inTransaction(() -> ledger.capture(a1000)).orElseThrow().unsettled()).isZero();
+        assertThat(inTransaction(() -> ledger.capture(a500)).orElseThrow().unsettled())
+                .isEqualTo(44_000);
 
         List<Recorded> recorded =
                 inTransaction(
@@ -148,18 +152,71 @@ class BatchSettlementTest extends LedgerTestBase {
                                 ledger.recordSettlementLine(
                                         batch(List.of(a1000, a500, b2000), List.of(refund), 239_500)));
 
-        // Only the $500 capture holds back ($48); the $40 comes out of its maturing credit.
+        // Only the $500 capture holds back: 10% of the $440 it still holds.
         assertThat(entryFor(recorded, merchantA).lines())
                 .containsExactly(
                         new Line(Account.unsettled(merchantA), Side.DEBIT, 44_000),
-                        new Line(Account.merchant(merchantA, AccountType.RISK_RESERVE), Side.CREDIT, 4_800),
-                        new Line(Account.merchant(merchantA, AccountType.MATURING), Side.CREDIT, 39_200));
+                        new Line(Account.merchant(merchantA, AccountType.RISK_RESERVE), Side.CREDIT, 4_400),
+                        new Line(Account.merchant(merchantA, AccountType.MATURING), Side.CREDIT, 39_600));
         SettlementTest.Balances changeA = SettlementTest.Balances.read(this, merchantA).minus(beforeA);
         assertThat(changeA.unsettled()).isEqualTo(-144_000);
-        assertThat(changeA.riskReserve()).isEqualTo(4_800);
+        assertThat(changeA.riskReserve()).isEqualTo(4_400);
         assertThat(changeA.fboCash()).isEqualTo(236_000);
         assertThat(inTransaction(() -> ledger.maturityBuckets(merchantA)))
-                .containsExactly(new MaturityBucket(NEW_MERCHANTS_MATURITY_DATE, 39_200));
+                .containsExactly(new MaturityBucket(NEW_MERCHANTS_MATURITY_DATE, 39_600));
+    }
+
+    @Test
+    void aSameBatchRefundThatRanTheWaterfallIsNotChargedAgainstTheLinesOtherCaptures() {
+        String merchant = openMerchant();
+        String refundedFirst = captured(merchant, 100_000, 4_000, 3_000, NEW_MERCHANT);
+        // The full refund takes the payment's $960 from unsettled and $40 from due from merchant.
+        Refund refund = refunded(refundedFirst, 100_000);
+        String capturedLater = captured(merchant, 100_000, 4_000, 3_000, NEW_MERCHANT);
+        SettlementTest.Balances before = SettlementTest.Balances.read(this, merchant);
+
+        List<Recorded> recorded =
+                inTransaction(
+                        () ->
+                                ledger.recordSettlementLine(
+                                        batch(List.of(refundedFirst, capturedLater), List.of(refund), 94_000)));
+
+        // Only the later capture still has money in unsettled: $960, $96 held back.
+        assertThat(entryFor(recorded, merchant).lines())
+                .containsExactly(
+                        new Line(Account.unsettled(merchant), Side.DEBIT, 96_000),
+                        new Line(Account.merchant(merchant, AccountType.RISK_RESERVE), Side.CREDIT, 9_600),
+                        new Line(Account.merchant(merchant, AccountType.MATURING), Side.CREDIT, 86_400));
+        assertThat(inTransaction(() -> ledger.balance(Account.unsettled(merchant))).posted()).isZero();
+        assertThat(
+                        inTransaction(
+                                        () ->
+                                                ledger.balance(
+                                                        Account.merchant(merchant, AccountType.DUE_FROM_MERCHANT)))
+                                .posted())
+                .isEqualTo(4_000);
+        SettlementTest.Balances change = SettlementTest.Balances.read(this, merchant).minus(before);
+        assertThat(change.riskReserve()).isEqualTo(9_600);
+        assertThat(change.maturing()).isEqualTo(86_400);
+    }
+
+    @Test
+    void aCaptureSettledAfterAnEarlierLineNettedItsRefundDebitsOnlyWhatItStillHolds() {
+        Refund refund = refunded(a1000, 30_000);
+        inTransaction(() -> ledger.recordSettlementLine(batch(List.of(), List.of(refund), -30_000)));
+        SettlementTest.Balances before = SettlementTest.Balances.read(this, merchantA);
+
+        List<Recorded> recorded =
+                inTransaction(() -> ledger.recordSettlementLine(batch(List.of(a1000), List.of(), 97_000)));
+
+        // $1,000 less the $40 fee less the $300 refund leaves $660 in unsettled: $66 held back.
+        assertThat(entryFor(recorded, merchantA).lines())
+                .containsExactly(
+                        new Line(Account.unsettled(merchantA), Side.DEBIT, 66_000),
+                        new Line(Account.merchant(merchantA, AccountType.RISK_RESERVE), Side.CREDIT, 6_600),
+                        new Line(Account.merchant(merchantA, AccountType.MATURING), Side.CREDIT, 59_400));
+        assertThat(SettlementTest.Balances.read(this, merchantA).minus(before).unsettled())
+                .isEqualTo(-66_000);
     }
 
     @Test

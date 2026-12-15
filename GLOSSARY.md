@@ -41,7 +41,7 @@ What a merchant owes the platform after a refund or payer ACH return took more t
 _Avoid_: Negative balance, merchant debt, merchant receivable
 
 **Waterfall**:
-The order a refund or payer ACH return takes a merchant's money in when the account its payment's money is in can't cover it: available, then maturing, then unsettled, then risk reserve. What's left becomes due from merchant.
+The order a refund or payer ACH return takes a merchant's money in when the payment's own money (its share of unsettled, its maturity bucket, or available) can't cover it: available, then maturing, then unsettled, then risk reserve. What's left becomes due from merchant.
 _Avoid_: Cascade, fallback order
 
 **Merchant losses**:

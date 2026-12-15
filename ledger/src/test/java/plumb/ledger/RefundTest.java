@@ -254,6 +254,45 @@ class RefundTest extends LedgerTestBase {
     }
 
     @Test
+    void anUnsettledPaymentsRefundTakesOnlyItsOwnShareOfUnsettledBeforeTheWaterfall() {
+        String settledEarlier = newPaymentId();
+        captured(settledEarlier, NEW_MERCHANT);
+        settled(settledEarlier, MATURITY_DATE); // available $864
+        String alsoUnsettled = newPaymentId();
+        captured(alsoUnsettled, NEW_MERCHANT); // its own $960 in unsettled
+
+        Recorded recorded = inTransaction(() -> ledger.recordRefund(refund(newRefundId(), 100_000)));
+
+        // The payment's own $960, then available, before another payment's share of unsettled.
+        assertThat(recorded.entry().lines())
+                .containsExactly(
+                        new Line(merchant(AccountType.UNSETTLED), Side.DEBIT, 96_000),
+                        new Line(merchant(AccountType.AVAILABLE), Side.DEBIT, 4_000),
+                        new Line(Account.pspClearing("psp-a"), Side.CREDIT, 100_000));
+        assertThat(inTransaction(() -> ledger.capture(paymentId)).orElseThrow().unsettled()).isZero();
+        assertThat(inTransaction(() -> ledger.capture(alsoUnsettled)).orElseThrow().unsettled())
+                .isEqualTo(96_000);
+    }
+
+    @Test
+    void theWaterfallsUnsettledStepTakesTheOldestCapturesShareFirst() {
+        settled(paymentId, MATURITY_DATE); // available $864, reserve $96
+        String older = newPaymentId();
+        captured(older, NEW_MERCHANT, WEDNESDAY); // $960 in unsettled
+        String newer = newPaymentId();
+        captured(newer, NEW_MERCHANT, THURSDAY); // $960 in unsettled
+
+        inTransaction(() -> ledger.recordRefund(refund(newRefundId(), 100_000)));
+
+        // $864 from available, then $136 from the oldest capture's share.
+        assertThat(inTransaction(() -> ledger.capture(older)).orElseThrow().unsettled())
+                .isEqualTo(82_400);
+        assertThat(inTransaction(() -> ledger.capture(newer)).orElseThrow().unsettled())
+                .isEqualTo(96_000);
+        assertThat(posted(AccountType.UNSETTLED)).isEqualTo(82_400 + 96_000);
+    }
+
+    @Test
     void aWaterfallDebitOfMaturingTakesFromTheSoonestMaturingBucketFirst() {
         String maturesLater = newPaymentId();
         captured(maturesLater, NEW_MERCHANT);
@@ -446,13 +485,22 @@ class RefundTest extends LedgerTestBase {
         captured(merchantId, paymentId, terms);
     }
 
+    private void captured(String paymentId, CaptureTerms terms, LocalDate capturedOn) {
+        captured(merchantId, paymentId, terms, capturedOn);
+    }
+
     private void captured(String merchantId, String paymentId, CaptureTerms terms) {
+        captured(merchantId, paymentId, terms, WEDNESDAY);
+    }
+
+    private void captured(
+            String merchantId, String paymentId, CaptureTerms terms, LocalDate capturedOn) {
         inTransaction(
                 () ->
                         ledger.recordAchSucceeded(
                                 new Capture(
                                         paymentId, merchantId, "psp-a", 100_000, 4_000, 3_000,
-                                        WEDNESDAY, terms)));
+                                        capturedOn, terms)));
     }
 
     private void settled(String paymentId) {
