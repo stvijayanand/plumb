@@ -264,7 +264,15 @@ Settled with refunds from where the payment's money is ([#76](https://github.com
 
 - **One entry per refund,** keyed `refund:<refund id>`: Dr unsettled, maturing or available, whichever the capture record says holds the payment's money / Cr PSP clearing of the capture's PSP. A refund on a maturing payment takes from that payment's maturity bucket, not the soonest. Both fees stay.
 - **A refund locks before it reads where the money is.** It takes the locks on PSP clearing and the merchant's unsettled, maturing and available balance rows in one call, in account-id order, then reads the capture record. Settlement and maturation move a capture record only while they hold those balance-row locks, so the location it reads can't change before it posts.
-- **Until the waterfall ([#77](https://github.com/stvijayanand/plumb/issues/77)),** a refund that account (or bucket) can't cover is rejected and posts nothing.
+- **Until the waterfall ([#77](https://github.com/stvijayanand/plumb/issues/77)),** a refund that account (or bucket) can't cover is rejected and posts nothing. *Superseded by #77, below: such a refund now runs the waterfall.*
+
+Settled with the waterfall and due from merchant ([#77](https://github.com/stvijayanand/plumb/issues/77)):
+
+- **A reversal is one entry, whatever it takes from.** Dr the account (or bucket) where the payment's money is, then available, maturing, unsettled and risk reserve as far as each holds, then due from merchant for the rest / Cr PSP clearing; plus Dr FBO cash / Cr operating cash for the due-from-merchant amount. Each account appears once, so a maturing payment's own bucket and the waterfall's maturing step make one maturing line.
+- **The waterfall's maturing step takes the soonest-maturing bucket first,** after the payment's own bucket if that was the first account. The buckets keep summing to maturing.
+- **A payer ACH return posts as a refund of the same amount,** keyed `payment:<id>:ach-return` (an ACH debit is returned at most once), kind payer ACH return. Both fees stay, as for a refund; whether fees are kept on a payer ACH return is still open (section 15).
+- **A reversal locks everything it may post to before it reads:** PSP clearing, FBO cash, operating cash and the merchant's unsettled, maturing, available, risk reserve and due from merchant, in one call, in account-id order, since how much each holds decides the lines. Taking FBO cash and operating cash later would break the lock order.
+- **The FBO identity holds after a top-up once the PSP nets the refund:** for a refund of settled money, FBO cash exceeds the merchant's settled balances by exactly the refund until then, whatever share of it the platform covered.
 
 ## 6. Payments
 

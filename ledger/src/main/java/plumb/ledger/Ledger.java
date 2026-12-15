@@ -5,10 +5,12 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.function.Supplier;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -526,72 +528,191 @@ public class Ledger {
      * the refund takes from that payment's maturity bucket (ADR 0014); after maturation it is
      * available. Both fees stay. A payment may have several refunds, each its own entry.
      *
-     * <p>Settlement and maturation move a capture's money only while they hold the locks on the
-     * merchant's balance rows, so the refund takes those locks before it reads where the money is:
-     * PSP clearing, unsettled, maturing and available, in one call, in account-id order. Unlike
-     * other postings, it locks before it writes, and so holds PSP clearing's row a little longer.
+     * <p>A refund is never refused for lack of funds (ADR 0006). What that first account (or
+     * bucket) can't cover runs the <b>waterfall</b>: available, then maturing (soonest-maturing
+     * bucket first), then unsettled, then risk reserve. Any remainder is Dr due from merchant, and
+     * the same entry tops up the FBO account for it: Dr FBO cash / Cr operating cash. Every
+     * merchant payable account stays non-negative.
      *
-     * @throws RefundRejectedException if the payment was never captured, or the account where its
-     *     money is (for a maturing payment, its maturity bucket) holds less than the refund. The
-     *     waterfall and due from merchant, which cover such a refund, come in #77
+     * <p>Settlement and maturation move a capture's money only while they hold the locks on the
+     * merchant's balance rows, so the refund takes every lock it may need before it reads where the
+     * money is and how much each account holds: PSP clearing, FBO cash, operating cash and the
+     * merchant's unsettled, maturing, available, risk reserve and due from merchant, in one call,
+     * in account-id order. Unlike other postings, it locks before it writes, and so holds the hot
+     * rows a little longer.
+     *
+     * @throws RefundRejectedException if the payment was never captured; nothing is posted
      */
     public Recorded recordRefund(Refund refund) {
-        CaptureRecord found =
-                journal.capture(refund.paymentId())
-                        .orElseThrow(
-                                () ->
-                                        new RefundRejectedException(
-                                                refund.refundId(),
-                                                "payment " + refund.paymentId() + " was never captured"));
+        return recordReversal(
+                refund.paymentId(),
+                refund.amount(),
+                refund.businessKey(),
+                EntryKind.REFUND,
+                refund.payloadHash(),
+                () ->
+                        new RefundRejectedException(
+                                refund.refundId(),
+                                "payment " + refund.paymentId() + " was never captured"));
+    }
+
+    /**
+     * Records a payer's ACH return of a captured ACH payment: {@code payment:<id>:ach-return},
+     * posted exactly as a refund of the same amount would be (see {@link #recordRefund}),
+     * waterfall, due from merchant and top-up included. Both fees stay. ACH returns can't be
+     * refused, so neither is this for lack of funds (ADR 0006).
+     *
+     * @throws PayerAchReturnRejectedException if the payment was never captured; nothing is posted
+     */
+    public Recorded recordPayerAchReturn(PayerAchReturn achReturn) {
+        return recordReversal(
+                achReturn.paymentId(),
+                achReturn.amount(),
+                achReturn.businessKey(),
+                EntryKind.PAYER_ACH_RETURN,
+                achReturn.payloadHash(),
+                () ->
+                        new PayerAchReturnRejectedException(
+                                achReturn.paymentId(), "the payment was never captured"));
+    }
+
+    /** The waterfall's order after the first account (ADRs 0006 and 0014). */
+    private static final List<AccountType> WATERFALL =
+            List.of(
+                    AccountType.AVAILABLE,
+                    AccountType.MATURING,
+                    AccountType.UNSETTLED,
+                    AccountType.RISK_RESERVE);
+
+    /**
+     * A refund or payer ACH return: Dr where the payment's money is, then the waterfall, then due
+     * from merchant with its top-up / Cr PSP clearing.
+     */
+    private Recorded recordReversal(
+            String paymentId,
+            long amount,
+            String businessKey,
+            EntryKind kind,
+            byte[] payloadHash,
+            Supplier<? extends LedgerException> neverCaptured) {
+        CaptureRecord found = journal.capture(paymentId).orElseThrow(neverCaptured);
         String merchantId = found.merchantId();
         Account pspClearing = Account.pspClearing(captured(found).psp());
-        journal.lockBalances(
-                List.of(
-                        accountId(pspClearing),
-                        accountId(Account.unsettled(merchantId)),
-                        accountId(Account.merchant(merchantId, AccountType.MATURING)),
-                        accountId(Account.merchant(merchantId, AccountType.AVAILABLE))));
-        // Read again under the locks: settlement or maturation may have moved the money meanwhile.
-        CaptureRecord capture = journal.capture(refund.paymentId()).orElseThrow();
-        Account from = Account.merchant(merchantId, capture.location().accountType());
-        boolean maturing = capture.location() == CaptureRecord.Location.MATURING;
-
-        EntryId id = EntryId.forBusinessKey(refund.businessKey());
-        if (journal.recording(id).isEmpty()) {
-            long holds =
-                    maturing
-                            ? journal.maturityBucket(merchantId, capture.maturityDate())
-                            : journal.balance(from, false).orElseThrow().posted();
-            if (holds < refund.amount()) {
-                throw new RefundRejectedException(
-                        refund.refundId(),
-                        "it is "
-                                + refund.amount()
-                                + ", but "
-                                + (maturing ? "the payment's maturity bucket" : from.type())
-                                + " holds "
-                                + holds);
-            }
+        Account dueFromMerchant = Account.merchant(merchantId, AccountType.DUE_FROM_MERCHANT);
+        List<Long> toLock = new ArrayList<>();
+        toLock.add(accountId(pspClearing));
+        toLock.add(accountId(Account.fboCash()));
+        toLock.add(accountId(Account.operatingCash()));
+        for (AccountType type : WATERFALL) {
+            toLock.add(accountId(Account.merchant(merchantId, type)));
         }
+        toLock.add(accountId(dueFromMerchant));
+        journal.lockBalances(toLock);
+        // Read again under the locks: settlement or maturation may have moved the money meanwhile.
+        CaptureRecord capture = journal.capture(paymentId).orElseThrow();
+        Waterfall taken = waterfall(capture, amount);
+
+        List<Line> lines = new ArrayList<>();
+        taken.fromAccounts()
+                .forEach(
+                        (type, take) ->
+                                lines.add(
+                                        new Line(
+                                                Account.merchant(merchantId, type),
+                                                Side.DEBIT,
+                                                take)));
+        long due = taken.dueFromMerchant();
+        if (due > 0) {
+            lines.add(new Line(dueFromMerchant, Side.DEBIT, due));
+        }
+        lines.add(new Line(pspClearing, Side.CREDIT, amount));
+        // The platform covers the shortfall: no merchant is funded by another's money (ADR 0005).
+        addPair(lines, Account.fboCash(), Account.operatingCash(), due);
         return record(
                 new Journal.NewEntry(
-                        id,
-                        refund.businessKey(),
-                        EntryKind.REFUND,
-                        refund.payloadHash(),
+                        EntryId.forBusinessKey(businessKey),
+                        businessKey,
+                        kind,
+                        payloadHash,
                         Optional.empty(),
                         Optional.empty(),
-                        List.of(
-                                new Line(from, Side.DEBIT, refund.amount()),
-                                new Line(pspClearing, Side.CREDIT, refund.amount()))),
+                        lines),
                 Optional.empty(),
-                () -> {
-                    // Under the lock on maturing, taken above.
-                    if (maturing) {
-                        journal.takeFromMaturityBucket(
-                                merchantId, capture.maturityDate(), refund.amount());
+                // Under the lock on maturing, taken above.
+                () ->
+                        taken.fromBuckets()
+                                .forEach(
+                                        (date, take) ->
+                                                journal.takeFromMaturityBucket(
+                                                        merchantId, date, take)));
+    }
+
+    /**
+     * What a reversal takes from each merchant payable account, in the order it takes them, and
+     * from each maturity bucket; and the remainder, due from merchant.
+     */
+    private record Waterfall(
+            Map<AccountType, Long> fromAccounts,
+            Map<LocalDate, Long> fromBuckets,
+            long dueFromMerchant) {}
+
+    /**
+     * Works out the waterfall for {@code amount} against the capture's merchant. The caller holds
+     * the locks on the merchant's balance rows, under which they and its buckets change.
+     */
+    private Waterfall waterfall(CaptureRecord capture, long amount) {
+        String merchantId = capture.merchantId();
+        Map<AccountType, Long> fromAccounts = new LinkedHashMap<>();
+        Map<LocalDate, Long> fromBuckets = new LinkedHashMap<>();
+        long remaining = amount;
+
+        AccountType first = capture.location().accountType();
+        long firstTake =
+                Math.min(
+                        remaining,
+                        first == AccountType.MATURING
+                                ? journal.maturityBucket(merchantId, capture.maturityDate())
+                                : posted(Account.merchant(merchantId, first)));
+        if (firstTake > 0) {
+            fromAccounts.merge(first, firstTake, Long::sum);
+            if (first == AccountType.MATURING) {
+                fromBuckets.merge(capture.maturityDate(), firstTake, Long::sum);
+            }
+            remaining -= firstTake;
+        }
+
+        for (AccountType type : WATERFALL) {
+            if (remaining == 0) {
+                break;
+            }
+            long holds =
+                    posted(Account.merchant(merchantId, type)) - fromAccounts.getOrDefault(type, 0L);
+            long take = Math.min(remaining, holds);
+            if (take <= 0) {
+                continue;
+            }
+            fromAccounts.merge(type, take, Long::sum);
+            remaining -= take;
+            if (type == AccountType.MATURING) {
+                // Not tied to a payment's bucket: soonest-maturing first (ADR 0014).
+                long fromMaturing = take;
+                for (MaturityBucket bucket : journal.maturityBuckets(merchantId)) {
+                    long left =
+                            bucket.amount()
+                                    - fromBuckets.getOrDefault(bucket.maturityDate(), 0L);
+                    long fromBucket = Math.min(fromMaturing, left);
+                    if (fromBucket > 0) {
+                        fromBuckets.merge(bucket.maturityDate(), fromBucket, Long::sum);
+                        fromMaturing -= fromBucket;
                     }
-                });
+                }
+            }
+        }
+        return new Waterfall(fromAccounts, fromBuckets, remaining);
+    }
+
+    private long posted(Account account) {
+        return journal.balance(account, false).orElseThrow().posted();
     }
 
     /** The merchant's maturity buckets that hold money, soonest maturity date first. */
@@ -714,7 +835,7 @@ public class Ledger {
                                 line.line().account().type().hot()
                                         ? null
                                         : Journal.BalanceChange.pending(side, amount);
-                        case CAPTURE, SETTLEMENT, MATURATION, REFUND ->
+                        case CAPTURE, SETTLEMENT, MATURATION, REFUND, PAYER_ACH_RETURN ->
                                 Journal.BalanceChange.posted(side, amount);
                         case VOID -> null;
                     };

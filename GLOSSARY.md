@@ -40,6 +40,10 @@ _Avoid_: Merchant balance, wallet
 What a merchant owes the platform after a refund or payer ACH return took more than the merchant's payable and risk reserve could cover, so the platform paid the difference from its own money.
 _Avoid_: Negative balance, merchant debt, merchant receivable
 
+**Waterfall**:
+The order a refund or payer ACH return takes a merchant's money in when the account its payment's money is in can't cover it: available, then maturing, then unsettled, then risk reserve. What's left becomes due from merchant.
+_Avoid_: Cascade, fallback order
+
 **Merchant losses**:
 The platform's expense for amounts due from merchants that it has written off as unrecoverable.
 _Avoid_: Bad debt, credit losses
