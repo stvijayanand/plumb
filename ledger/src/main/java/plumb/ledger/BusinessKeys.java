@@ -31,6 +31,10 @@ final class BusinessKeys {
         return "settlement:" + lineId + ":" + merchantId;
     }
 
+    static String refund(String refundId) {
+        return "refund:" + refundId;
+    }
+
     /** A merchant's maturation run for a date. */
     static String maturation(LocalDate date, String merchantId) {
         return "maturation:" + date + ":" + merchantId;

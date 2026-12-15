@@ -386,6 +386,45 @@ final class Journal {
                 .update();
     }
 
+    /** What the merchant's bucket for the maturity date holds: zero if it isn't open. */
+    long maturityBucket(String merchantId, LocalDate maturityDate) {
+        return jdbc.sql(
+                        """
+                        SELECT coalesce(sum(amount), 0) FROM ledger_maturity_bucket
+                        WHERE merchant_id = :merchantId AND maturity_date = :maturityDate
+                        """)
+                .param("merchantId", merchantId)
+                .param("maturityDate", maturityDate)
+                .query(Long.class)
+                .single();
+    }
+
+    /**
+     * Takes from the merchant's bucket for the maturity date, which holds at least the amount,
+     * and deletes it if that empties it. The caller holds the lock on the merchant's maturing
+     * balance row.
+     */
+    void takeFromMaturityBucket(String merchantId, LocalDate maturityDate, long amount) {
+        jdbc.sql(
+                        """
+                        UPDATE ledger_maturity_bucket SET amount = amount - :amount
+                        WHERE merchant_id = :merchantId AND maturity_date = :maturityDate
+                        """)
+                .param("merchantId", merchantId)
+                .param("maturityDate", maturityDate)
+                .param("amount", amount)
+                .update();
+        jdbc.sql(
+                        """
+                        DELETE FROM ledger_maturity_bucket
+                        WHERE merchant_id = :merchantId AND maturity_date = :maturityDate
+                          AND amount = 0
+                        """)
+                .param("merchantId", merchantId)
+                .param("maturityDate", maturityDate)
+                .update();
+    }
+
     /** The merchants with a bucket due on {@code date} or earlier that holds money, in id order. */
     List<String> merchantsWithBucketsDueBy(LocalDate date) {
         return jdbc.sql(

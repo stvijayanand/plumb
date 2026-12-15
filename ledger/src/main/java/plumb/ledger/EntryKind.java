@@ -27,5 +27,10 @@ public enum EntryKind {
      * A posted entry for one merchant's maturation on a date: Dr maturing / Cr available for every
      * maturity bucket due on that date or earlier.
      */
-    MATURATION
+    MATURATION,
+    /**
+     * A posted entry for a refund: Dr the merchant payable account where the payment's money is /
+     * Cr PSP clearing.
+     */
+    REFUND
 }
