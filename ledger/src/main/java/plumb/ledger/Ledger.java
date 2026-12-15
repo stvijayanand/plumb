@@ -5,10 +5,13 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -257,60 +260,114 @@ public class Ledger {
     }
 
     /**
-     * Records a PSP settlement line that covers a single capture (design doc section 4, ADR 0014):
+     * Records a PSP settlement line that covers a single capture: a batch line of one capture,
+     * posted as {@link #recordSettlementLine(BatchSettlementLine)} posts it. For the $1,000
+     * example, the line's entry is Dr FBO cash / Cr PSP clearing 970 and Dr operating cash / Cr FBO
+     * cash 10; the merchant's is Dr unsettled 960 / Cr risk reserve 96 / Cr maturing 864.
+     *
+     * @return the line's entry, then the merchant's, if the merchant's net is more than zero
+     * @throws SettlementRejectedException as for a batch line
+     */
+    public List<Recorded> recordSettlementLine(SettlementLine line) {
+        return recordSettlementLine(line.asBatch());
+    }
+
+    /**
+     * Records a PSP settlement line that covers a batch of captures, possibly for several
+     * merchants, net of PSP fees and refunds (design doc section 4, ADR 0014):
      *
      * <ul>
      *   <li>the line's entry, {@code settlement:<line id>}: Dr FBO cash / Cr PSP clearing for the
-     *       line's net, and the margin sweep, Dr operating cash / Cr FBO cash for the platform fee
-     *       minus the PSP fee (flipped if the PSP fee is the larger)
-     *   <li>the merchant's entry, {@code settlement:<line id>:<merchant id>}: Dr unsettled for the
-     *       merchant's net (the captured amount less the platform fee); Cr risk reserve for the
-     *       holdback, the capture's reserve percentage of that net, rounded half up to the cent; Cr
-     *       maturing with the rest, in the maturity bucket for the capture's maturity date. A
-     *       capture whose maturity date has arrived by the day the line settled is credited straight
-     *       to available instead.
+     *       line's net, flipped if the net is negative, and the margin sweep, Dr operating cash /
+     *       Cr FBO cash for the captures' platform fees minus their PSP fees (flipped if the PSP
+     *       fees are the larger)
+     *   <li>one entry per merchant with captures in the line, {@code settlement:<line id>:<merchant
+     *       id>}: Dr unsettled for what the merchant's captures put into the payable, net of the
+     *       platform fee and of same-batch refunds; Cr risk reserve for the holdbacks; Cr maturing
+     *       with the rest, each capture's in the maturity bucket for its maturity date, or Cr
+     *       available for a capture whose maturity date has arrived by the day the line settled
      * </ul>
      *
-     * The capture record's location moves to maturing or available. Replaying the line posts
-     * nothing new and returns the entries already posted.
+     * <p>Each capture's holdback is its reserve percentage of what it put into the payable, net of
+     * the platform fee and of same-batch refunds on that payment, rounded half up to the cent and
+     * never below zero. A refund the line nets was posted when it was recorded, so the line's
+     * merchant entries post nothing for it; a same-batch refund only lowers its payment's part. If
+     * same-batch refunds take more than a payment put in, the rest comes out of what the merchant's
+     * other captures in the line credit to available, then to maturing, soonest bucket first.
      *
-     * @return the line's entry, then the merchant's, if the merchant's net is more than zero
-     * @throws SettlementRejectedException if the payment was never captured, was captured through
-     *     another PSP or is already settled by another line, or the line's net isn't the capture's
-     *     amount less its PSP fee. When another line settles the same capture concurrently, this
-     *     is thrown after the line's entry is written, so the caller's transaction must roll back
-     *     (as Spring's does on any runtime exception) for nothing to post
+     * <p>The capture records move to maturing or available. Replaying the line posts nothing new
+     * and returns the entries already posted.
+     *
+     * @return the line's entry, then each merchant's with anything to post, in merchant-id order
+     * @throws SettlementWithoutItemDetailException if the line has no captures and no refunds
+     * @throws SettlementRejectedException if a capture was never captured, was captured through
+     *     another PSP or is already settled by another line; a refund was never recorded, was
+     *     recorded for another payment or amount, or went through another PSP; an item appears
+     *     twice; the line's net isn't the items' net; or a merchant's same-batch refunds are more
+     *     than its captures in the line put in. When another line settles the same capture
+     *     concurrently, this is thrown after the line's entry is written, so the caller's
+     *     transaction must roll back (as Spring's does on any runtime exception) for nothing to
+     *     post
      */
-    public List<Recorded> recordSettlementLine(SettlementLine line) {
-        CaptureRecord capture =
-                journal.capture(line.paymentId())
-                        .orElseThrow(
-                                () ->
-                                        new SettlementRejectedException(
-                                                line.lineId(),
-                                                "payment " + line.paymentId() + " was never captured"));
-        Captured captured = captured(capture);
-        checkSettles(line, capture, captured);
+    public List<Recorded> recordSettlementLine(BatchSettlementLine line) {
+        if (line.captures().isEmpty() && line.refunds().isEmpty()) {
+            throw new SettlementWithoutItemDetailException(line.lineId());
+        }
+        if (line.refunds().stream().map(Refund::refundId).distinct().count()
+                != line.refunds().size()) {
+            throw new SettlementRejectedException(line.lineId(), "a refund appears twice");
+        }
+        if (line.captures().stream().distinct().count() != line.captures().size()) {
+            throw new SettlementRejectedException(line.lineId(), "a capture appears twice");
+        }
+        boolean recordedBefore =
+                journal.recording(EntryId.forBusinessKey(line.businessKey())).isPresent();
+        Map<String, Long> sameBatchRefunds = new TreeMap<>();
+        long refunded = 0;
+        for (Refund refund : line.sortedRefunds()) {
+            checkNets(line, refund);
+            refunded += refund.amount();
+            if (line.captures().contains(refund.paymentId())) {
+                sameBatchRefunds.merge(refund.paymentId(), refund.amount(), Long::sum);
+            }
+        }
 
-        long merchantNet = captured.amount() - captured.platformFee();
-        long holdback =
-                capture.reservePercentage()
-                        .multiply(BigDecimal.valueOf(merchantNet))
-                        .movePointLeft(2)
-                        .setScale(0, RoundingMode.HALF_UP)
-                        .longValueExact();
-        long toMaturingOrAvailable = merchantNet - holdback;
-        boolean matured = !capture.maturityDate().isAfter(line.settledOn());
-        CaptureRecord.Location location =
-                matured ? CaptureRecord.Location.AVAILABLE : CaptureRecord.Location.MATURING;
+        Map<String, MerchantPart> parts = new TreeMap<>();
+        Map<String, CaptureRecord.Location> moves = new TreeMap<>();
+        long capturesNet = 0;
+        long margin = 0;
+        for (String paymentId : line.captures()) {
+            CaptureRecord capture = settleable(line, paymentId, recordedBefore);
+            Captured captured = captured(capture);
+            capturesNet += captured.amount() - captured.pspFee();
+            margin += captured.platformFee() - captured.pspFee();
+            boolean matured = !capture.maturityDate().isAfter(line.settledOn());
+            moves.put(
+                    paymentId,
+                    matured ? CaptureRecord.Location.AVAILABLE : CaptureRecord.Location.MATURING);
+            parts.computeIfAbsent(capture.merchantId(), MerchantPart::new)
+                    .add(
+                            capture,
+                            captured.amount()
+                                    - captured.platformFee()
+                                    - sameBatchRefunds.getOrDefault(paymentId, 0L),
+                            matured);
+        }
+        if (capturesNet - refunded != line.net()) {
+            throw new SettlementRejectedException(
+                    line.lineId(),
+                    "its net is "
+                            + line.net()
+                            + ", but its captures less their PSP fees and its refunds net "
+                            + (capturesNet - refunded));
+        }
+        for (MerchantPart part : parts.values()) {
+            part.coverShortfall(line);
+        }
 
         List<Line> fboLines = new ArrayList<>();
         addPair(fboLines, Account.fboCash(), Account.pspClearing(line.psp()), line.net());
-        addPair(
-                fboLines,
-                Account.operatingCash(),
-                Account.fboCash(),
-                captured.platformFee() - captured.pspFee());
+        addPair(fboLines, Account.operatingCash(), Account.fboCash(), margin);
         if (fboLines.isEmpty()) {
             throw new SettlementRejectedException(line.lineId(), "it moves no money");
         }
@@ -329,93 +386,239 @@ public class Ledger {
                         Optional.empty());
         results.add(lineEntry);
 
-        Optional<Recorded> merchantEntry = Optional.empty();
-        if (merchantNet > 0) {
-            String merchantKey = BusinessKeys.settlement(line.lineId(), capture.merchantId());
-            List<Line> merchantLines = new ArrayList<>();
-            merchantLines.add(new Line(Account.unsettled(capture.merchantId()), Side.DEBIT, merchantNet));
-            if (holdback > 0) {
-                merchantLines.add(
-                        new Line(
-                                Account.merchant(capture.merchantId(), AccountType.RISK_RESERVE),
-                                Side.CREDIT,
-                                holdback));
+        List<MerchantPart> postedParts = new ArrayList<>();
+        for (MerchantPart part : parts.values()) {
+            // A refund reads where a payment's money is under these locks; the capture records
+            // move under them below, even for a merchant whose entry posts nothing.
+            for (AccountType type :
+                    List.of(AccountType.UNSETTLED, AccountType.MATURING, AccountType.AVAILABLE)) {
+                postings.lock(accountId(Account.merchant(part.merchantId, type)));
             }
-            if (toMaturingOrAvailable > 0) {
-                merchantLines.add(
-                        new Line(
-                                Account.merchant(
-                                        capture.merchantId(),
-                                        matured ? AccountType.AVAILABLE : AccountType.MATURING),
-                                Side.CREDIT,
-                                toMaturingOrAvailable));
+            List<Line> merchantLines = part.lines();
+            if (merchantLines.isEmpty()) {
+                continue;
             }
-            merchantEntry =
-                    Optional.of(
-                            postings.write(
-                                    new Journal.NewEntry(
-                                            EntryId.forBusinessKey(merchantKey),
-                                            merchantKey,
-                                            EntryKind.SETTLEMENT,
-                                            Hashing.payloadHash(
-                                                    "settlement",
-                                                    line.lineId(),
-                                                    capture.merchantId(),
-                                                    line.paymentId(),
-                                                    line.settledOn()),
-                                            Optional.empty(),
-                                            Optional.empty(),
-                                            merchantLines),
-                                    Optional.empty()));
-            results.add(merchantEntry.get());
+            String merchantKey = BusinessKeys.settlement(line.lineId(), part.merchantId);
+            Recorded merchantEntry =
+                    postings.write(
+                            new Journal.NewEntry(
+                                    EntryId.forBusinessKey(merchantKey),
+                                    merchantKey,
+                                    EntryKind.SETTLEMENT,
+                                    part.payloadHash(line, sameBatchRefunds),
+                                    Optional.empty(),
+                                    Optional.empty(),
+                                    merchantLines),
+                            Optional.empty());
+            results.add(merchantEntry);
+            if (merchantEntry.outcome() == Recorded.Outcome.POSTED) {
+                postedParts.add(part);
+            }
         }
         postings.apply();
-        // The capture's money moves under the locks on the balance rows just taken, which a refund
+        // The captures' money moves under the locks on the balance rows just taken, which a refund
         // takes before it reads where the money is. A concurrent line for the same capture waits
         // for those locks, then finds it moved.
-        if (lineEntry.outcome() == Recorded.Outcome.POSTED
-                && !journal.moveCapture(
-                        line.paymentId(), CaptureRecord.Location.UNSETTLED, location)) {
-            throw alreadySettled(line);
+        if (lineEntry.outcome() == Recorded.Outcome.POSTED) {
+            moves.forEach(
+                    (paymentId, location) -> {
+                        if (!journal.moveCapture(
+                                paymentId, CaptureRecord.Location.UNSETTLED, location)) {
+                            throw alreadySettled(line, paymentId);
+                        }
+                    });
         }
-        // The buckets change under the lock on the merchant's maturing balance row, just taken.
-        if (!matured
-                && toMaturingOrAvailable > 0
-                && merchantEntry.map(r -> r.outcome() == Recorded.Outcome.POSTED).orElse(false)) {
-            journal.addToMaturityBucket(
-                    capture.merchantId(), capture.maturityDate(), toMaturingOrAvailable);
+        // The buckets change under the lock on each merchant's maturing balance row, just taken.
+        for (MerchantPart part : postedParts) {
+            part.toMaturing.forEach(
+                    (maturityDate, amount) ->
+                            journal.addToMaturityBucket(part.merchantId, maturityDate, amount));
         }
         return results;
     }
 
     /**
-     * A settlement line must be the PSP's settlement of this capture, for the capture's amount less
-     * its PSP fee, and the capture must not be settled already, unless by this same line.
+     * A capture the line settles must have been captured through the line's PSP, and must not be
+     * settled already, unless by this same line.
      */
-    private void checkSettles(SettlementLine line, CaptureRecord capture, Captured captured) {
-        if (!captured.psp().equals(line.psp())) {
+    private CaptureRecord settleable(
+            BatchSettlementLine line, String paymentId, boolean recordedBefore) {
+        CaptureRecord capture =
+                journal.capture(paymentId)
+                        .orElseThrow(
+                                () ->
+                                        new SettlementRejectedException(
+                                                line.lineId(),
+                                                "payment " + paymentId + " was never captured"));
+        String psp = captured(capture).psp();
+        if (!psp.equals(line.psp())) {
             throw new SettlementRejectedException(
                     line.lineId(),
-                    "it is from " + line.psp() + ", but the capture was through " + captured.psp());
+                    "it is from "
+                            + line.psp()
+                            + ", but payment "
+                            + paymentId
+                            + " was captured through "
+                            + psp);
         }
-        long net = captured.amount() - captured.pspFee();
-        if (line.net() != net) {
+        if (capture.location() != CaptureRecord.Location.UNSETTLED && !recordedBefore) {
+            throw alreadySettled(line, paymentId);
+        }
+        return capture;
+    }
+
+    /**
+     * A refund the line nets must be one the ledger recorded, for the same payment and amount,
+     * through the line's PSP: its entry has already moved the money, and the line only nets it.
+     */
+    private void checkNets(BatchSettlementLine line, Refund refund) {
+        EntryId id = EntryId.forBusinessKey(refund.businessKey());
+        Journal.Recording recording =
+                journal.recording(id)
+                        .orElseThrow(
+                                () ->
+                                        new SettlementRejectedException(
+                                                line.lineId(),
+                                                "refund " + refund.refundId() + " was never recorded"));
+        if (!Arrays.equals(recording.payloadHash(), refund.payloadHash())) {
             throw new SettlementRejectedException(
                     line.lineId(),
-                    "its net is "
-                            + line.net()
-                            + ", but the capture's amount less its PSP fee is "
-                            + net);
+                    "refund "
+                            + refund.refundId()
+                            + " was recorded for another payment or amount");
         }
-        if (capture.location() != CaptureRecord.Location.UNSETTLED
-                && journal.recording(EntryId.forBusinessKey(line.businessKey())).isEmpty()) {
-            throw alreadySettled(line);
+        String psp = line(journal.entry(id).orElseThrow(), Side.CREDIT).account().owner();
+        if (!psp.equals(line.psp())) {
+            throw new SettlementRejectedException(
+                    line.lineId(),
+                    "it is from "
+                            + line.psp()
+                            + ", but refund "
+                            + refund.refundId()
+                            + " went through "
+                            + psp);
         }
     }
 
-    private static SettlementRejectedException alreadySettled(SettlementLine line) {
+    private static SettlementRejectedException alreadySettled(
+            BatchSettlementLine line, String paymentId) {
         return new SettlementRejectedException(
-                line.lineId(), "payment " + line.paymentId() + " is already settled");
+                line.lineId(), "payment " + paymentId + " is already settled");
+    }
+
+    /** What one merchant's captures in a settlement line credit, and to where. */
+    private static final class MerchantPart {
+
+        private final String merchantId;
+        private final List<String> paymentIds = new ArrayList<>();
+        private long unsettled;
+        private long holdback;
+        private long toAvailable;
+        private final TreeMap<LocalDate, Long> toMaturing = new TreeMap<>();
+        private long shortfall;
+
+        MerchantPart(String merchantId) {
+            this.merchantId = merchantId;
+        }
+
+        /**
+         * Adds a capture that put {@code paidIn} into the payable, net of the platform fee and of
+         * same-batch refunds: negative if those refunds took more.
+         */
+        void add(CaptureRecord capture, long paidIn, boolean matured) {
+            paymentIds.add(capture.paymentId());
+            unsettled += paidIn;
+            long held =
+                    paidIn <= 0
+                            ? 0
+                            : capture.reservePercentage()
+                                    .multiply(BigDecimal.valueOf(paidIn))
+                                    .movePointLeft(2)
+                                    .setScale(0, RoundingMode.HALF_UP)
+                                    .longValueExact();
+            holdback += held;
+            long rest = paidIn - held;
+            if (rest < 0) {
+                shortfall -= rest;
+            } else if (matured) {
+                toAvailable += rest;
+            } else if (rest > 0) {
+                toMaturing.merge(capture.maturityDate(), rest, Long::sum);
+            }
+        }
+
+        /**
+         * Takes what same-batch refunds took beyond their payments' part out of the merchant's
+         * other credits in the line: available, then maturing, soonest bucket first.
+         */
+        void coverShortfall(BatchSettlementLine line) {
+            long fromAvailable = Math.min(shortfall, toAvailable);
+            toAvailable -= fromAvailable;
+            shortfall -= fromAvailable;
+            while (shortfall > 0 && !toMaturing.isEmpty()) {
+                Map.Entry<LocalDate, Long> soonest = toMaturing.firstEntry();
+                long taken = Math.min(shortfall, soonest.getValue());
+                shortfall -= taken;
+                if (taken == soonest.getValue()) {
+                    toMaturing.remove(soonest.getKey());
+                } else {
+                    toMaturing.put(soonest.getKey(), soonest.getValue() - taken);
+                }
+            }
+            if (shortfall > 0) {
+                throw new SettlementRejectedException(
+                        line.lineId(),
+                        "merchant "
+                                + merchantId
+                                + "'s same-batch refunds are "
+                                + shortfall
+                                + " more than its captures in the line put in");
+            }
+        }
+
+        /** Dr unsettled / Cr risk reserve, maturing and available: none if it all nets to zero. */
+        List<Line> lines() {
+            List<Line> lines = new ArrayList<>();
+            if (unsettled <= 0) {
+                return lines;
+            }
+            lines.add(new Line(Account.unsettled(merchantId), Side.DEBIT, unsettled));
+            if (holdback > 0) {
+                lines.add(
+                        new Line(
+                                Account.merchant(merchantId, AccountType.RISK_RESERVE),
+                                Side.CREDIT,
+                                holdback));
+            }
+            long maturing = toMaturing.values().stream().mapToLong(Long::longValue).sum();
+            if (maturing > 0) {
+                lines.add(
+                        new Line(
+                                Account.merchant(merchantId, AccountType.MATURING),
+                                Side.CREDIT,
+                                maturing));
+            }
+            if (toAvailable > 0) {
+                lines.add(
+                        new Line(
+                                Account.merchant(merchantId, AccountType.AVAILABLE),
+                                Side.CREDIT,
+                                toAvailable));
+            }
+            return lines;
+        }
+
+        /** The merchant's items in the line: its captures and the same-batch refunds on them. */
+        byte[] payloadHash(BatchSettlementLine line, Map<String, Long> sameBatchRefunds) {
+            List<Object> fields =
+                    new ArrayList<>(
+                            List.of("settlement", line.lineId(), merchantId, line.settledOn()));
+            for (String paymentId : paymentIds.stream().sorted().toList()) {
+                fields.add(paymentId);
+                fields.add(sameBatchRefunds.getOrDefault(paymentId, 0L));
+            }
+            return Hashing.payloadHash(fields.toArray());
+        }
     }
 
     /** Adds Dr {@code debit} / Cr {@code credit} for the amount: flipped if negative, none if zero. */
@@ -643,6 +846,7 @@ public class Ledger {
     private final class Postings {
 
         private final Map<Long, Journal.BalanceChange> changes = new TreeMap<>();
+        private final Set<Long> alsoLocked = new TreeSet<>();
 
         Recorded write(Journal.NewEntry entry, Optional<Entry> closesPending) {
             return write(entry, closesPending, () -> {});
@@ -673,8 +877,15 @@ public class Ledger {
          * other's rows and the locks are held as briefly as the transaction allows (ADR 0004).
          */
         void apply() {
-            journal.lockBalances(changes.keySet());
+            Set<Long> locked = new TreeSet<>(alsoLocked);
+            locked.addAll(changes.keySet());
+            journal.lockBalances(locked);
             changes.forEach(journal::change);
+        }
+
+        /** Locks the balance row in {@link #apply} too, whether or not the entries change it. */
+        void lock(long accountId) {
+            alsoLocked.add(accountId);
         }
     }
 

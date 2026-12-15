@@ -1,11 +1,13 @@
 package plumb.ledger;
 
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Objects;
 
 /**
  * One line of a PSP's settlement file that covers a single capture (design doc section 4, ADR
- * 0014). Batch lines, which cover several payments net of fees and refunds, come later (#79).
+ * 0014). It posts as a {@link BatchSettlementLine} of that one capture, which covers several
+ * payments net of fees and refunds.
  *
  * @param lineId the line's id, unique across every PSP's settlement files: the entry ids are
  *     {@code settlement:<line id>} and {@code settlement:<line id>:<merchant id>}, with no PSP in
@@ -27,11 +29,8 @@ public record SettlementLine(
         Objects.requireNonNull(settledOn, "settledOn");
     }
 
-    String businessKey() {
-        return BusinessKeys.settlement(lineId);
-    }
-
-    byte[] payloadHash() {
-        return Hashing.payloadHash("settlement", lineId, psp, paymentId, net, settledOn);
+    /** The same line as a batch line of its one capture. */
+    BatchSettlementLine asBatch() {
+        return new BatchSettlementLine(lineId, psp, List.of(paymentId), List.of(), net, settledOn);
     }
 }

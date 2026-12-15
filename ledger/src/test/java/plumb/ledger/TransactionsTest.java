@@ -7,6 +7,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -54,6 +55,13 @@ class TransactionsTest extends LedgerTestBase {
                                         new SettlementLine(
                                                 "line-1", "psp-a", paymentId, 97_000,
                                                 LocalDate.parse("2026-12-17"))))
+                .isInstanceOf(IllegalTransactionStateException.class);
+        assertThatThrownBy(
+                        () ->
+                                ledger.recordSettlementLine(
+                                        new BatchSettlementLine(
+                                                "line-2", "psp-a", List.of(paymentId), List.of(),
+                                                97_000, LocalDate.parse("2026-12-17"))))
                 .isInstanceOf(IllegalTransactionStateException.class);
         assertThatThrownBy(() -> ledger.capture(paymentId))
                 .isInstanceOf(IllegalTransactionStateException.class);
