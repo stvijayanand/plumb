@@ -1,5 +1,7 @@
 package plumb.ledger;
 
+import java.time.LocalDate;
+
 /**
  * Business keys: the source object an event happens exactly once for, plus the ledger event
  * (ADR 0004). An entry's id is a hash of its business key.
@@ -27,6 +29,11 @@ final class BusinessKeys {
     /** A merchant's part of a settlement line. */
     static String settlement(String lineId, String merchantId) {
         return "settlement:" + lineId + ":" + merchantId;
+    }
+
+    /** A merchant's maturation run for a date. */
+    static String maturation(LocalDate date, String merchantId) {
+        return "maturation:" + date + ":" + merchantId;
     }
 
     /** The expiry of the authorization whose pending entry has this business key. */

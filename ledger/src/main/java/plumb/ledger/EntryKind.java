@@ -22,5 +22,10 @@ public enum EntryKind {
      * the margin sweep), or one merchant's part of it (unsettled to risk reserve and maturing or
      * available).
      */
-    SETTLEMENT
+    SETTLEMENT,
+    /**
+     * A posted entry for one merchant's maturation on a date: Dr maturing / Cr available for every
+     * maturity bucket due on that date or earlier.
+     */
+    MATURATION
 }

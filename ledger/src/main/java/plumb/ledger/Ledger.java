@@ -3,6 +3,7 @@ package plumb.ledger;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -452,6 +453,64 @@ public class Ledger {
         }
     }
 
+    /**
+     * Runs maturation for {@code date}, which the caller reads from the simulated clock: the ledger
+     * never reads the system clock (ADRs 0013 and 0015). Each merchant with maturity buckets due on
+     * {@code date} or earlier gets one entry, {@code maturation:<date>:<merchant id>}: Dr maturing /
+     * Cr available for all of them. The buckets are emptied and their capture records move to
+     * available.
+     *
+     * <p>Maturation is idempotent per merchant and date: rerunning a date posts nothing, since its
+     * buckets are empty. Money that reaches a due bucket after a merchant's entry for the date is
+     * posted (a settlement processed late) waits for the run of a later date.
+     *
+     * <p>Each merchant's buckets are read and emptied under the lock on its maturing balance row,
+     * as settlement fills them, so they always sum to the maturing balance. Unlike other postings,
+     * the run must lock before it writes, since the amount it posts is read under the lock. It
+     * takes every merchant's maturing and available rows in one call, in account-id order, the
+     * order every posting locks in, so it can't deadlock with one.
+     *
+     * @return one result per merchant it found with buckets due: {@link Recorded.Outcome#POSTED},
+     *     or {@link Recorded.Outcome#ALREADY_POSTED} if the merchant's entry for the date was
+     *     posted before
+     */
+    public List<Recorded> runMaturation(LocalDate date) {
+        List<String> merchantIds = journal.merchantsWithBucketsDueBy(date);
+        List<Long> accountIds = new ArrayList<>();
+        for (String merchantId : merchantIds) {
+            accountIds.add(accountId(Account.merchant(merchantId, AccountType.MATURING)));
+            accountIds.add(accountId(Account.merchant(merchantId, AccountType.AVAILABLE)));
+        }
+        journal.lockBalances(accountIds);
+        Postings postings = new Postings();
+        List<Recorded> results = new ArrayList<>();
+        for (String merchantId : merchantIds) {
+            Account maturing = Account.merchant(merchantId, AccountType.MATURING);
+            Account available = Account.merchant(merchantId, AccountType.AVAILABLE);
+            long due = journal.dueBucketsTotal(merchantId, date);
+            if (due == 0) {
+                continue; // a concurrent run matured them first
+            }
+            String businessKey = BusinessKeys.maturation(date, merchantId);
+            results.add(
+                    postings.write(
+                            new Journal.NewEntry(
+                                    EntryId.forBusinessKey(businessKey),
+                                    businessKey,
+                                    EntryKind.MATURATION,
+                                    Hashing.payloadHash("maturation", date, merchantId),
+                                    Optional.empty(),
+                                    Optional.empty(),
+                                    List.of(
+                                            new Line(maturing, Side.DEBIT, due),
+                                            new Line(available, Side.CREDIT, due))),
+                            Optional.empty(),
+                            () -> journal.matureDueBuckets(merchantId, date)));
+        }
+        postings.apply();
+        return results;
+    }
+
     /** The merchant's maturity buckets that hold money, soonest maturity date first. */
     public List<MaturityBucket> maturityBuckets(String merchantId) {
         return journal.maturityBuckets(merchantId);
@@ -572,7 +631,8 @@ public class Ledger {
                                 line.line().account().type().hot()
                                         ? null
                                         : Journal.BalanceChange.pending(side, amount);
-                        case CAPTURE, SETTLEMENT -> Journal.BalanceChange.posted(side, amount);
+                        case CAPTURE, SETTLEMENT, MATURATION ->
+                                Journal.BalanceChange.posted(side, amount);
                         case VOID -> null;
                     };
             if (change != null) {
