@@ -19,4 +19,23 @@ final class BusinessKeys {
     static String voidOf(String paymentId) {
         return "payment:" + paymentId + ":void";
     }
+
+    static String settlement(String lineId) {
+        return "settlement:" + lineId;
+    }
+
+    /** A merchant's part of a settlement line. */
+    static String settlement(String lineId, String merchantId) {
+        return "settlement:" + lineId + ":" + merchantId;
+    }
+
+    /** The expiry of the authorization whose pending entry has this business key. */
+    static String expiryOf(String authorizationKey) {
+        String suffix = ":authorization";
+        if (!authorizationKey.startsWith("payment:") || !authorizationKey.endsWith(suffix)) {
+            throw new IllegalArgumentException("Not an authorization's key: " + authorizationKey);
+        }
+        return authorizationKey.substring(0, authorizationKey.length() - suffix.length())
+                + ":expiry";
+    }
 }

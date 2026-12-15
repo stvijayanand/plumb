@@ -288,6 +288,37 @@ final class Journal {
                 .optional();
     }
 
+    /** The entry that closed the pending entry, if it is closed. */
+    Optional<Entry> closingEntry(EntryId pendingEntry) {
+        return jdbc.sql("SELECT id FROM ledger_entry WHERE pending_entry_id = :pendingEntryId")
+                .param("pendingEntryId", pendingEntry.value())
+                .query(UUID.class)
+                .optional()
+                .flatMap(id -> entry(new EntryId(id)));
+    }
+
+    /**
+     * The pending entries still open whose {@code expires_at} is before {@code asOf}, in id order,
+     * so two expiry runs meet them in the same order.
+     */
+    List<Entry> openPendingEntriesExpiredBefore(Instant asOf) {
+        return jdbc.sql(
+                        """
+                        SELECT e.id
+                        FROM ledger_entry e
+                        WHERE e.expires_at < :asOf
+                          AND NOT EXISTS (
+                              SELECT 1 FROM ledger_entry c WHERE c.pending_entry_id = e.id)
+                        ORDER BY e.id
+                        """)
+                .param("asOf", asOf.atOffset(ZoneOffset.UTC))
+                .query(UUID.class)
+                .list()
+                .stream()
+                .map(id -> entry(new EntryId(id)).orElseThrow())
+                .toList();
+    }
+
     private static Entry entry(ResultSet rs, List<Line> lines) throws SQLException {
         return new Entry(
                 new EntryId(rs.getObject("id", UUID.class)),
@@ -317,6 +348,59 @@ final class Journal {
                 .param("reservePercentage", capture.reservePercentage())
                 .param("location", capture.location().name())
                 .update();
+    }
+
+    /**
+     * Moves the payment's capture record from one location to another, if it is still at the
+     * first. A concurrent move of the same record waits for the other transaction, then finds it
+     * moved.
+     *
+     * @return whether this call moved it
+     */
+    boolean moveCapture(
+            String paymentId, CaptureRecord.Location from, CaptureRecord.Location to) {
+        return jdbc.sql(
+                                """
+                                UPDATE ledger_capture SET location = :to
+                                WHERE payment_id = :paymentId AND location = :from
+                                """)
+                        .param("paymentId", paymentId)
+                        .param("from", from.name())
+                        .param("to", to.name())
+                        .update()
+                == 1;
+    }
+
+    /** Adds to the merchant's maturity bucket for the date, opening it if it isn't open. */
+    void addToMaturityBucket(String merchantId, LocalDate maturityDate, long amount) {
+        jdbc.sql(
+                        """
+                        INSERT INTO ledger_maturity_bucket (merchant_id, maturity_date, amount)
+                        VALUES (:merchantId, :maturityDate, :amount)
+                        ON CONFLICT (merchant_id, maturity_date)
+                        DO UPDATE SET amount = ledger_maturity_bucket.amount + EXCLUDED.amount
+                        """)
+                .param("merchantId", merchantId)
+                .param("maturityDate", maturityDate)
+                .param("amount", amount)
+                .update();
+    }
+
+    /** The merchant's maturity buckets that hold money, soonest first. */
+    List<MaturityBucket> maturityBuckets(String merchantId) {
+        return jdbc.sql(
+                        """
+                        SELECT maturity_date, amount FROM ledger_maturity_bucket
+                        WHERE merchant_id = :merchantId AND amount > 0
+                        ORDER BY maturity_date
+                        """)
+                .param("merchantId", merchantId)
+                .query(
+                        (rs, rowNumber) ->
+                                new MaturityBucket(
+                                        rs.getObject("maturity_date", LocalDate.class),
+                                        rs.getLong("amount")))
+                .list();
     }
 
     Optional<CaptureRecord> capture(String paymentId) {

@@ -1,5 +1,8 @@
 package plumb.ledger;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -14,6 +17,9 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>Every operation joins the caller's transaction, and fails if there is none. The ledger never
  * commits: the entry commits or rolls back with whatever else the caller wrote.
+ *
+ * <p>Callers' transactions run at READ COMMITTED, Postgres's default: an entry that loses a race on
+ * a unique constraint re-reads the winner, which a REPEATABLE READ snapshot would not show.
  *
  * <p>Recording an event the journal already holds returns the existing entry as {@link
  * Recorded.Outcome#ALREADY_POSTED}; the same entry id with a different payload is an {@link
@@ -74,7 +80,9 @@ public class Ledger {
     /**
      * Records a void of the payment's authorization: closes its pending entry and posts nothing.
      * The void entry's lines repeat the pending entry's, and the hold leaves unsettled's pending
-     * totals. Like the authorization, it takes no lock on PSP clearing's balance row.
+     * totals. Like the authorization, it takes no lock on PSP clearing's balance row. If a capture
+     * or the expiry job closed the pending entry first, the result is {@link
+     * Recorded.Outcome#PENDING_ENTRY_ALREADY_CLOSED}.
      *
      * @throws PendingEntryNotFoundException if the payment's authorization was never recorded
      */
@@ -97,10 +105,52 @@ public class Ledger {
     }
 
     /**
+     * Expires pending entries as of {@code asOf}, which the caller reads from the simulated clock:
+     * the ledger never reads the system clock (ADRs 0013 and 0015). Each open pending entry whose
+     * {@code expires_at} is before {@code asOf} gets a void entry, {@code payment:<id>:expiry}, that
+     * closes it and posts nothing, as {@link #recordVoid} does. Rerunning posts nothing new: the
+     * entries it voided are no longer open.
+     *
+     * <p>All the voids are written first and the balance rows locked last, so a run waiting on a
+     * capture's insert holds no balance-row lock that capture needs.
+     *
+     * @return one result per pending entry it found open: {@link Recorded.Outcome#POSTED}; {@link
+     *     Recorded.Outcome#PENDING_ENTRY_ALREADY_CLOSED} if a capture or void closed it meanwhile;
+     *     or {@link Recorded.Outcome#ALREADY_POSTED} if a concurrent expiry run voided it first
+     */
+    public List<Recorded> expirePendingEntries(Instant asOf) {
+        Postings postings = new Postings();
+        List<Recorded> results = new ArrayList<>();
+        for (Entry pending : journal.openPendingEntriesExpiredBefore(asOf)) {
+            String businessKey = BusinessKeys.expiryOf(pending.businessKey());
+            results.add(
+                    postings.write(
+                            new Journal.NewEntry(
+                                    EntryId.forBusinessKey(businessKey),
+                                    businessKey,
+                                    EntryKind.VOID,
+                                    Hashing.payloadHash("expiry", pending.businessKey()),
+                                    Optional.of(pending.id()),
+                                    Optional.empty(),
+                                    pending.lines()),
+                            Optional.of(pending)));
+        }
+        postings.apply();
+        return results;
+    }
+
+    /**
      * Records a card capture: one posted entry with the captured amount and both fees (see {@link
      * Capture}), which closes the payment's authorization pending entry. A partial capture closes
      * it too: the remainder lapses, as with TigerBeetle's partial post, and the whole hold leaves
      * unsettled's pending totals.
+     *
+     * <p>If the pending entry was already voided or expired, the PSP has still moved the money, so
+     * the capture posts with no pending entry to close: {@link
+     * Recorded.Outcome#POSTED_AS_LATE_CAPTURE} (ADR 0004). If another entry closes the pending entry
+     * while this capture is being recorded, the capture loses on UNIQUE (pending_entry_id) and the
+     * result is {@link Recorded.Outcome#PENDING_ENTRY_ALREADY_CLOSED}; recording it again then posts
+     * it as a late capture.
      *
      * <p>The capture locks the balance rows it posts to, PSP clearing and platform fee revenue
      * among them, as late as it can: after every check and every journal row is written.
@@ -115,7 +165,15 @@ public class Ledger {
                 journal.entry(EntryId.forBusinessKey(pendingKey))
                         .orElseThrow(() -> new PendingEntryNotFoundException(pendingKey));
         checkFits(capture, pending);
-        return recordCapture(capture, "card", Optional.of(pending));
+        if (journal.closingEntry(pending.id()).isEmpty()) {
+            return recordCapture(capture, "card", Optional.of(pending));
+        }
+        // Closed already: by a void or the expiry job, or by this capture, recorded before. The
+        // payload hash is the same either way, so a replay of either finds the entry posted.
+        Recorded late = recordCapture(capture, "card", Optional.empty());
+        return late.outcome() == Recorded.Outcome.POSTED
+                ? new Recorded(Recorded.Outcome.POSTED_AS_LATE_CAPTURE, late.entry())
+                : late;
     }
 
     /**
@@ -197,6 +255,208 @@ public class Ledger {
         return entry.lines().stream().filter(l -> l.side() == side).findFirst().orElseThrow();
     }
 
+    /**
+     * Records a PSP settlement line that covers a single capture (design doc section 4, ADR 0014):
+     *
+     * <ul>
+     *   <li>the line's entry, {@code settlement:<line id>}: Dr FBO cash / Cr PSP clearing for the
+     *       line's net, and the margin sweep, Dr operating cash / Cr FBO cash for the platform fee
+     *       minus the PSP fee (flipped if the PSP fee is the larger)
+     *   <li>the merchant's entry, {@code settlement:<line id>:<merchant id>}: Dr unsettled for the
+     *       merchant's net (the captured amount less the platform fee); Cr risk reserve for the
+     *       holdback, the capture's reserve percentage of that net, rounded half up to the cent; Cr
+     *       maturing with the rest, in the maturity bucket for the capture's maturity date. A
+     *       capture whose maturity date has arrived by the day the line settled is credited straight
+     *       to available instead.
+     * </ul>
+     *
+     * The capture record's location moves to maturing or available. Replaying the line posts
+     * nothing new and returns the entries already posted.
+     *
+     * @return the line's entry, then the merchant's, if the merchant's net is more than zero
+     * @throws SettlementRejectedException if the payment was never captured, was captured through
+     *     another PSP or is already settled by another line, or the line's net isn't the capture's
+     *     amount less its PSP fee. When another line settles the same capture concurrently, this
+     *     is thrown after the line's entry is written, so the caller's transaction must roll back
+     *     (as Spring's does on any runtime exception) for nothing to post
+     */
+    public List<Recorded> recordSettlementLine(SettlementLine line) {
+        CaptureRecord capture =
+                journal.capture(line.paymentId())
+                        .orElseThrow(
+                                () ->
+                                        new SettlementRejectedException(
+                                                line.lineId(),
+                                                "payment " + line.paymentId() + " was never captured"));
+        Captured captured = Captured.of(journal.entry(capture.captureEntry()).orElseThrow());
+        checkSettles(line, capture, captured);
+
+        long merchantNet = captured.amount() - captured.platformFee();
+        long holdback =
+                capture.reservePercentage()
+                        .multiply(BigDecimal.valueOf(merchantNet))
+                        .movePointLeft(2)
+                        .setScale(0, RoundingMode.HALF_UP)
+                        .longValueExact();
+        long toMaturingOrAvailable = merchantNet - holdback;
+        boolean matured = !capture.maturityDate().isAfter(line.settledOn());
+        CaptureRecord.Location location =
+                matured ? CaptureRecord.Location.AVAILABLE : CaptureRecord.Location.MATURING;
+
+        List<Line> fboLines = new ArrayList<>();
+        addPair(fboLines, Account.fboCash(), Account.pspClearing(line.psp()), line.net());
+        addPair(
+                fboLines,
+                Account.operatingCash(),
+                Account.fboCash(),
+                captured.platformFee() - captured.pspFee());
+        if (fboLines.isEmpty()) {
+            throw new SettlementRejectedException(line.lineId(), "it moves no money");
+        }
+        Postings postings = new Postings();
+        List<Recorded> results = new ArrayList<>();
+        results.add(
+                postings.write(
+                        new Journal.NewEntry(
+                                EntryId.forBusinessKey(line.businessKey()),
+                                line.businessKey(),
+                                EntryKind.SETTLEMENT,
+                                line.payloadHash(),
+                                Optional.empty(),
+                                Optional.empty(),
+                                fboLines),
+                        Optional.empty(),
+                        () -> {
+                            if (!journal.moveCapture(
+                                    line.paymentId(), CaptureRecord.Location.UNSETTLED, location)) {
+                                throw alreadySettled(line);
+                            }
+                        }));
+
+        Optional<Recorded> merchantEntry = Optional.empty();
+        if (merchantNet > 0) {
+            String merchantKey = BusinessKeys.settlement(line.lineId(), capture.merchantId());
+            List<Line> merchantLines = new ArrayList<>();
+            merchantLines.add(new Line(Account.unsettled(capture.merchantId()), Side.DEBIT, merchantNet));
+            if (holdback > 0) {
+                merchantLines.add(
+                        new Line(
+                                Account.merchant(capture.merchantId(), AccountType.RISK_RESERVE),
+                                Side.CREDIT,
+                                holdback));
+            }
+            if (toMaturingOrAvailable > 0) {
+                merchantLines.add(
+                        new Line(
+                                Account.merchant(
+                                        capture.merchantId(),
+                                        matured ? AccountType.AVAILABLE : AccountType.MATURING),
+                                Side.CREDIT,
+                                toMaturingOrAvailable));
+            }
+            merchantEntry =
+                    Optional.of(
+                            postings.write(
+                                    new Journal.NewEntry(
+                                            EntryId.forBusinessKey(merchantKey),
+                                            merchantKey,
+                                            EntryKind.SETTLEMENT,
+                                            Hashing.payloadHash(
+                                                    "settlement",
+                                                    line.lineId(),
+                                                    capture.merchantId(),
+                                                    line.paymentId(),
+                                                    line.settledOn()),
+                                            Optional.empty(),
+                                            Optional.empty(),
+                                            merchantLines),
+                                    Optional.empty()));
+            results.add(merchantEntry.get());
+        }
+        postings.apply();
+        // The buckets change under the lock on the merchant's maturing balance row, just taken.
+        if (!matured
+                && toMaturingOrAvailable > 0
+                && merchantEntry.map(r -> r.outcome() == Recorded.Outcome.POSTED).orElse(false)) {
+            journal.addToMaturityBucket(
+                    capture.merchantId(), capture.maturityDate(), toMaturingOrAvailable);
+        }
+        return results;
+    }
+
+    /**
+     * A settlement line must be the PSP's settlement of this capture, for the capture's amount less
+     * its PSP fee, and the capture must not be settled already, unless by this same line.
+     */
+    private void checkSettles(SettlementLine line, CaptureRecord capture, Captured captured) {
+        if (!captured.psp().equals(line.psp())) {
+            throw new SettlementRejectedException(
+                    line.lineId(),
+                    "it is from " + line.psp() + ", but the capture was through " + captured.psp());
+        }
+        long net = captured.amount() - captured.pspFee();
+        if (line.net() != net) {
+            throw new SettlementRejectedException(
+                    line.lineId(),
+                    "its net is "
+                            + line.net()
+                            + ", but the capture's amount less its PSP fee is "
+                            + net);
+        }
+        if (capture.location() != CaptureRecord.Location.UNSETTLED
+                && journal.recording(EntryId.forBusinessKey(line.businessKey())).isEmpty()) {
+            throw alreadySettled(line);
+        }
+    }
+
+    private static SettlementRejectedException alreadySettled(SettlementLine line) {
+        return new SettlementRejectedException(
+                line.lineId(), "payment " + line.paymentId() + " is already settled");
+    }
+
+    /** Adds Dr {@code debit} / Cr {@code credit} for the amount: flipped if negative, none if zero. */
+    private static void addPair(List<Line> lines, Account debit, Account credit, long amount) {
+        if (amount > 0) {
+            lines.add(new Line(debit, Side.DEBIT, amount));
+            lines.add(new Line(credit, Side.CREDIT, amount));
+        } else if (amount < 0) {
+            lines.add(new Line(credit, Side.DEBIT, -amount));
+            lines.add(new Line(debit, Side.CREDIT, -amount));
+        }
+    }
+
+    /** What a capture entry posted: the PSP, the captured amount and both fees. */
+    private record Captured(String psp, long amount, long platformFee, long pspFee) {
+
+        static Captured of(Entry capture) {
+            Line pspClearing =
+                    capture.lines().stream()
+                            .filter(
+                                    l ->
+                                            l.account().type() == AccountType.PSP_CLEARING
+                                                    && l.side() == Side.DEBIT)
+                            .findFirst()
+                            .orElseThrow();
+            return new Captured(
+                    pspClearing.account().owner(),
+                    pspClearing.amount(),
+                    total(capture, AccountType.PLATFORM_FEE_REVENUE, Side.CREDIT),
+                    total(capture, AccountType.PSP_FEE_EXPENSE, Side.DEBIT));
+        }
+
+        private static long total(Entry entry, AccountType type, Side side) {
+            return entry.lines().stream()
+                    .filter(l -> l.account().type() == type && l.side() == side)
+                    .mapToLong(Line::amount)
+                    .sum();
+        }
+    }
+
+    /** The merchant's maturity buckets that hold money, soonest maturity date first. */
+    public List<MaturityBucket> maturityBuckets(String merchantId) {
+        return journal.maturityBuckets(merchantId);
+    }
+
     /** The payment's capture record, if the payment has been captured. */
     public Optional<CaptureRecord> capture(String paymentId) {
         return journal.capture(paymentId);
@@ -224,48 +484,73 @@ public class Ledger {
         return record(entry, closesPending, () -> {});
     }
 
-    /**
-     * Writes the entry, its lines and anything else the event records ({@code alsoWrite}), then
-     * locks and updates the balance rows; or finds the entry already recorded and writes nothing.
-     */
+    /** Writes one entry and applies its balance changes: see {@link Postings}. */
     private Recorded record(
             Journal.NewEntry entry, Optional<Entry> closesPending, Runnable alsoWrite) {
-        List<Journal.NewLine> lines = new ArrayList<>();
-        for (Line line : entry.lines()) {
-            lines.add(new Journal.NewLine(accountId(line.account()), line));
+        Postings postings = new Postings();
+        Recorded recorded = postings.write(entry, closesPending, alsoWrite);
+        postings.apply();
+        return recorded;
+    }
+
+    /**
+     * The entries one call writes, and the balance changes they add up to. Each entry is written
+     * with its lines and anything else its event records; then {@link #apply} locks every balance
+     * row the entries change, once, and updates them.
+     */
+    private final class Postings {
+
+        private final Map<Long, Journal.BalanceChange> changes = new TreeMap<>();
+
+        Recorded write(Journal.NewEntry entry, Optional<Entry> closesPending) {
+            return write(entry, closesPending, () -> {});
         }
-        if (!journal.insert(entry)) {
-            return alreadyRecorded(entry);
+
+        /**
+         * Writes the entry, its lines and anything else the event records ({@code alsoWrite}), and
+         * notes its balance changes; or finds the entry already recorded, or its pending entry
+         * already closed, and writes nothing.
+         */
+        Recorded write(Journal.NewEntry entry, Optional<Entry> closesPending, Runnable alsoWrite) {
+            List<Journal.NewLine> lines = new ArrayList<>();
+            for (Line line : entry.lines()) {
+                lines.add(new Journal.NewLine(accountId(line.account()), line));
+            }
+            if (!journal.insert(entry)) {
+                return notInserted(entry);
+            }
+            journal.insertLines(entry.id(), lines);
+            alsoWrite.run();
+            addPostingChanges(entry.kind(), lines, changes);
+            closesPending.ifPresent(pending -> addClosingChanges(pending, changes));
+            return new Recorded(Recorded.Outcome.POSTED, journal.entry(entry.id()).orElseThrow());
         }
-        journal.insertLines(entry.id(), lines);
-        alsoWrite.run();
-        Map<Long, Journal.BalanceChange> changes = new TreeMap<>();
-        addPostingChanges(entry.kind(), lines, changes);
-        closesPending.ifPresent(pending -> addClosingChanges(pending, changes));
-        // Lock the balance rows last, in account-id order, so two postings can never wait on each
-        // other's rows and the locks are held as briefly as the transaction allows (ADR 0004).
-        journal.lockBalances(changes.keySet());
-        changes.forEach(journal::change);
-        return new Recorded(Recorded.Outcome.POSTED, journal.entry(entry.id()).orElseThrow());
+
+        /**
+         * Locks the balance rows last, in account-id order, so two postings can never wait on each
+         * other's rows and the locks are held as briefly as the transaction allows (ADR 0004).
+         */
+        void apply() {
+            journal.lockBalances(changes.keySet());
+            changes.forEach(journal::change);
+        }
     }
 
     private long accountId(Account account) {
         return journal.accountId(account).orElseThrow(() -> new AccountNotFoundException(account));
     }
 
-    private Recorded alreadyRecorded(Journal.NewEntry entry) {
-        // No entry with this id means the insert lost on UNIQUE (pending_entry_id): another entry
-        // closed the pending entry first, e.g. a capture arriving after its authorization's void.
-        // #73 (capture/expiry race, late captures) makes this a result the caller handles.
-        Journal.Recording existing =
-                journal.recording(entry.id())
-                        .orElseThrow(
-                                () ->
-                                        new IllegalStateException(
-                                                "Pending entry "
-                                                        + entry.closesPendingEntry().orElseThrow()
-                                                        + " is already closed"));
-        if (!existing.sameAs(entry)) {
+    private Recorded notInserted(Journal.NewEntry entry) {
+        Optional<Journal.Recording> existing = journal.recording(entry.id());
+        if (existing.isEmpty()) {
+            // No entry with this id: the insert lost on UNIQUE (pending_entry_id), because another
+            // entry closed the pending entry first.
+            EntryId pending = entry.closesPendingEntry().orElseThrow();
+            return new Recorded(
+                    Recorded.Outcome.PENDING_ENTRY_ALREADY_CLOSED,
+                    journal.closingEntry(pending).orElseThrow());
+        }
+        if (!existing.get().sameAs(entry)) {
             throw new EntryConflictException(entry.businessKey());
         }
         return new Recorded(Recorded.Outcome.ALREADY_POSTED, journal.entry(entry.id()).orElseThrow());
@@ -287,7 +572,7 @@ public class Ledger {
                                 line.line().account().type().hot()
                                         ? null
                                         : Journal.BalanceChange.pending(side, amount);
-                        case CAPTURE -> Journal.BalanceChange.posted(side, amount);
+                        case CAPTURE, SETTLEMENT -> Journal.BalanceChange.posted(side, amount);
                         case VOID -> null;
                     };
             if (change != null) {
