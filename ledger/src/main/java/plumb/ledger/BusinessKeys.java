@@ -45,6 +45,11 @@ final class BusinessKeys {
         return "maturation:" + date + ":" + merchantId;
     }
 
+    /** A merchant's risk reserve release for a date. */
+    static String reserveRelease(LocalDate date, String merchantId) {
+        return "reserve-release:" + date + ":" + merchantId;
+    }
+
     /** The expiry of the authorization whose pending entry has this business key. */
     static String expiryOf(String authorizationKey) {
         String suffix = ":authorization";
