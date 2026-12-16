@@ -477,6 +477,48 @@ class RefundTest extends LedgerTestBase {
         assertThat(buckets()).containsExactly(new MaturityBucket(MATURITY_DATE, 56_400));
     }
 
+    @Test
+    void manyConcurrentDuplicatePayerAchReturnsLeaveExactlyOneEntryAndCorrectBalances()
+            throws Exception {
+        settled(paymentId);
+        SettlementTest.Balances before = SettlementTest.Balances.read(this, merchantId);
+        int callers = 16;
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Recorded>> calls = new ArrayList<>();
+        try (ExecutorService pool = Executors.newFixedThreadPool(callers)) {
+            for (int i = 0; i < callers; i++) {
+                calls.add(
+                        pool.submit(
+                                () -> {
+                                    start.await();
+                                    return inTransaction(
+                                            () ->
+                                                    ledger.recordPayerAchReturn(
+                                                            new PayerAchReturn(paymentId, 100_000)));
+                                }));
+            }
+            start.countDown();
+            List<Recorded> results = new ArrayList<>();
+            for (Future<Recorded> call : calls) {
+                results.add(call.get());
+            }
+
+            assertThat(results).filteredOn(r -> r.outcome() == Recorded.Outcome.POSTED).hasSize(1);
+            assertThat(results)
+                    .extracting(Recorded::outcome)
+                    .containsOnly(Recorded.Outcome.POSTED, Recorded.Outcome.ALREADY_POSTED);
+            assertThat(results).extracting(r -> r.entry().id()).containsOnly(results.get(0).entry().id());
+        }
+        // The worked example's $864 maturing and $96 reserve, and $40 due from merchant.
+        SettlementTest.Balances change =
+                SettlementTest.Balances.read(this, merchantId).minus(before);
+        assertThat(change.maturing()).isEqualTo(-86_400);
+        assertThat(change.riskReserve()).isEqualTo(-9_600);
+        assertThat(change.pspClearing()).isEqualTo(-100_000);
+        assertThat(posted(AccountType.DUE_FROM_MERCHANT)).isEqualTo(4_000);
+        assertThat(buckets()).isEmpty();
+    }
+
     private long postedPlatform(Account account) {
         return inTransaction(() -> ledger.balance(account).posted());
     }

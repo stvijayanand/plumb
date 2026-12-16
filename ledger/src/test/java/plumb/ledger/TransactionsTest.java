@@ -60,7 +60,7 @@ class TransactionsTest extends LedgerTestBase {
                         () ->
                                 ledger.recordSettlementLine(
                                         new BatchSettlementLine(
-                                                "line-2", "psp-a", List.of(paymentId), List.of(),
+                                                "line-2", "psp-a", List.of(paymentId), List.of(), List.of(),
                                                 97_000, LocalDate.parse("2026-12-17"))))
                 .isInstanceOf(IllegalTransactionStateException.class);
         assertThatThrownBy(() -> ledger.capture(paymentId))
@@ -152,6 +152,50 @@ class TransactionsTest extends LedgerTestBase {
             holder.release();
             assertThat(capture.get(UNBLOCKED.toMillis(), TimeUnit.MILLISECONDS).outcome())
                     .isEqualTo(Recorded.Outcome.POSTED);
+        }
+    }
+
+    @Test
+    void aReplayedRefundOrPayerAchReturnTakesNoLockOnAnyBalanceRow() throws Exception {
+        // Two ACH payments: one refunded in full, one returned in full, each once only.
+        inTransaction(() -> ledger.recordAchSucceeded(capture()));
+        String returnedPayment = newPaymentId();
+        inTransaction(
+                () ->
+                        ledger.recordAchSucceeded(
+                                new Capture(
+                                        returnedPayment,
+                                        merchantId,
+                                        "psp-a",
+                                        100_000,
+                                        4_000,
+                                        3_000,
+                                        LocalDate.parse("2026-12-16"),
+                                        new CaptureTerms(2, BigDecimal.ZERO))));
+        Refund refund = new Refund("refund-" + paymentId, paymentId, 100_000);
+        PayerAchReturn achReturn = new PayerAchReturn(returnedPayment, 100_000);
+        Recorded refunded = inTransaction(() -> ledger.recordRefund(refund));
+        Recorded returned = inTransaction(() -> ledger.recordPayerAchReturn(achReturn));
+        // The hot rows a reversal locks, and one of the merchant's.
+        List<RowLockHolder> holders =
+                List.of(
+                        new RowLockHolder(Account.fboCash()),
+                        new RowLockHolder(Account.operatingCash()),
+                        new RowLockHolder(Account.unsettled(merchantId)));
+        try {
+            CompletableFuture<List<Recorded>> replays =
+                    CompletableFuture.supplyAsync(
+                            () ->
+                                    List.of(
+                                            inTransaction(() -> ledger.recordRefund(refund)),
+                                            inTransaction(() -> ledger.recordPayerAchReturn(achReturn))));
+
+            assertThat(replays.get(UNBLOCKED.toMillis(), TimeUnit.MILLISECONDS))
+                    .containsExactly(
+                            new Recorded(Recorded.Outcome.ALREADY_POSTED, refunded.entry()),
+                            new Recorded(Recorded.Outcome.ALREADY_POSTED, returned.entry()));
+        } finally {
+            holders.forEach(RowLockHolder::close);
         }
     }
 

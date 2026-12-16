@@ -278,7 +278,7 @@ public class Ledger {
 
     /**
      * Records a PSP settlement line that covers a batch of captures, possibly for several
-     * merchants, net of PSP fees and refunds (design doc section 4, ADR 0014):
+     * merchants, net of PSP fees, refunds and payer ACH returns (design doc section 4, ADR 0014):
      *
      * <ul>
      *   <li>the line's entry, {@code settlement:<line id>}: Dr FBO cash / Cr PSP clearing for the
@@ -298,11 +298,12 @@ public class Ledger {
      * 0014), out of the shares of the captures closest to payout first: soonest maturity date,
      * then payment id. Each capture's holdback is its reserve percentage of what is left of its
      * share, rounded half up to the cent, so it is net of the platform fee, of same-batch refunds
-     * on that payment and of what it repaid, and never below zero. The holdbacks are released 30
-     * calendar days after the line settled (see {@link #releaseRiskReserve}). A refund the line
-     * nets was posted when it was recorded, so the line's merchant entries post nothing for it: it
-     * already took from its payment's share, and the waterfall from other captures' shares, so the
-     * line only nets it in the FBO line.
+     * and payer ACH returns on that payment and of what it repaid, and never below zero. The
+     * holdbacks are released 30 calendar days after the line settled (see {@link
+     * #releaseRiskReserve}). A refund or payer ACH return the line nets was posted when it was
+     * recorded, so the line's merchant entries post nothing for it: it already took from its
+     * payment's share, and the waterfall from other captures' shares, so the line only nets it in
+     * the FBO line.
      *
      * <p>The line takes its locks before it reads the capture records and what each merchant
      * owes, since a refund changes both under its locks: PSP clearing, FBO cash, operating cash
@@ -313,33 +314,59 @@ public class Ledger {
      * and returns the entries already posted.
      *
      * @return the line's entry, then each merchant's with anything to post, in merchant-id order
-     * @throws SettlementWithoutItemDetailException if the line has no captures and no refunds
+     * @throws SettlementWithoutItemDetailException if the line has no captures, no refunds and no
+     *     payer ACH returns
      * @throws SettlementRejectedException if a capture was never captured, was captured through
-     *     another PSP or is already settled by another line; a refund was never recorded, was
-     *     recorded for another payment or amount, or went through another PSP; an item appears
+     *     another PSP or is already settled by another line; a refund or payer ACH return was never
+     *     recorded, was recorded for another payment or amount, or went through another PSP; an
+     *     item appears
      *     twice; or the line's net isn't the items' net. When another line settles the same capture
      *     concurrently, this is thrown after the line's entry is written, so the caller's
      *     transaction must roll back (as Spring's does on any runtime exception) for nothing to
      *     post
      */
     public List<Recorded> recordSettlementLine(BatchSettlementLine line) {
-        if (line.captures().isEmpty() && line.refunds().isEmpty()) {
+        if (line.captures().isEmpty() && line.refunds().isEmpty() && line.achReturns().isEmpty()) {
             throw new SettlementWithoutItemDetailException(line.lineId());
         }
         if (line.refunds().stream().map(Refund::refundId).distinct().count()
                 != line.refunds().size()) {
             throw new SettlementRejectedException(line.lineId(), "a refund appears twice");
         }
+        if (line.achReturns().stream().map(PayerAchReturn::paymentId).distinct().count()
+                != line.achReturns().size()) {
+            throw new SettlementRejectedException(
+                    line.lineId(), "a payer ACH return appears twice");
+        }
         if (line.captures().stream().distinct().count() != line.captures().size()) {
             throw new SettlementRejectedException(line.lineId(), "a capture appears twice");
         }
-        Map<String, Long> sameBatchRefunds = new TreeMap<>();
-        long refunded = 0;
+        // Each payment's same-batch refunds and payer ACH returns, which its merchant's entry
+        // names in its payload.
+        Map<String, Long> sameBatchReversals = new TreeMap<>();
+        long reversed = 0;
         for (Refund refund : line.sortedRefunds()) {
-            checkNets(line, refund);
-            refunded += refund.amount();
+            checkNets(
+                    line,
+                    "refund " + refund.refundId(),
+                    refund.businessKey(),
+                    refund.payloadHash(),
+                    refund.paymentId());
+            reversed += refund.amount();
             if (line.captures().contains(refund.paymentId())) {
-                sameBatchRefunds.merge(refund.paymentId(), refund.amount(), Long::sum);
+                sameBatchReversals.merge(refund.paymentId(), refund.amount(), Long::sum);
+            }
+        }
+        for (PayerAchReturn achReturn : line.sortedAchReturns()) {
+            checkNets(
+                    line,
+                    "the payer ACH return of payment " + achReturn.paymentId(),
+                    achReturn.businessKey(),
+                    achReturn.payloadHash(),
+                    achReturn.paymentId());
+            reversed += achReturn.amount();
+            if (line.captures().contains(achReturn.paymentId())) {
+                sameBatchReversals.merge(achReturn.paymentId(), achReturn.amount(), Long::sum);
             }
         }
 
@@ -381,13 +408,14 @@ public class Ledger {
             parts.computeIfAbsent(capture.merchantId(), MerchantPart::new)
                     .add(capture, matured);
         }
-        if (capturesNet - refunded != line.net()) {
+        if (capturesNet - reversed != line.net()) {
             throw new SettlementRejectedException(
                     line.lineId(),
                     "its net is "
                             + line.net()
-                            + ", but its captures less their PSP fees and its refunds net "
-                            + (capturesNet - refunded));
+                            + ", but its captures less their PSP fees, its refunds and its payer"
+                            + " ACH returns net "
+                            + (capturesNet - reversed));
         }
         // What each merchant owes, read under the lock on its due from merchant balance row.
         parts.values()
@@ -433,7 +461,7 @@ public class Ledger {
                                     EntryId.forBusinessKey(merchantKey),
                                     merchantKey,
                                     EntryKind.SETTLEMENT,
-                                    part.payloadHash(line, sameBatchRefunds),
+                                    part.payloadHash(line, sameBatchReversals),
                                     Optional.empty(),
                                     Optional.empty(),
                                     merchantLines),
@@ -503,36 +531,34 @@ public class Ledger {
     }
 
     /**
-     * A refund the line nets must be one the ledger recorded, for the same payment and amount,
-     * through the line's PSP: its entry has already moved the money, and the line only nets it.
+     * A refund or payer ACH return the line nets must be one the ledger recorded, for the same
+     * payment and amount, through the line's PSP: its entry has already moved the money, and the
+     * line only nets it.
+     *
+     * @param item the reversal, as the rejection names it
      */
-    private void checkNets(BatchSettlementLine line, Refund refund) {
-        EntryId id = EntryId.forBusinessKey(refund.businessKey());
+    private void checkNets(
+            BatchSettlementLine line,
+            String item,
+            String businessKey,
+            byte[] payloadHash,
+            String paymentId) {
         Journal.Recording recording =
-                journal.recording(id)
+                journal.recording(EntryId.forBusinessKey(businessKey))
                         .orElseThrow(
                                 () ->
                                         new SettlementRejectedException(
-                                                line.lineId(),
-                                                "refund " + refund.refundId() + " was never recorded"));
-        if (!Arrays.equals(recording.payloadHash(), refund.payloadHash())) {
+                                                line.lineId(), item + " was never recorded"));
+        if (!Arrays.equals(recording.payloadHash(), payloadHash)) {
             throw new SettlementRejectedException(
-                    line.lineId(),
-                    "refund "
-                            + refund.refundId()
-                            + " was recorded for another payment or amount");
+                    line.lineId(), item + " was recorded for another payment or amount");
         }
-        // The refund's PSP is its payment's capture PSP: the hash check above pins the payment.
-        String psp = captured(journal.capture(refund.paymentId()).orElseThrow()).psp();
+        // The reversal's PSP is its payment's capture PSP: the hash check above pins the payment.
+        String psp = captured(journal.capture(paymentId).orElseThrow()).psp();
         if (!psp.equals(line.psp())) {
             throw new SettlementRejectedException(
                     line.lineId(),
-                    "it is from "
-                            + line.psp()
-                            + ", but refund "
-                            + refund.refundId()
-                            + " went through "
-                            + psp);
+                    "it is from " + line.psp() + ", but " + item + " went through " + psp);
         }
     }
 
@@ -646,8 +672,11 @@ public class Ledger {
             return lines;
         }
 
-        /** The merchant's items in the line: its captures and the same-batch refunds on them. */
-        byte[] payloadHash(BatchSettlementLine line, Map<String, Long> sameBatchRefunds) {
+        /**
+         * The merchant's items in the line: its captures and the same-batch refunds and payer ACH
+         * returns on them.
+         */
+        byte[] payloadHash(BatchSettlementLine line, Map<String, Long> sameBatchReversals) {
             List<Object> fields =
                     new ArrayList<>(
                             List.of("settlement", line.lineId(), merchantId, line.settledOn()));
@@ -655,7 +684,7 @@ public class Ledger {
                     captures.stream().map(s -> s.capture().paymentId()).sorted().toList();
             for (String paymentId : paymentIds) {
                 fields.add(paymentId);
-                fields.add(sameBatchRefunds.getOrDefault(paymentId, 0L));
+                fields.add(sameBatchReversals.getOrDefault(paymentId, 0L));
             }
             return Hashing.payloadHash(fields.toArray());
         }
@@ -866,7 +895,7 @@ public class Ledger {
      * money is and how much each account holds: PSP clearing, FBO cash, operating cash and the
      * merchant's unsettled, maturing, available, risk reserve and due from merchant, in one call,
      * in account-id order. Unlike other postings, it locks before it writes, and so holds the hot
-     * rows a little longer.
+     * rows a little longer. A replay finds the entry already posted before it takes any lock.
      *
      * @throws RefundRejectedException if the payment was never captured; nothing is posted
      */
@@ -942,6 +971,13 @@ public class Ledger {
             EntryKind kind,
             byte[] payloadHash,
             Supplier<? extends LedgerException> neverCaptured) {
+        // A replay takes no lock on the hot FBO cash and operating cash rows. A duplicate that
+        // gets past this check waits for the locks, then loses on the entry id.
+        EntryId id = EntryId.forBusinessKey(businessKey);
+        Optional<Recorded> replayed = alreadyPosted(id, businessKey, payloadHash);
+        if (replayed.isPresent()) {
+            return replayed.get();
+        }
         CaptureRecord found = journal.capture(paymentId).orElseThrow(neverCaptured);
         String merchantId = found.merchantId();
         Account pspClearing = Account.pspClearing(captured(found).psp());
@@ -977,7 +1013,7 @@ public class Ledger {
         addPair(lines, Account.fboCash(), Account.operatingCash(), due);
         return record(
                 new Journal.NewEntry(
-                        EntryId.forBusinessKey(businessKey),
+                        id,
                         businessKey,
                         kind,
                         payloadHash,
@@ -1197,19 +1233,35 @@ public class Ledger {
     }
 
     private Recorded notInserted(Journal.NewEntry entry) {
-        Optional<Journal.Recording> existing = journal.recording(entry.id());
-        if (existing.isEmpty()) {
-            // No entry with this id: the insert lost on UNIQUE (pending_entry_id), because another
-            // entry closed the pending entry first.
-            EntryId pending = entry.closesPendingEntry().orElseThrow();
-            return new Recorded(
-                    Recorded.Outcome.PENDING_ENTRY_ALREADY_CLOSED,
-                    journal.closingEntry(pending).orElseThrow());
-        }
-        if (!existing.get().sameAs(entry)) {
-            throw new EntryConflictException(entry.businessKey());
-        }
-        return new Recorded(Recorded.Outcome.ALREADY_POSTED, journal.entry(entry.id()).orElseThrow());
+        return alreadyPosted(entry.id(), entry.businessKey(), entry.payloadHash())
+                .orElseGet(
+                        () -> {
+                            // No entry with this id: the insert lost on UNIQUE (pending_entry_id),
+                            // because another entry closed the pending entry first.
+                            EntryId pending = entry.closesPendingEntry().orElseThrow();
+                            return new Recorded(
+                                    Recorded.Outcome.PENDING_ENTRY_ALREADY_CLOSED,
+                                    journal.closingEntry(pending).orElseThrow());
+                        });
+    }
+
+    /**
+     * The entry with this id, as {@link Recorded.Outcome#ALREADY_POSTED}, if the journal holds it;
+     * empty if it doesn't.
+     *
+     * @throws EntryConflictException if it holds it for another business key or payload
+     */
+    private Optional<Recorded> alreadyPosted(EntryId id, String businessKey, byte[] payloadHash) {
+        return journal.recording(id)
+                .map(
+                        existing -> {
+                            if (!existing.sameAs(businessKey, payloadHash)) {
+                                throw new EntryConflictException(businessKey);
+                            }
+                            return new Recorded(
+                                    Recorded.Outcome.ALREADY_POSTED,
+                                    journal.entry(id).orElseThrow());
+                        });
     }
 
     /**

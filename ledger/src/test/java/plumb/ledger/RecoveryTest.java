@@ -55,7 +55,7 @@ class RecoveryTest extends LedgerTestBase {
                                 ledger.recordSettlementLine(
                                         new BatchSettlementLine(
                                                 lineId, "psp-a", List.of(refunded, next),
-                                                List.of(refund), 94_000, THURSDAY)));
+                                                List.of(refund), List.of(), 94_000, THURSDAY)));
 
         // $960 less the $40 owed: holdback is 10% of $920.
         assertThat(recorded.get(1).entry().lines())
@@ -87,7 +87,7 @@ class RecoveryTest extends LedgerTestBase {
                                         new BatchSettlementLine(
                                                 SettlementTest.newLineId(), "psp-a",
                                                 List.of(refunded, refundedAgain, next),
-                                                List.of(refund, another), -9_000, THURSDAY)));
+                                                List.of(refund, another), List.of(), -9_000, THURSDAY)));
 
         assertThat(recorded.get(1).entry().lines())
                 .containsExactly(
@@ -114,7 +114,7 @@ class RecoveryTest extends LedgerTestBase {
                                         new BatchSettlementLine(
                                                 SettlementTest.newLineId(), "psp-a",
                                                 List.of(refunded, maturesLater, maturesFriday),
-                                                List.of(refund), 191_000, THURSDAY)));
+                                                List.of(refund), List.of(), 191_000, THURSDAY)));
 
         // Friday's capture repays the $40; the other's whole $960 is held back at 10%.
         assertThat(recorded.get(1).entry().lines())

@@ -59,9 +59,9 @@ final class Journal {
     /** What identifies the event an existing entry recorded. */
     record Recording(String businessKey, byte[] payloadHash) {
 
-        boolean sameAs(NewEntry entry) {
-            return businessKey.equals(entry.businessKey())
-                    && Arrays.equals(payloadHash, entry.payloadHash());
+        boolean sameAs(String businessKey, byte[] payloadHash) {
+            return this.businessKey.equals(businessKey)
+                    && Arrays.equals(this.payloadHash, payloadHash);
         }
     }
 
