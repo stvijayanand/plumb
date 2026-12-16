@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -286,21 +287,27 @@ public class Ledger {
      *       fees are the larger)
      *   <li>one entry per merchant with captures in the line, {@code settlement:<line id>:<merchant
      *       id>}: Dr unsettled for the captures' shares of it (each capture's amount less the
-     *       platform fee, less what refunds and payer ACH returns took from it); Cr risk reserve for the holdbacks; Cr maturing
+     *       platform fee, less what refunds and payer ACH returns took from it); Cr due from
+     *       merchant for as much of that as the merchant owes, with Dr operating cash / Cr FBO
+     *       cash for the same amount (ADR 0006); Cr risk reserve for the holdbacks; Cr maturing
      *       with the rest, each capture's in the maturity bucket for its maturity date, or Cr
      *       available for a capture whose maturity date has arrived by the day the line settled
      * </ul>
      *
-     * <p>Each capture's holdback is its reserve percentage of its share of unsettled, rounded half
-     * up to the cent, so it is net of the platform fee and of same-batch refunds on that payment,
-     * and never below zero. A refund the line nets was posted when it was recorded, so the line's
-     * merchant entries post nothing for it: it already took from its payment's share, and the
-     * waterfall from other captures' shares, so the line only nets it in the FBO line.
+     * <p>What the merchant owes is repaid before anything reaches risk reserve or maturing (ADR
+     * 0014), out of the shares of the captures closest to payout first: soonest maturity date,
+     * then payment id. Each capture's holdback is its reserve percentage of what is left of its
+     * share, rounded half up to the cent, so it is net of the platform fee, of same-batch refunds
+     * on that payment and of what it repaid, and never below zero. The holdbacks are released 30
+     * calendar days after the line settled (see {@link #releaseRiskReserve}). A refund the line
+     * nets was posted when it was recorded, so the line's merchant entries post nothing for it: it
+     * already took from its payment's share, and the waterfall from other captures' shares, so the
+     * line only nets it in the FBO line.
      *
-     * <p>The line takes its locks before it reads the capture records, since a refund changes a
-     * capture's share under the lock on unsettled: PSP clearing, FBO cash, operating cash and each
-     * merchant's unsettled, maturing, available and risk reserve, in one call, in account-id
-     * order.
+     * <p>The line takes its locks before it reads the capture records and what each merchant
+     * owes, since a refund changes both under its locks: PSP clearing, FBO cash, operating cash
+     * and each merchant's unsettled, maturing, available, risk reserve and due from merchant, in
+     * one call, in account-id order.
      *
      * <p>The capture records move to maturing or available. Replaying the line posts nothing new
      * and returns the entries already posted.
@@ -382,6 +389,15 @@ public class Ledger {
                             + ", but its captures less their PSP fees and its refunds net "
                             + (capturesNet - refunded));
         }
+        // What each merchant owes, read under the lock on its due from merchant balance row.
+        parts.values()
+                .forEach(
+                        part ->
+                                part.settle(
+                                        posted(
+                                                Account.merchant(
+                                                        part.merchantId,
+                                                        AccountType.DUE_FROM_MERCHANT))));
 
         List<Line> fboLines = new ArrayList<>();
         addPair(fboLines, Account.fboCash(), Account.pspClearing(line.psp()), line.net());
@@ -440,11 +456,18 @@ public class Ledger {
                         }
                     });
         }
-        // The buckets change under the lock on each merchant's maturing balance row, just taken.
+        // The buckets and holds change under the locks on each merchant's maturing and risk
+        // reserve balance rows, just taken.
         for (MerchantPart part : postedParts) {
             part.toMaturing.forEach(
                     (maturityDate, amount) ->
                             journal.addToMaturityBucket(part.merchantId, maturityDate, amount));
+            if (part.holdback > 0) {
+                journal.addToReserveHold(
+                        part.merchantId,
+                        line.settledOn().plusDays(RESERVE_HELD_FOR_DAYS),
+                        part.holdback);
+            }
         }
         return results;
     }
@@ -522,9 +545,13 @@ public class Ledger {
     /** What one merchant's captures in a settlement line credit, and to where. */
     private static final class MerchantPart {
 
+        /** A capture the line settles, and whether its maturity date has arrived. */
+        private record Settling(CaptureRecord capture, boolean matured) {}
+
         private final String merchantId;
-        private final List<String> paymentIds = new ArrayList<>();
+        private final List<Settling> captures = new ArrayList<>();
         private long unsettled;
+        private long repaid;
         private long holdback;
         private long toAvailable;
         private final TreeMap<LocalDate, Long> toMaturing = new TreeMap<>();
@@ -533,37 +560,65 @@ public class Ledger {
             this.merchantId = merchantId;
         }
 
-        /**
-         * Adds a capture's share of unsettled: what it put into the payable, net of the platform
-         * fee and of what refunds and payer ACH returns have taken from it, same-batch refunds
-         * included. Never below zero, so neither is its holdback.
-         */
         void add(CaptureRecord capture, boolean matured) {
-            paymentIds.add(capture.paymentId());
-            long share = capture.unsettled();
-            unsettled += share;
-            long held =
-                    capture.reservePercentage()
-                            .multiply(BigDecimal.valueOf(share))
-                            .movePointLeft(2)
-                            .setScale(0, RoundingMode.HALF_UP)
-                            .longValueExact();
-            holdback += held;
-            long rest = share - held;
-            if (matured) {
-                toAvailable += rest;
-            } else if (rest > 0) {
-                toMaturing.merge(capture.maturityDate(), rest, Long::sum);
+            captures.add(new Settling(capture, matured));
+        }
+
+        /**
+         * Works out what the captures credit. Each capture's share of unsettled is what it put into
+         * the payable, net of the platform fee and of what refunds and payer ACH returns have taken
+         * from it, same-batch refunds included. The shares first repay up to {@code owed}, what
+         * the merchant owes as due from merchant (ADRs 0006 and 0014), taking from the capture
+         * closest to payout first: soonest maturity date, then payment id. Holdback is the reserve
+         * percentage of what is left of each share, so never below zero.
+         */
+        void settle(long owed) {
+            List<Settling> soonestFirst =
+                    captures.stream()
+                            .sorted(
+                                    Comparator.comparing((Settling s) -> s.capture().maturityDate())
+                                            .thenComparing(s -> s.capture().paymentId()))
+                            .toList();
+            for (Settling settling : soonestFirst) {
+                CaptureRecord capture = settling.capture();
+                long share = capture.unsettled();
+                unsettled += share;
+                long repays = Math.min(owed - repaid, share);
+                repaid += repays;
+                long left = share - repays;
+                long held =
+                        capture.reservePercentage()
+                                .multiply(BigDecimal.valueOf(left))
+                                .movePointLeft(2)
+                                .setScale(0, RoundingMode.HALF_UP)
+                                .longValueExact();
+                holdback += held;
+                long rest = left - held;
+                if (settling.matured()) {
+                    toAvailable += rest;
+                } else if (rest > 0) {
+                    toMaturing.merge(capture.maturityDate(), rest, Long::sum);
+                }
             }
         }
 
-        /** Dr unsettled / Cr risk reserve, maturing and available: none if it all nets to zero. */
+        /**
+         * Dr unsettled / Cr due from merchant, risk reserve, maturing and available, with Dr
+         * operating cash / Cr FBO cash for what was repaid: none if it all nets to zero.
+         */
         List<Line> lines() {
             List<Line> lines = new ArrayList<>();
             if (unsettled <= 0) {
                 return lines;
             }
             lines.add(new Line(Account.unsettled(merchantId), Side.DEBIT, unsettled));
+            if (repaid > 0) {
+                lines.add(
+                        new Line(
+                                Account.merchant(merchantId, AccountType.DUE_FROM_MERCHANT),
+                                Side.CREDIT,
+                                repaid));
+            }
             if (holdback > 0) {
                 lines.add(
                         new Line(
@@ -586,6 +641,8 @@ public class Ledger {
                                 Side.CREDIT,
                                 toAvailable));
             }
+            // The repaid money leaves the FBO account: it was the platform's top-up (ADR 0005).
+            addPair(lines, Account.operatingCash(), Account.fboCash(), repaid);
             return lines;
         }
 
@@ -594,7 +651,9 @@ public class Ledger {
             List<Object> fields =
                     new ArrayList<>(
                             List.of("settlement", line.lineId(), merchantId, line.settledOn()));
-            for (String paymentId : paymentIds.stream().sorted().toList()) {
+            List<String> paymentIds =
+                    captures.stream().map(s -> s.capture().paymentId()).sorted().toList();
+            for (String paymentId : paymentIds) {
                 fields.add(paymentId);
                 fields.add(sameBatchRefunds.getOrDefault(paymentId, 0L));
             }
@@ -703,6 +762,90 @@ public class Ledger {
         return results;
     }
 
+    /** How long the reserve a settlement holds back stays in risk reserve, in calendar days. */
+    static final int RESERVE_HELD_FOR_DAYS = 30;
+
+    /**
+     * Releases risk reserve as of {@code date}, which the caller reads from the simulated clock:
+     * the ledger never reads the system clock (ADRs 0013 and 0015). Reserve is released 30
+     * calendar days after the settlement that held it back. Each merchant with reserve holds due
+     * on {@code date} or earlier gets one entry, {@code reserve-release:<date>:<merchant id>}: Dr
+     * risk reserve for all of them / Cr due from merchant for as much as the merchant owes, with
+     * Dr operating cash / Cr FBO cash for that amount, and Cr available for the rest (ADR 0006).
+     * The holds are emptied.
+     *
+     * <p>The release is idempotent per merchant and date: rerunning a date posts nothing, since its
+     * holds are empty. Reserve that falls due after a merchant's entry for the date is posted (a
+     * settlement processed late) waits for the run of a later date.
+     *
+     * <p>Each merchant's holds are read and emptied under the lock on its risk reserve balance
+     * row, as settlement fills them and the waterfall takes from them. As for maturation, the run
+     * locks before it writes, since the amounts it posts are read under the locks: FBO cash,
+     * operating cash and each merchant's available, risk reserve and due from merchant, in one
+     * call, in account-id order.
+     *
+     * @return one result per merchant it found with holds due: {@link Recorded.Outcome#POSTED}, or
+     *     {@link Recorded.Outcome#ALREADY_POSTED} if the merchant's entry for the date was posted
+     *     before
+     */
+    public List<Recorded> releaseRiskReserve(LocalDate date) {
+        List<String> merchantIds = journal.merchantsWithReserveDueBy(date);
+        Set<Long> locks = new TreeSet<>();
+        if (!merchantIds.isEmpty()) {
+            locks.add(accountId(Account.fboCash()));
+            locks.add(accountId(Account.operatingCash()));
+        }
+        for (String merchantId : merchantIds) {
+            for (AccountType type : RELEASE_LOCKS) {
+                locks.add(accountId(Account.merchant(merchantId, type)));
+            }
+        }
+        journal.lockBalances(locks);
+        Postings postings = new Postings();
+        List<Recorded> results = new ArrayList<>();
+        for (String merchantId : merchantIds) {
+            long due = journal.dueReserveTotal(merchantId, date);
+            if (due == 0) {
+                continue; // a concurrent run released them first
+            }
+            Account dueFromMerchant = Account.merchant(merchantId, AccountType.DUE_FROM_MERCHANT);
+            long repaid = Math.min(due, posted(dueFromMerchant));
+            List<Line> lines = new ArrayList<>();
+            lines.add(
+                    new Line(
+                            Account.merchant(merchantId, AccountType.RISK_RESERVE),
+                            Side.DEBIT,
+                            due));
+            if (repaid > 0) {
+                lines.add(new Line(dueFromMerchant, Side.CREDIT, repaid));
+            }
+            if (due > repaid) {
+                lines.add(
+                        new Line(
+                                Account.merchant(merchantId, AccountType.AVAILABLE),
+                                Side.CREDIT,
+                                due - repaid));
+            }
+            // The repaid money leaves the FBO account: it was the platform's top-up (ADR 0005).
+            addPair(lines, Account.operatingCash(), Account.fboCash(), repaid);
+            String businessKey = BusinessKeys.reserveRelease(date, merchantId);
+            results.add(
+                    postings.write(
+                            new Journal.NewEntry(
+                                    EntryId.forBusinessKey(businessKey),
+                                    businessKey,
+                                    EntryKind.RESERVE_RELEASE,
+                                    Hashing.payloadHash("reserve-release", date, merchantId),
+                                    Optional.empty(),
+                                    Optional.empty(),
+                                    lines),
+                            Optional.empty(),
+                            () -> journal.releaseDueReserve(merchantId, date)));
+        }
+        postings.apply();
+        return results;
+    }
+
     /**
      * Records a refund the PSP confirmed, full or partial: {@code refund:<refund id>}, Dr the
      * merchant payable account where the payment's money is / Cr PSP clearing (design doc section
@@ -714,7 +857,7 @@ public class Ledger {
      * <p>A refund is never refused for lack of funds (ADR 0006). What that first account (or
      * bucket) can't cover runs the <b>waterfall</b>: available, then maturing (soonest-maturing
      * bucket first), then unsettled (other captures' shares, oldest capture first), then risk
-     * reserve. Any remainder is Dr due from merchant, and
+     * reserve (soonest release date first). Any remainder is Dr due from merchant, and
      * the same entry tops up the FBO account for it: Dr FBO cash / Cr operating cash. Every
      * merchant payable account stays non-negative.
      *
@@ -762,15 +905,23 @@ public class Ledger {
 
     /**
      * A merchant's balance rows a settlement line locks before it reads the merchant's capture
-     * records: the accounts its entry posts to, and those a refund locks before it reads where a
-     * payment's money is.
+     * records and what it owes: the accounts its entry posts to, due from merchant among them, and
+     * those a refund locks before it reads where a payment's money is.
      */
     private static final List<AccountType> SETTLEMENT_LOCKS =
             List.of(
                     AccountType.UNSETTLED,
                     AccountType.MATURING,
                     AccountType.AVAILABLE,
-                    AccountType.RISK_RESERVE);
+                    AccountType.RISK_RESERVE,
+                    AccountType.DUE_FROM_MERCHANT);
+
+    /** A merchant's balance rows a release run locks before it reads what is due. */
+    private static final List<AccountType> RELEASE_LOCKS =
+            List.of(
+                    AccountType.AVAILABLE,
+                    AccountType.RISK_RESERVE,
+                    AccountType.DUE_FROM_MERCHANT);
 
     /** The waterfall's order after the first account (ADRs 0006 and 0014). */
     private static final List<AccountType> WATERFALL =
@@ -834,25 +985,30 @@ public class Ledger {
                         Optional.empty(),
                         lines),
                 Optional.empty(),
-                // Under the locks on maturing and unsettled, taken above.
+                // Under the locks on maturing, unsettled and risk reserve, taken above.
                 () -> {
                     taken.fromBuckets()
                             .forEach(
                                     (date, take) ->
                                             journal.takeFromMaturityBucket(merchantId, date, take));
                     taken.fromCaptures().forEach(journal::takeFromCaptureUnsettled);
+                    taken.fromHolds()
+                            .forEach(
+                                    (date, take) ->
+                                            journal.takeFromReserveHold(merchantId, date, take));
                 });
     }
 
     /**
      * What a reversal takes from each merchant payable account, in the order it takes them, from
-     * each maturity bucket and from each unsettled capture's share of unsettled; and the remainder,
-     * due from merchant.
+     * each maturity bucket, from each unsettled capture's share of unsettled and from each reserve
+     * hold, by release date; and the remainder, due from merchant.
      */
     private record Waterfall(
             Map<AccountType, Long> fromAccounts,
             Map<LocalDate, Long> fromBuckets,
             Map<String, Long> fromCaptures,
+            Map<LocalDate, Long> fromHolds,
             long dueFromMerchant) {}
 
     /**
@@ -864,6 +1020,7 @@ public class Ledger {
         Map<AccountType, Long> fromAccounts = new LinkedHashMap<>();
         Map<LocalDate, Long> fromBuckets = new LinkedHashMap<>();
         Map<String, Long> fromCaptures = new LinkedHashMap<>();
+        Map<LocalDate, Long> fromHolds = new LinkedHashMap<>();
         long remaining = amount;
 
         // The payment's own money: its maturity bucket, or its share of unsettled, or available.
@@ -927,9 +1084,19 @@ public class Ledger {
                         fromMaturing -= fromBucket;
                     }
                 }
+            } else if (type == AccountType.RISK_RESERVE) {
+                // Soonest release date first: the reserve closest to being released goes first.
+                long fromReserve = take;
+                for (ReserveHold hold : journal.reserveHolds(merchantId)) {
+                    long fromHold = Math.min(fromReserve, hold.amount());
+                    if (fromHold > 0) {
+                        fromHolds.put(hold.releaseDate(), fromHold);
+                        fromReserve -= fromHold;
+                    }
+                }
             }
         }
-        return new Waterfall(fromAccounts, fromBuckets, fromCaptures, remaining);
+        return new Waterfall(fromAccounts, fromBuckets, fromCaptures, fromHolds, remaining);
     }
 
     private long posted(Account account) {
@@ -939,6 +1106,11 @@ public class Ledger {
     /** The merchant's maturity buckets that hold money, soonest maturity date first. */
     public List<MaturityBucket> maturityBuckets(String merchantId) {
         return journal.maturityBuckets(merchantId);
+    }
+
+    /** The merchant's reserve holds that hold money, soonest release date first. */
+    public List<ReserveHold> reserveHolds(String merchantId) {
+        return journal.reserveHolds(merchantId);
     }
 
     /** The payment's capture record, if the payment has been captured. */
@@ -1056,7 +1228,12 @@ public class Ledger {
                                 line.line().account().type().hot()
                                         ? null
                                         : Journal.BalanceChange.pending(side, amount);
-                        case CAPTURE, SETTLEMENT, MATURATION, REFUND, PAYER_ACH_RETURN ->
+                        case CAPTURE,
+                                        SETTLEMENT,
+                                        MATURATION,
+                                        REFUND,
+                                        PAYER_ACH_RETURN,
+                                        RESERVE_RELEASE ->
                                 Journal.BalanceChange.posted(side, amount);
                         case VOID -> null;
                     };

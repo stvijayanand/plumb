@@ -52,6 +52,10 @@ _Avoid_: Bad debt, credit losses
 Funds held back from a merchant's payouts to cover later refunds and chargebacks.
 _Avoid_: Rolling reserve, holdback
 
+**Reserve release**:
+The move of risk reserve to available on its release date, 30 calendar days after the settlement that held it back, repaying due from merchant first.
+_Avoid_: Reserve payout, reserve unlock
+
 **Payout**:
 A transfer of a merchant's available funds from the FBO account to the merchant's bank account.
 _Avoid_: Settlement, disbursement

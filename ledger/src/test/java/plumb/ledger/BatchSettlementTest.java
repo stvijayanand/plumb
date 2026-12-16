@@ -181,12 +181,16 @@ class BatchSettlementTest extends LedgerTestBase {
                                 ledger.recordSettlementLine(
                                         batch(List.of(refundedFirst, capturedLater), List.of(refund), 94_000)));
 
-        // Only the later capture still has money in unsettled: $960, $96 held back.
+        // Only the later capture still has money in unsettled: $960. It repays the $40 owed
+        // (#78), and $92 of the rest is held back.
         assertThat(entryFor(recorded, merchant).lines())
                 .containsExactly(
                         new Line(Account.unsettled(merchant), Side.DEBIT, 96_000),
-                        new Line(Account.merchant(merchant, AccountType.RISK_RESERVE), Side.CREDIT, 9_600),
-                        new Line(Account.merchant(merchant, AccountType.MATURING), Side.CREDIT, 86_400));
+                        new Line(Account.merchant(merchant, AccountType.DUE_FROM_MERCHANT), Side.CREDIT, 4_000),
+                        new Line(Account.merchant(merchant, AccountType.RISK_RESERVE), Side.CREDIT, 9_200),
+                        new Line(Account.merchant(merchant, AccountType.MATURING), Side.CREDIT, 82_800),
+                        new Line(Account.operatingCash(), Side.DEBIT, 4_000),
+                        new Line(Account.fboCash(), Side.CREDIT, 4_000));
         assertThat(inTransaction(() -> ledger.balance(Account.unsettled(merchant))).posted()).isZero();
         assertThat(
                         inTransaction(
@@ -194,10 +198,10 @@ class BatchSettlementTest extends LedgerTestBase {
                                                 ledger.balance(
                                                         Account.merchant(merchant, AccountType.DUE_FROM_MERCHANT)))
                                 .posted())
-                .isEqualTo(4_000);
+                .isZero();
         SettlementTest.Balances change = SettlementTest.Balances.read(this, merchant).minus(before);
-        assertThat(change.riskReserve()).isEqualTo(9_600);
-        assertThat(change.maturing()).isEqualTo(86_400);
+        assertThat(change.riskReserve()).isEqualTo(9_200);
+        assertThat(change.maturing()).isEqualTo(82_800);
     }
 
     @Test

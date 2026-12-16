@@ -36,5 +36,11 @@ public enum EntryKind {
     /**
      * A posted entry for a payer's ACH return: the same lines as a refund of the same amount.
      */
-    PAYER_ACH_RETURN
+    PAYER_ACH_RETURN,
+    /**
+     * A posted entry for one merchant's risk reserve release on a date: Dr risk reserve for every
+     * hold due on that date or earlier / Cr due from merchant for what it repays and Cr available
+     * for the rest.
+     */
+    RESERVE_RELEASE
 }

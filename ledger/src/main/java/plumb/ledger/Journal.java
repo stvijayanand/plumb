@@ -498,6 +498,111 @@ final class Journal {
                 .list();
     }
 
+    /**
+     * Adds to the merchant's reserve hold for the release date, opening it if it isn't open. The
+     * caller holds the lock on the merchant's risk reserve balance row.
+     */
+    void addToReserveHold(String merchantId, LocalDate releaseDate, long amount) {
+        jdbc.sql(
+                        """
+                        INSERT INTO ledger_reserve_hold (merchant_id, release_date, amount)
+                        VALUES (:merchantId, :releaseDate, :amount)
+                        ON CONFLICT (merchant_id, release_date)
+                        DO UPDATE SET amount = ledger_reserve_hold.amount + EXCLUDED.amount
+                        """)
+                .param("merchantId", merchantId)
+                .param("releaseDate", releaseDate)
+                .param("amount", amount)
+                .update();
+    }
+
+    /**
+     * Takes from the merchant's reserve hold for the release date, which holds at least the
+     * amount, and deletes it if that empties it. The caller holds the lock on the merchant's risk
+     * reserve balance row.
+     */
+    void takeFromReserveHold(String merchantId, LocalDate releaseDate, long amount) {
+        jdbc.sql(
+                        """
+                        UPDATE ledger_reserve_hold SET amount = amount - :amount
+                        WHERE merchant_id = :merchantId AND release_date = :releaseDate
+                        """)
+                .param("merchantId", merchantId)
+                .param("releaseDate", releaseDate)
+                .param("amount", amount)
+                .update();
+        jdbc.sql(
+                        """
+                        DELETE FROM ledger_reserve_hold
+                        WHERE merchant_id = :merchantId AND release_date = :releaseDate
+                          AND amount = 0
+                        """)
+                .param("merchantId", merchantId)
+                .param("releaseDate", releaseDate)
+                .update();
+    }
+
+    /** The merchants with a reserve hold due on {@code date} or earlier, in id order. */
+    List<String> merchantsWithReserveDueBy(LocalDate date) {
+        return jdbc.sql(
+                        """
+                        SELECT DISTINCT merchant_id FROM ledger_reserve_hold
+                        WHERE release_date <= :date AND amount > 0
+                        ORDER BY merchant_id
+                        """)
+                .param("date", date)
+                .query(String.class)
+                .list();
+    }
+
+    /**
+     * What the merchant's reserve holds due on {@code date} or earlier hold. The caller holds the
+     * lock on the merchant's risk reserve balance row.
+     */
+    long dueReserveTotal(String merchantId, LocalDate date) {
+        return jdbc.sql(
+                        """
+                        SELECT coalesce(sum(amount), 0) FROM ledger_reserve_hold
+                        WHERE merchant_id = :merchantId AND release_date <= :date
+                        """)
+                .param("merchantId", merchantId)
+                .param("date", date)
+                .query(Long.class)
+                .single();
+    }
+
+    /**
+     * Empties the merchant's reserve holds due on {@code date} or earlier. The caller holds the
+     * lock on the merchant's risk reserve balance row.
+     */
+    void releaseDueReserve(String merchantId, LocalDate date) {
+        jdbc.sql(
+                        """
+                        DELETE FROM ledger_reserve_hold
+                        WHERE merchant_id = :merchantId AND release_date <= :date
+                        """)
+                .param("merchantId", merchantId)
+                .param("date", date)
+                .update();
+    }
+
+    /** The merchant's reserve holds that hold money, soonest release date first. */
+    List<ReserveHold> reserveHolds(String merchantId) {
+        return jdbc.sql(
+                        """
+                        SELECT release_date, amount FROM ledger_reserve_hold
+                        WHERE merchant_id = :merchantId AND amount > 0
+                        ORDER BY release_date
+                        """)
+                .param("merchantId", merchantId)
+                .query(
+                        (rs, rowNumber) ->
+                                new ReserveHold(
+                                        rs.getObject("release_date", LocalDate.class),
+                                        rs.getLong("amount")))
+                .list();
+    }
+
     Optional<CaptureRecord> capture(String paymentId) {
         return jdbc.sql(
                         """
