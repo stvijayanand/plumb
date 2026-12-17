@@ -17,5 +17,6 @@ dependencyResolutionManagement {
 rootProject.name = "plumb"
 
 include("test-support")
+include("outbox")
 include("ledger")
 include("psp-simulator")
