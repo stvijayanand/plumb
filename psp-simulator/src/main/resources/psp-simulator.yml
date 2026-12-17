@@ -1,6 +1,8 @@
 # Defaults for one PSP simulator instance. Docker Compose overrides the name,
 # port, webhook URL and secret per instance (SIMULATOR_NAME, SERVER_PORT,
-# SIMULATOR_WEBHOOK_URL, SIMULATOR_WEBHOOK_SECRET).
+# SIMULATOR_WEBHOOK_URL, SIMULATOR_WEBHOOK_SECRET). Named psp-simulator.yml,
+# not application.yml (PspSimulatorApplication.CONFIG_NAME), so an instance
+# started in another application's JVM reads this file and not that one's.
 spring:
   application:
     name: psp-simulator

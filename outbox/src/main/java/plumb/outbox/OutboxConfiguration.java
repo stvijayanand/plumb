@@ -2,7 +2,7 @@ package plumb.outbox;
 
 import java.time.Clock;
 import org.flywaydb.core.Flyway;
-import org.springframework.boot.flyway.autoconfigure.FlywayMigrationInitializer;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -15,8 +15,9 @@ import tools.jackson.databind.json.JsonMapper;
  * Clock} bean: the simulated clock (ADR 0015), or a fixed one in tests.
  *
  * <p>The outbox's migrations, under {@code db/outbox}, run with the application's Flyway settings
- * but their own history table, {@code outbox_schema_history}, after the application's own
- * migrations have run.
+ * but their own history table, {@code outbox_schema_history}, <b>before</b> the application's own
+ * migrations: each module that the application imports migrates first (the ledger, then the
+ * outbox), and the application's own Flyway runs last (#93).
  */
 @Configuration(proxyBeanMethods = false)
 public class OutboxConfiguration {
@@ -24,22 +25,22 @@ public class OutboxConfiguration {
     /** The outbox's Flyway history table, beside the application's. */
     static final String HISTORY_TABLE = "outbox_schema_history";
 
-    @Bean
-    OutboxMigrations outboxMigrations(Flyway flyway, FlywayMigrationInitializer applicationMigrations) {
-        // Taking the application's initializer makes its migrations run first.
-        Flyway outbox =
-                Flyway.configure()
-                        .configuration(flyway.getConfiguration())
-                        .locations("classpath:db/outbox")
-                        .table(HISTORY_TABLE)
-                        // Not the application's target: that names its own versions.
-                        .target("latest")
-                        // The schema already holds the application's tables.
-                        .baselineOnMigrate(true)
-                        .baselineVersion("0")
-                        .load();
-        outbox.migrate();
+    /**
+     * The name of the bean that runs the outbox's migrations, so a module whose migrations must run
+     * before the outbox's can depend on it.
+     */
+    public static final String MIGRATIONS_BEAN = "outboxMigrations";
+
+    @Bean(MIGRATIONS_BEAN)
+    OutboxMigrations outboxMigrations(Flyway flyway) {
+        ModuleMigrations.migrate(flyway, "classpath:db/outbox", HISTORY_TABLE);
         return new OutboxMigrations();
+    }
+
+    /** Makes the application's own migrations run after the outbox's. */
+    @Bean
+    static BeanFactoryPostProcessor outboxMigratesBeforeTheApplication() {
+        return ModuleMigrations.runBefore(MIGRATIONS_BEAN);
     }
 
     @Bean

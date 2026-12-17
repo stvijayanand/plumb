@@ -1,0 +1,363 @@
+package plumb.orchestrator;
+
+import java.nio.charset.StandardCharsets;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import plumb.outbox.NewEvent;
+import plumb.outbox.Outbox;
+
+/**
+ * The payment and attempt rows, and their {@code payments} events. Every state change goes through
+ * here and is gathered in the transaction's {@link PaymentChanges}. When the transaction is about
+ * to commit, its last writes happen in this order: each changed payment's version is raised, the
+ * ledger records what the changes imply (writing its own {@code ledger.entries} events), and the
+ * {@code payments} events are appended to the outbox, last (ADR 0009). A change to a payment is
+ * made under its row lock ({@link #lock}).
+ *
+ * <p>Each event is a fat snapshot of the payment, or of one attempt, as it stands at commit, with
+ * the transition that led there. Its {@code aggregate_version} is the payment's version, which is
+ * raised once per event, and its id is derived from the payment and that version, so a retried
+ * transaction produces the same id.
+ */
+@Component
+@Transactional(propagation = Propagation.MANDATORY)
+class Payments {
+
+    record Payment(
+            UUID id,
+            String merchantId,
+            String idempotencyKey,
+            Method method,
+            long amount,
+            String pspToken,
+            String invoiceReference,
+            State state,
+            long version) {}
+
+    /**
+     * The risk outcome committed for an attempt (T2), which never changes after: the risk
+     * decision, which names its rule set, or the fallback, which names its fallback policy.
+     *
+     * @param value approve, decline, review or step up
+     */
+    record RiskOutcome(RiskDecision value, boolean fallback, String ruleSet, String fallbackPolicy) {}
+
+    record Attempt(
+            UUID id,
+            UUID paymentId,
+            int number,
+            String psp,
+            State state,
+            Optional<RiskOutcome> riskOutcome,
+            Optional<String> pspReference,
+            long authorizedAmount,
+            long capturedAmount) {}
+
+    static final String TOPIC = "payments";
+    static final String AGGREGATE_TYPE = "payment";
+    static final int SCHEMA_VERSION = 1;
+
+    private final JdbcClient jdbc;
+    private final Outbox outbox;
+    private final Object changesKey = new Object();
+
+    Payments(JdbcClient jdbc, Outbox outbox) {
+        this.jdbc = jdbc;
+        this.outbox = outbox;
+    }
+
+    /**
+     * Records with the ledger at the end of the transaction, after every payment change and before
+     * the {@code payments} events. The recording throws to roll the transaction back.
+     */
+    void recordAtCommit(Runnable ledgerRecording) {
+        changes().ledgerRecordings.add(ledgerRecording);
+    }
+
+    /** The transaction's changes, registered to be written when it commits. */
+    private PaymentChanges changes() {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            throw new IllegalStateException("payment changes need a transaction");
+        }
+        PaymentChanges changes = (PaymentChanges) TransactionSynchronizationManager.getResource(changesKey);
+        if (changes == null) {
+            PaymentChanges created = new PaymentChanges();
+            TransactionSynchronizationManager.bindResource(changesKey, created);
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void beforeCommit(boolean readOnly) {
+                            write(created);
+                        }
+
+                        @Override
+                        public void afterCompletion(int status) {
+                            TransactionSynchronizationManager.unbindResource(changesKey);
+                        }
+                    });
+            changes = created;
+        }
+        return changes;
+    }
+
+    private void write(PaymentChanges changes) {
+        List<NewEvent> events = new ArrayList<>();
+        changes.payments.forEach(
+                (paymentId, changed) -> {
+                    int count = changed.attempts.size() + (changed.payment == null ? 0 : 1);
+                    long version = raiseVersion(paymentId, count) - count;
+                    Payment payment = payment(paymentId).orElseThrow();
+                    List<Attempt> attempts = attempts(paymentId);
+                    for (Map.Entry<UUID, PaymentChanges.Transition> attempt : changed.attempts.entrySet()) {
+                        version++;
+                        Attempt current =
+                                attempts.stream()
+                                        .filter(a -> a.id().equals(attempt.getKey()))
+                                        .findFirst()
+                                        .orElseThrow();
+                        events.add(
+                                event(
+                                        paymentId,
+                                        version,
+                                        "attempt.updated",
+                                        PaymentSnapshots.attempt(payment, current, attempt.getValue(), version)));
+                    }
+                    if (changed.payment != null) {
+                        version++;
+                        events.add(
+                                event(
+                                        paymentId,
+                                        version,
+                                        "payment.updated",
+                                        PaymentSnapshots.payment(payment, attempts, changed.payment, version)));
+                    }
+                });
+        changes.ledgerRecordings.forEach(Runnable::run);
+        if (!events.isEmpty()) {
+            outbox.append(events);
+        }
+    }
+
+    private static NewEvent event(UUID paymentId, long version, String type, Object payload) {
+        UUID eventId =
+                UUID.nameUUIDFromBytes(
+                        ("payments:" + paymentId + ":" + version).getBytes(StandardCharsets.UTF_8));
+        return new NewEvent(
+                eventId, TOPIC, type, SCHEMA_VERSION, AGGREGATE_TYPE, paymentId.toString(), payload);
+    }
+
+    /** Inserts the payment in <i>created</i>, with its first attempt pinned to {@code psp}. */
+    Attempt create(
+            UUID paymentId,
+            String merchantId,
+            String idempotencyKey,
+            Method method,
+            long amount,
+            String pspToken,
+            String invoiceReference,
+            String psp) {
+        jdbc.sql(
+                        """
+                        INSERT INTO payment (id, merchant_id, idempotency_key, method, amount,
+                                             psp_token, invoice_reference, state)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """)
+                .params(
+                        paymentId,
+                        merchantId,
+                        idempotencyKey,
+                        method.wireName(),
+                        amount,
+                        pspToken,
+                        invoiceReference,
+                        State.CREATED.wireName())
+                .update();
+        UUID attemptId = UUID.randomUUID();
+        jdbc.sql(
+                        """
+                        INSERT INTO attempt (id, payment_id, number, psp, state)
+                        VALUES (?, ?, 1, ?, ?)
+                        """)
+                .params(attemptId, paymentId, psp, State.CREATED.wireName())
+                .update();
+        changes().payment(paymentId, null, State.CREATED);
+        changes().attempt(paymentId, attemptId, null, State.CREATED);
+        return attempt(attemptId).orElseThrow();
+    }
+
+    /** Locks the payment's row until commit, and reads it. */
+    Payment lock(UUID paymentId) {
+        return jdbc.sql(SELECT_PAYMENT + " WHERE id = ? FOR UPDATE")
+                .param(paymentId)
+                .query(Payments::payment)
+                .single();
+    }
+
+    /** Locks the payment an attempt belongs to, and reads the attempt. */
+    Optional<Attempt> lockByAttempt(UUID attemptId) {
+        Optional<UUID> paymentId =
+                jdbc.sql("SELECT payment_id FROM attempt WHERE id = ?")
+                        .param(attemptId)
+                        .query(UUID.class)
+                        .optional();
+        paymentId.ifPresent(this::lock);
+        return paymentId.flatMap(id -> attempt(attemptId));
+    }
+
+    /**
+     * Locks the oldest <i>authorized</i> card payment that no one else has locked, and reads its
+     * current attempt: what the capture worker captures next. Payments other workers hold are
+     * skipped, not waited for.
+     */
+    Optional<Attempt> lockNextToCapture() {
+        return jdbc.sql(
+                        """
+                        SELECT id FROM payment
+                        WHERE state = 'authorized' AND method = 'card'
+                        ORDER BY created_at
+                        LIMIT 1
+                        FOR UPDATE SKIP LOCKED
+                        """)
+                .query(UUID.class)
+                .optional()
+                .map(this::currentAttempt);
+    }
+
+    @Transactional(propagation = Propagation.SUPPORTS)
+    Optional<Payment> payment(UUID paymentId) {
+        return jdbc.sql(SELECT_PAYMENT + " WHERE id = ?").param(paymentId).query(Payments::payment).optional();
+    }
+
+    @Transactional(propagation = Propagation.SUPPORTS)
+    Optional<Attempt> attempt(UUID attemptId) {
+        return jdbc.sql(SELECT_ATTEMPT + " WHERE id = ?").param(attemptId).query(Payments::attempt).optional();
+    }
+
+    @Transactional(propagation = Propagation.SUPPORTS)
+    List<Attempt> attempts(UUID paymentId) {
+        return jdbc.sql(SELECT_ATTEMPT + " WHERE payment_id = ? ORDER BY number")
+                .param(paymentId)
+                .query(Payments::attempt)
+                .list();
+    }
+
+    Attempt currentAttempt(UUID paymentId) {
+        return attempts(paymentId).getLast();
+    }
+
+    /** Moves the payment and its attempt from the attempt's state to {@code to}. */
+    void transition(Attempt attempt, State to) {
+        State from = attempt.state();
+        jdbc.sql("UPDATE attempt SET state = ? WHERE id = ?")
+                .params(to.wireName(), attempt.id())
+                .update();
+        jdbc.sql("UPDATE payment SET state = ? WHERE id = ?")
+                .params(to.wireName(), attempt.paymentId())
+                .update();
+        changes().attempt(attempt.paymentId(), attempt.id(), from, to);
+        changes().payment(attempt.paymentId(), from, to);
+    }
+
+    /** Commits the attempt's risk outcome (T2). It never changes after. */
+    void commitRiskOutcome(Attempt attempt, RiskOutcome outcome) {
+        int updated =
+                jdbc.sql(
+                                """
+                                UPDATE attempt
+                                SET risk_outcome = ?, risk_fallback = ?, risk_rule_set = ?,
+                                    risk_fallback_policy = ?
+                                WHERE id = ? AND risk_outcome IS NULL
+                                """)
+                        .params(
+                                outcome.value().wireName(),
+                                outcome.fallback(),
+                                outcome.ruleSet(),
+                                outcome.fallbackPolicy(),
+                                attempt.id())
+                        .update();
+        if (updated != 1) {
+            throw new IllegalStateException("attempt " + attempt.id() + " already has a risk outcome");
+        }
+    }
+
+    void authorized(Attempt attempt, String pspReference, long amount) {
+        jdbc.sql("UPDATE attempt SET psp_reference = ?, authorized_amount = ? WHERE id = ?")
+                .params(pspReference, amount, attempt.id())
+                .update();
+    }
+
+    void captured(Attempt attempt, long amount) {
+        jdbc.sql("UPDATE attempt SET captured_amount = ? WHERE id = ?")
+                .params(amount, attempt.id())
+                .update();
+    }
+
+    /** Raises the payment's version by {@code by}: the new version. */
+    private long raiseVersion(UUID paymentId, int by) {
+        return jdbc.sql("UPDATE payment SET version = version + ? WHERE id = ? RETURNING version")
+                .params(by, paymentId)
+                .query(Long.class)
+                .single();
+    }
+
+    private static final String SELECT_PAYMENT =
+            """
+            SELECT id, merchant_id, idempotency_key, method, amount, psp_token, invoice_reference,
+                   state, version
+            FROM payment
+            """;
+
+    private static final String SELECT_ATTEMPT =
+            """
+            SELECT id, payment_id, number, psp, state, risk_outcome, risk_fallback, risk_rule_set,
+                   risk_fallback_policy, psp_reference, authorized_amount, captured_amount
+            FROM attempt
+            """;
+
+    private static Payment payment(ResultSet row, int n) throws SQLException {
+        return new Payment(
+                row.getObject("id", UUID.class),
+                row.getString("merchant_id"),
+                row.getString("idempotency_key"),
+                Method.fromWireName(row.getString("method")).orElseThrow(),
+                row.getLong("amount"),
+                row.getString("psp_token"),
+                row.getString("invoice_reference"),
+                State.fromWireName(row.getString("state")),
+                row.getLong("version"));
+    }
+
+    private static Attempt attempt(ResultSet row, int n) throws SQLException {
+        String value = row.getString("risk_outcome");
+        Optional<RiskOutcome> outcome =
+                value == null
+                        ? Optional.empty()
+                        : Optional.of(
+                                new RiskOutcome(
+                                        RiskDecision.valueOf(value.toUpperCase()),
+                                        row.getBoolean("risk_fallback"),
+                                        row.getString("risk_rule_set"),
+                                        row.getString("risk_fallback_policy")));
+        return new Attempt(
+                row.getObject("id", UUID.class),
+                row.getObject("payment_id", UUID.class),
+                row.getInt("number"),
+                row.getString("psp"),
+                State.fromWireName(row.getString("state")),
+                outcome,
+                Optional.ofNullable(row.getString("psp_reference")),
+                row.getLong("authorized_amount"),
+                row.getLong("captured_amount"));
+    }
+}

@@ -1,0 +1,130 @@
+package plumb.orchestrator;
+
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import plumb.ledger.Authorization;
+import plumb.ledger.Capture;
+import plumb.ledger.Ledger;
+
+/**
+ * The apply-PSP-fact function (failure-mode rule 1): the only code that changes a payment or
+ * attempt in response to a PSP fact. It locks the payment's row, then applies the fact if a
+ * transition exists, or ignores it if the attempt has already been through the state the fact
+ * implies, so a duplicate is harmless. What it applies, the ledger records in the same
+ * transaction, and the payment's events follow (see {@link Payments}).
+ *
+ * <p>So far the card happy path: <i>authorized</i> and <i>captured</i>. A fact that contradicts the
+ * payment's history will be raised as a reconciliation break; until then it is logged and left.
+ */
+@Component
+@Transactional(propagation = Propagation.MANDATORY)
+class PspFacts {
+
+    private static final Logger log = LoggerFactory.getLogger(PspFacts.class);
+
+    private final Payments payments;
+    private final Ledger ledger;
+    private final Merchants merchants;
+    private final Fees fees;
+    private final OrchestratorProperties properties;
+
+    PspFacts(
+            Payments payments,
+            Ledger ledger,
+            Merchants merchants,
+            Fees fees,
+            OrchestratorProperties properties) {
+        this.payments = payments;
+        this.ledger = ledger;
+        this.merchants = merchants;
+        this.fees = fees;
+        this.properties = properties;
+    }
+
+    void apply(PspFact fact) {
+        Optional<Payments.Attempt> found = payments.lockByAttempt(attemptId(fact));
+        if (found.isEmpty()) {
+            log.warn("PSP fact {} {} is for an attempt Plumb doesn't know", fact.psp(), fact.eventId());
+            return;
+        }
+        Payments.Attempt attempt = found.get();
+        Payments.Payment payment = payments.payment(attempt.paymentId()).orElseThrow();
+        switch (fact.type()) {
+            case PspFact.AUTHORIZED -> {
+                if (attempt.state() == State.AUTHORIZING) {
+                    authorized(payment, attempt, fact);
+                } else {
+                    ignoreOrLeave(attempt, fact, State.AUTHORIZED);
+                }
+            }
+            case PspFact.CAPTURED -> {
+                if (attempt.state() == State.CAPTURING) {
+                    captured(payment, attempt, fact);
+                } else {
+                    ignoreOrLeave(attempt, fact, State.CAPTURED);
+                }
+            }
+            default -> log.warn("PSP fact type {} isn't handled yet: {}", fact.type(), fact);
+        }
+    }
+
+    private void authorized(Payments.Payment payment, Payments.Attempt attempt, PspFact fact) {
+        payments.authorized(attempt, fact.pspReference(), fact.amount());
+        payments.transition(attempt, State.AUTHORIZED);
+        Authorization authorization =
+                new Authorization(
+                        payment.id().toString(),
+                        payment.merchantId(),
+                        attempt.psp(),
+                        fact.amount(),
+                        fact.occurredAt().plus(properties.psp(attempt.psp()).authorizationExpiry()));
+        payments.recordAtCommit(() -> ledger.recordAuthorization(authorization));
+    }
+
+    private void captured(Payments.Payment payment, Payments.Attempt attempt, PspFact fact) {
+        payments.captured(attempt, fact.amount());
+        payments.transition(attempt, State.CAPTURED);
+        // The tier's terms as they stand now, and capturedOn from when the PSP captured: a fact
+        // applied late still matures from then.
+        Capture capture =
+                new Capture(
+                        payment.id().toString(),
+                        payment.merchantId(),
+                        attempt.psp(),
+                        fact.amount(),
+                        fees.platformFee(payment.method(), fact.amount()),
+                        fees.pspFee(attempt.psp(), payment.method(), fact.amount()),
+                        LocalDate.ofInstant(fact.occurredAt(), ZoneOffset.UTC),
+                        merchants.captureTerms(payment.merchantId()));
+        payments.recordAtCommit(() -> ledger.recordCapture(capture));
+    }
+
+    private static void ignoreOrLeave(Payments.Attempt attempt, PspFact fact, State implied) {
+        if (attempt.state().hasBeenThrough(implied)) {
+            log.debug("Ignoring PSP fact {} {}: attempt {} is already {}", fact.psp(), fact.eventId(), attempt.id(), attempt.state());
+        } else {
+            log.warn(
+                    "PSP fact {} {} ({}) doesn't fit attempt {} in {}; left for reconciliation",
+                    fact.psp(),
+                    fact.eventId(),
+                    fact.type(),
+                    attempt.id(),
+                    attempt.state());
+        }
+    }
+
+    private static UUID attemptId(PspFact fact) {
+        try {
+            return UUID.fromString(fact.attemptId());
+        } catch (IllegalArgumentException e) {
+            return new UUID(0, 0);
+        }
+    }
+}

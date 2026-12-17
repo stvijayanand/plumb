@@ -14,7 +14,7 @@ docker compose up -d psp-a psp-b        # PSP A on localhost:8081, PSP B on loca
 ./gradlew :psp-simulator:test           # the simulator's own tests (no Docker needed)
 ```
 
-Each instance is configured under `simulator.*` (defaults in [`application.yml`](src/main/resources/application.yml)), or by environment:
+Each instance is configured under `simulator.*` (defaults in [`psp-simulator.yml`](src/main/resources/psp-simulator.yml)), or by environment:
 
 | Setting | Environment | Default | Meaning |
 | --- | --- | --- | --- |

@@ -6,7 +6,7 @@ import java.util.Objects;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
- * One instance's configuration, under {@code simulator.*}. Defaults are in application.yml;
+ * One instance's configuration, under {@code simulator.*}. Defaults are in psp-simulator.yml;
  * Docker Compose sets the name, port, webhook URL and secret of PSP A and PSP B by environment.
  *
  * @param name the PSP's name, carried in every answer and every PSP fact

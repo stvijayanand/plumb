@@ -1,0 +1,132 @@
+package plumb.orchestrator;
+
+import java.io.IOException;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * {@link PspGateway} over the PSP simulator's HTTP API (psp-simulator/README.md), for PSP A and
+ * PSP B. Each answer maps onto exactly one result; no answer within the PSP timeout is {@link
+ * PspResult.Unknown}.
+ */
+@Component
+class SimulatorPspGateway implements PspGateway {
+
+    private static final Logger log = LoggerFactory.getLogger(SimulatorPspGateway.class);
+
+    private final OrchestratorProperties properties;
+    private final JsonMapper json = JsonMapper.builder().build();
+    private final HttpClient http =
+            HttpClient.newBuilder()
+                    .version(HttpClient.Version.HTTP_1_1)
+                    .connectTimeout(Duration.ofSeconds(2))
+                    .build();
+
+    SimulatorPspGateway(OrchestratorProperties properties) {
+        this.properties = properties;
+    }
+
+    @Override
+    public PspResult authorize(
+            String psp, String attemptId, long amount, String cardToken, boolean authenticate) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("attemptId", attemptId);
+        body.put("amount", amount);
+        body.put("currency", "USD");
+        body.put("cardToken", cardToken);
+        if (authenticate) {
+            body.put("authenticate", true);
+        }
+        return post(psp, "/v1/card/authorize", PspKey.of(attemptId, "authorize"), body);
+    }
+
+    @Override
+    public PspResult capture(String psp, String attemptId, long amount) {
+        return post(
+                psp,
+                "/v1/card/capture",
+                PspKey.of(attemptId, "capture"),
+                Map.of("attemptId", attemptId, "amount", amount, "currency", "USD"));
+    }
+
+    private PspResult post(String psp, String path, PspKey key, Map<String, Object> body) {
+        HttpRequest request =
+                HttpRequest.newBuilder(properties.psp(psp).url().resolve(path))
+                        .timeout(properties.pspTimeout())
+                        .header("Content-Type", "application/json")
+                        .header("Idempotency-Key", key.value())
+                        .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)))
+                        .build();
+        HttpResponse<String> response;
+        try {
+            response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        } catch (HttpTimeoutException e) {
+            return new PspResult.Unknown("no answer within " + properties.pspTimeout());
+        } catch (IOException e) {
+            return new PspResult.Unknown(e.toString());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new PspResult.Unknown("interrupted");
+        }
+        try {
+            return result(response);
+        } catch (JacksonException | IllegalArgumentException | NullPointerException e) {
+            log.warn("Unreadable answer from {} {}: {} {}", psp, path, response.statusCode(), response.body());
+            return new PspResult.Unknown("unreadable answer: " + e);
+        }
+    }
+
+    private PspResult result(HttpResponse<String> response) {
+        JsonNode body = response.body().isEmpty() ? json.missingNode() : json.readTree(response.body());
+        String error = body.path("error").asString("");
+        return switch (response.statusCode()) {
+            case 200 -> new PspResult.Completed(fact(body.path("fact")));
+            case 202 ->
+                    body.has("nextAction")
+                            ? new PspResult.ActionRequired(body.path("nextAction").asString())
+                            : new PspResult.Pending(fact(body.path("fact")));
+            case 402 ->
+                    new PspResult.Declined(
+                            "soft".equals(body.path("decline").asString()),
+                            body.path("pspCode").asString(null));
+            case 400, 409 -> new PspResult.Rejected(body.path("reason").asString(error));
+            case 404 ->
+                    "no_record".equals(error)
+                            ? new PspResult.NoRecord()
+                            : new PspResult.Unknown("404 " + response.body());
+            case 429 ->
+                    new PspResult.NotExecutedRetry(
+                            Duration.ofSeconds(
+                                    response.headers()
+                                            .firstValueAsLong("Retry-After")
+                                            .orElse(1)));
+            default -> new PspResult.Unknown(response.statusCode() + " " + response.body());
+        };
+    }
+
+    private static PspFact fact(JsonNode fact) {
+        if (fact.isMissingNode() || fact.isNull()) {
+            throw new IllegalArgumentException("no fact in the answer");
+        }
+        return new PspFact(
+                fact.path("psp").asString(),
+                fact.path("eventId").asString(),
+                fact.path("type").asString(),
+                fact.path("attemptId").asString(),
+                fact.path("pspReference").asString(null),
+                fact.path("amount").asLong(),
+                Instant.parse(fact.path("occurredAt").asString()));
+    }
+}

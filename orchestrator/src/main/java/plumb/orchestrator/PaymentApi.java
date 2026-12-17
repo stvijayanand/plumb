@@ -1,0 +1,158 @@
+package plumb.orchestrator;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Optional;
+import java.util.TreeMap;
+import java.util.UUID;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * The merchant-facing payment API. The merchant is the one whose API key the request carries
+ * ({@link ApiKeyFilter}). Amounts are integer USD cents.
+ */
+@RestController
+class PaymentApi {
+
+    static final String IDEMPOTENCY_KEY = "Idempotency-Key";
+
+    private final CreatePayment createPayment;
+    private final Payments payments;
+    private final JsonMapper json;
+
+    PaymentApi(CreatePayment createPayment, Payments payments, JsonMapper json) {
+        this.createPayment = createPayment;
+        this.payments = payments;
+        this.json = json;
+    }
+
+    /**
+     * Creates a payment: {@code amount} (USD cents), {@code method}, {@code pspToken} and {@code
+     * invoiceReference}, with a required {@code Idempotency-Key}. A request that fails validation
+     * is a 400 and saves nothing, so the key can be used again with a fixed body.
+     */
+    @PostMapping("/payments")
+    ResponseEntity<Object> create(
+            @RequestAttribute(ApiKeyFilter.MERCHANT_ID) String merchantId,
+            @RequestHeader(name = IDEMPOTENCY_KEY, required = false) String idempotencyKey,
+            @RequestBody(required = false) String body) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            return ApiError.invalid("idempotency_key_required");
+        }
+        if (idempotencyKey.length() > 255) {
+            return ApiError.invalid("idempotency_key_too_long");
+        }
+        JsonNode request;
+        try {
+            request = json.readTree(body == null ? "" : body);
+        } catch (JacksonException e) {
+            return ApiError.invalid("malformed_body");
+        }
+        if (!request.isObject()) {
+            return ApiError.invalid("malformed_body");
+        }
+        JsonNode amount = request.path("amount");
+        if (!amount.isIntegralNumber() || !amount.canConvertToLong() || amount.asLong() <= 0) {
+            return ApiError.invalid("amount_must_be_positive_cents");
+        }
+        Optional<Method> method = Method.fromWireName(request.path("method").asString(""));
+        if (method.isEmpty()) {
+            return ApiError.invalid("unknown_method");
+        }
+        if (method.get() != Method.CARD) {
+            // ACH comes with its own ticket.
+            return ApiError.invalid("method_not_supported");
+        }
+        String pspToken = text(request, "pspToken");
+        if (pspToken == null) {
+            return ApiError.invalid("psp_token_required");
+        }
+        String invoiceReference = text(request, "invoiceReference");
+        if (invoiceReference == null || invoiceReference.length() > 255) {
+            return ApiError.invalid("invoice_reference_required");
+        }
+        CreatePayment.Reply reply =
+                createPayment.create(
+                        new CreatePayment.Request(
+                                merchantId,
+                                idempotencyKey,
+                                requestHash(request),
+                                method.get(),
+                                amount.asLong(),
+                                pspToken,
+                                invoiceReference));
+        ResponseEntity.BodyBuilder response =
+                ResponseEntity.status(reply.status()).contentType(MediaType.APPLICATION_JSON);
+        if (reply.status() == HttpStatus.CONFLICT.value()) {
+            response.header(HttpHeaders.RETRY_AFTER, "1");
+        }
+        return response.body(reply.body());
+    }
+
+    /** The payment: its state, attempts and amounts. Another merchant's payment is a 404. */
+    @GetMapping("/payments/{paymentId}")
+    ResponseEntity<Object> get(
+            @RequestAttribute(ApiKeyFilter.MERCHANT_ID) String merchantId,
+            @PathVariable String paymentId) {
+        return uuid(paymentId)
+                .flatMap(payments::payment)
+                .filter(payment -> payment.merchantId().equals(merchantId))
+                .<ResponseEntity<Object>>map(
+                        payment ->
+                                ResponseEntity.ok(
+                                        PaymentSnapshots.view(payment, payments.attempts(payment.id()))))
+                .orElseGet(() -> ApiError.of(HttpStatus.NOT_FOUND, "not_found", null));
+    }
+
+    private static String text(JsonNode request, String field) {
+        JsonNode value = request.path(field);
+        return value.isString() && !value.asString().isBlank() ? value.asString() : null;
+    }
+
+    /**
+     * SHA-256 over the endpoint and the canonical JSON body: properties sorted by name, so the same
+     * request written in another order is the same request (ADR 0007).
+     */
+    private byte[] requestHash(JsonNode request) {
+        String canonical = CreatePayment.ENDPOINT + "\n" + json.writeValueAsString(canonical(request));
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private Object canonical(JsonNode node) {
+        if (node.isObject()) {
+            TreeMap<String, Object> sorted = new TreeMap<>();
+            node.properties().forEach(p -> sorted.put(p.getKey(), canonical(p.getValue())));
+            return sorted;
+        }
+        if (node.isArray()) {
+            return node.valueStream().map(this::canonical).toList();
+        }
+        return node;
+    }
+
+    private static Optional<UUID> uuid(String value) {
+        try {
+            return Optional.of(UUID.fromString(value));
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
+    }
+}

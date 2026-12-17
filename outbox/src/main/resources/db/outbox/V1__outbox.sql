@@ -2,9 +2,9 @@
 -- written as the last write of the transaction that caused it. A relay (a
 -- later spec) sends unpublished rows to Kafka in id order.
 --
--- These migrations have their own history table, outbox_schema_history, and
--- run after the application's own (the ledger's), so the outbox module can be
--- migrated by any application that imports it.
+-- These migrations have their own history table, outbox_schema_history, so
+-- the outbox module can be migrated by any application that imports it. They
+-- run after the ledger's and before the application's own.
 --
 -- outbox_aggregate holds each aggregate's latest aggregate_version. Appending
 -- an event bumps it, which locks the aggregate's row until commit: the event's

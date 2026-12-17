@@ -1,0 +1,70 @@
+# The payment orchestrator's defaults, for a local run against Docker Compose's
+# Postgres and PSP simulators. Docker Compose overrides the URLs by environment.
+spring:
+  application:
+    name: orchestrator
+  threads:
+    virtual:
+      # Requests and the capture worker wait on PSP calls; virtual threads make that cheap.
+      enabled: true
+  datasource:
+    url: jdbc:postgresql://localhost:5432/plumb
+    # The app role owns nothing (infra/postgres/init/01-roles.sql).
+    username: plumb_app
+    password: plumb_app
+  flyway:
+    # Flyway runs as the migration role, which owns the plumb schema.
+    user: plumb_migrator
+    password: plumb_migrator
+    default-schema: plumb
+    schemas: plumb
+    create-schemas: false
+    # The orchestrator's own migrations, with their own history table. The
+    # ledger's and the outbox's run first, each with theirs, so this one finds
+    # their tables already there.
+    locations: classpath:db/orchestrator
+    table: orchestrator_schema_history
+    baseline-on-migrate: true
+    baseline-version: 0
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+plumb:
+  orchestrator:
+    # The simulated clock (ADR 0015) stands still here until the clock work
+    # gives it an advance; the PSP simulators start at the same instant.
+    clock-start: 2027-01-04T15:00:00Z
+    psps:
+      psp-a:
+        url: ${PSP_A_URL:http://localhost:8081}
+        authorization-expiry: 7d
+      psp-b:
+        url: ${PSP_B_URL:http://localhost:8082}
+        authorization-expiry: 7d
+    # Each attempt is pinned to the PSP configured for its method.
+    routing:
+      card: psp-a
+      ach: psp-a
+    psp-timeout: 10s
+    capture-worker:
+      interval: 1s
+    # Percentages of the captured amount, rounded half up to the cent. A method
+    # or PSP not listed gets the design doc's worked example: 4% and 3%.
+    fees:
+      platform:
+        card: 4
+        ach: 4
+      psp:
+        psp-a:
+          card: 3
+          ach: 3
+        psp-b:
+          card: 3
+          ach: 3

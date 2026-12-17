@@ -14,7 +14,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
-import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -106,7 +105,7 @@ final class SimulatorInstance implements AutoCloseable {
                                 "--simulator.webhook.timeout=2s"));
         args.addAll(List.of(moreArgs));
         ConfigurableApplicationContext context =
-                new SpringApplicationBuilder(PspSimulatorApplication.class).run(args.toArray(String[]::new));
+                PspSimulatorApplication.application().run(args.toArray(String[]::new));
         return new SimulatorInstance(name, context);
     }
 

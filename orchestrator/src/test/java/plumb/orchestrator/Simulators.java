@@ -1,0 +1,55 @@
+package plumb.orchestrator;
+
+import java.net.URI;
+import java.time.Instant;
+import java.util.List;
+import org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration;
+import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
+import org.springframework.context.ConfigurableApplicationContext;
+import plumb.pspsimulator.PspSimulatorApplication;
+
+/**
+ * PSP A and PSP B, two PSP simulator instances started in the test JVM on random ports, once per
+ * JVM and shared by every test class. Tests reach them only over HTTP: as the orchestrator does,
+ * and through their admin API.
+ */
+final class Simulators {
+
+    /** Where both instances' clocks start: the orchestrator's simulated clock in tests. */
+    static final Instant CLOCK_START = Instant.parse("2027-01-04T15:00:00Z"); // a Monday
+
+    static final Simulator PSP_A = start("psp-a");
+    static final Simulator PSP_B = start("psp-b");
+
+    private Simulators() {}
+
+    /** One running instance. */
+    record Simulator(String name, URI url, SimulatorAdmin admin) {}
+
+    private static Simulator start(String name) {
+        ConfigurableApplicationContext context =
+                PspSimulatorApplication.application()
+                        .run(
+                                List.of(
+                                                "--server.port=0",
+                                                "--spring.main.banner-mode=off",
+                                                // The orchestrator's database is on this classpath;
+                                                // a simulator keeps everything in memory.
+                                                "--spring.autoconfigure.exclude="
+                                                        + DataSourceAutoConfiguration.class.getName()
+                                                        + ","
+                                                        + FlywayAutoConfiguration.class.getName(),
+                                                "--simulator.name=" + name,
+                                                "--simulator.clock-start=" + CLOCK_START,
+                                                // Webhook delivery comes with the inbox: facts
+                                                // are recorded, not delivered.
+                                                "--simulator.webhook.url=",
+                                                "--simulator.webhook.secret=whsec_test_only_" + name)
+                                        .toArray(String[]::new));
+        URI url =
+                URI.create(
+                        "http://localhost:"
+                                + context.getEnvironment().getProperty("local.server.port"));
+        return new Simulator(name, url, new SimulatorAdmin(url));
+    }
+}
