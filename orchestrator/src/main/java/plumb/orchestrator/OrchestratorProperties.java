@@ -17,6 +17,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param routing the PSP each method's attempts are pinned to
  * @param pspTimeout how long a PSP call waits for its answer before its outcome is unknown
  * @param captureWorker the capture worker's polling
+ * @param idempotency the API idempotency records' upkeep
  * @param fees the platform and PSP fee schedules
  */
 @ConfigurationProperties("plumb.orchestrator")
@@ -26,6 +27,7 @@ record OrchestratorProperties(
         Map<Method, String> routing,
         @DefaultValue("10s") Duration pspTimeout,
         CaptureWorker captureWorker,
+        @DefaultValue Idempotency idempotency,
         Fees fees) {
 
     OrchestratorProperties {
@@ -71,6 +73,23 @@ record OrchestratorProperties(
     }
 
     record CaptureWorker(@DefaultValue("1s") Duration interval) {}
+
+    /**
+     * API idempotency records (ADR 0007).
+     *
+     * @param lockDuration how long a claim holds its key before a replay may take it over; it must
+     *     outlast the risk budget plus the PSP timeout
+     * @param purgeInterval how often records past their 7 days are purged
+     */
+    record Idempotency(
+            @DefaultValue("30s") Duration lockDuration, @DefaultValue("1h") Duration purgeInterval) {
+
+        Idempotency {
+            if (lockDuration.isNegative() || lockDuration.isZero()) {
+                throw new IllegalArgumentException("plumb.orchestrator.idempotency.lock-duration must be positive");
+            }
+        }
+    }
 
     /**
      * Fee schedules, as percentages of the captured amount. A method or PSP not listed gets the
