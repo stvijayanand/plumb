@@ -55,33 +55,53 @@ class RandomEventSequencesTest {
 
     static final List<String> PSPS = List.of("psp-a", "psp-b");
 
+    /**
+     * Midway, at a random step, a random prefix of the events so far is replayed, while money is
+     * still unsettled, maturing and held in reserve; at the end, another. The invariants that
+     * always hold are checked after the random steps, before everything settles, and again at the
+     * end.
+     */
     @Property(tries = 100)
     void everySequenceKeepsTheLedgersInvariants(
             @ForAll("sequences") List<Step> steps,
-            @ForAll @IntRange(min = 0, max = 1_000) int replayedPrefix) {
+            @ForAll @IntRange(min = 0, max = 1_000) int replayedAfterStep,
+            @ForAll @IntRange(min = 0, max = 1_000) int replayedMidway,
+            @ForAll @IntRange(min = 0, max = 1_000) int replayedAtTheEnd) {
         LedgerInvariants invariants = new LedgerInvariants(Spring.JDBC);
         LedgerInvariants.Snapshot before = invariants.snapshot();
         Simulation simulation = new Simulation();
 
-        steps.forEach(simulation::take);
+        for (int i = 0; i < steps.size(); i++) {
+            simulation.take(steps.get(i));
+            if (i == replayedAfterStep % steps.size()) {
+                assertReplayingChangesNothing(invariants, simulation.events, replayedMidway);
+            }
+        }
+        invariants.assertAlwaysHold(before);
         simulation.settleEverything();
 
         invariants.assertAlwaysHold(before);
         invariants.assertSettled(before, simulation.merchants);
+        assertReplayingChangesNothing(invariants, simulation.events, replayedAtTheEnd);
+    }
 
-        List<Event> events = simulation.events;
-        List<Event> prefix = events.subList(0, replayedPrefix % (events.size() + 1));
-        LedgerInvariants.State settled = invariants.state();
+    /** Replays a prefix of the events, its length chosen by {@code choice}: none of them posts. */
+    private static void assertReplayingChangesNothing(
+            LedgerInvariants invariants, List<Event> events, int choice) {
+        List<Event> prefix = List.copyOf(events.subList(0, choice % (events.size() + 1)));
+        LedgerInvariants.State state = invariants.state();
         for (Event event : prefix) {
             assertThat(inTransaction(() -> event.recordIn(Spring.LEDGER)))
                     .as("replaying %s", event)
-                    .noneMatch(
-                            recorded ->
-                                    recorded.outcome() == Recorded.Outcome.POSTED
-                                            || recorded.outcome()
-                                                    == Recorded.Outcome.POSTED_AS_LATE_CAPTURE);
+                    .noneMatch(RandomEventSequencesTest::posted);
         }
-        assertThat(invariants.state()).as("the ledger after replaying").isEqualTo(settled);
+        assertThat(invariants.state()).as("the ledger after replaying").isEqualTo(state);
+    }
+
+    /** Whether the call wrote its entry: posted, or posted as a late capture. */
+    static boolean posted(Recorded recorded) {
+        return recorded.outcome() == Recorded.Outcome.POSTED
+                || recorded.outcome() == Recorded.Outcome.POSTED_AS_LATE_CAPTURE;
     }
 
     @Provide
@@ -391,8 +411,7 @@ class RandomEventSequencesTest {
                             today,
                             terms.get(merchantId));
             List<Recorded> recorded = record(card ? new CaptureCard(capture) : new AchSucceeded(capture));
-            assertThat(recorded.getFirst().outcome())
-                    .isIn(Recorded.Outcome.POSTED, Recorded.Outcome.POSTED_AS_LATE_CAPTURE);
+            assertThat(recorded.getFirst()).matches(RandomEventSequencesTest::posted);
             captured.put(paymentId, capture);
             if (!card) {
                 ach.add(paymentId);
@@ -447,8 +466,7 @@ class RandomEventSequencesTest {
 
         /** What the entries posted covered, reported after the run as evidence of what was tried. */
         private static void collectStatistics(Recorded recorded) {
-            if (recorded.outcome() == Recorded.Outcome.PENDING_ENTRY_ALREADY_CLOSED
-                    || recorded.outcome() == Recorded.Outcome.ALREADY_POSTED) {
+            if (!posted(recorded)) {
                 Statistics.label("not posted").collect(recorded.outcome());
                 return;
             }
@@ -525,7 +543,9 @@ class RandomEventSequencesTest {
         private static ConfigurableApplicationContext start() {
             Map<String, Object> properties = new HashMap<>();
             PlumbPostgres.registerProperties((name, value) -> properties.put(name, value.get()));
-            properties.put("plumb.ledger.authorization-grace-period", "PT30M");
+            properties.put(
+                    "plumb.ledger.authorization-grace-period",
+                    LedgerTestBase.AUTHORIZATION_GRACE_PERIOD);
             return new SpringApplicationBuilder(LedgerTestBase.TestApplication.class)
                     .web(WebApplicationType.NONE)
                     .bannerMode(Banner.Mode.OFF)

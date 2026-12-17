@@ -40,6 +40,9 @@ class ConcurrentPostingsTest extends LedgerTestBase {
 
     static final CaptureTerms TERMS = new CaptureTerms(2, new BigDecimal("10"));
 
+    /** What the PSP pays for each capture here: 1,000.00 less its 30.00 PSP fee. */
+    static final long NET_OF_PSP_FEE = 97_000;
+
     static final int THREADS = 8;
 
     /** Long enough for every posting to finish, unless something is stuck. */
@@ -68,7 +71,7 @@ class ConcurrentPostingsTest extends LedgerTestBase {
                         ledger.recordSettlementLine(
                                 new BatchSettlementLine(
                                         "line-" + newPaymentId(), "psp-a", settled, List.of(),
-                                        List.of(), 4 * 97_000, CAPTURED_ON)));
+                                        List.of(), 4 * NET_OF_PSP_FEE, CAPTURED_ON)));
         String[][] unsettled = new String[4][4];
         for (int m = 0; m < 4; m++) {
             for (int k = 0; k < 4; k++) {
@@ -107,7 +110,7 @@ class ConcurrentPostingsTest extends LedgerTestBase {
                                 List.of(unsettled[pair[0]][k], unsettled[pair[1]][k]),
                                 List.of(),
                                 List.of(),
-                                2 * 97_000,
+                                2 * NET_OF_PSP_FEE,
                                 SETTLED_ON);
                 postings.add(() -> ledger.recordSettlementLine(line));
             }
@@ -148,7 +151,7 @@ class ConcurrentPostingsTest extends LedgerTestBase {
                             .filter(r -> captures.get(r.paymentId()).psp().equals(psp))
                             .toList();
             long net =
-                    rest.size() * 97_000L - netted.stream().mapToLong(Refund::amount).sum();
+                    rest.size() * NET_OF_PSP_FEE - netted.stream().mapToLong(Refund::amount).sum();
             inTransaction(
                     () ->
                             ledger.recordSettlementLine(

@@ -13,7 +13,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  * The ledger's invariants, checked against the journal and the balance rows (#80). Tests share one
  * database, so the checks that platform-wide accounts make are deltas over a {@link Snapshot}
  * taken before the test's events: FBO cash and PSP clearing carry every earlier test's money, and
- * a few tests write journal rows straight to the tables.
+ * a few tests write journal rows straight to the tables. The deltas assume nothing else posts
+ * meanwhile, as holds while test classes run one at a time, as they do now.
  */
 final class LedgerInvariants {
 
