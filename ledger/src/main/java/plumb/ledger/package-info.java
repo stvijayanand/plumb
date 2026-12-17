@@ -4,6 +4,6 @@
  *
  * <p>Callers import {@link plumb.ledger.LedgerConfiguration} and record business events through
  * {@link plumb.ledger.Ledger}, inside their own transaction. The schema lives in the Flyway
- * migrations under {@code db/migration}.
+ * migrations under {@code db/ledger}, with their own history table.
  */
 package plumb.ledger;

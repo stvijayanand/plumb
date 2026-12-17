@@ -1,5 +1,5 @@
-# Local development stack: Postgres and the two PSP simulator instances. Each
-# spec adds the services it needs (Kafka, Redis, ...).
+# Local development stack: Postgres, the two PSP simulator instances and the
+# payment orchestrator. Each spec adds the services it needs (Kafka, Redis, ...).
 #
 # Roles and schema come from infra/postgres/init/01-roles.sql, which runs only
 # when the volume is empty. After changing it: docker compose down -v
@@ -63,6 +63,32 @@ services:
     healthcheck:
       <<: *psp-simulator-healthcheck
       test: ["CMD", "curl", "-fsS", "http://localhost:8082/actuator/health"]
+
+  # The payment orchestrator (#93), against Postgres and PSP A (each attempt is
+  # pinned to the PSP configured for its method, PSP A by default).
+  orchestrator:
+    build:
+      context: .
+      dockerfile: orchestrator/Dockerfile
+    image: plumb/orchestrator
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/plumb
+      PSP_A_URL: http://psp-a:8081
+      PSP_B_URL: http://psp-b:8082
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      psp-a:
+        condition: service_healthy
+      psp-b:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
 
 volumes:
   postgres-data:

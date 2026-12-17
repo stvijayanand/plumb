@@ -1,0 +1,100 @@
+package plumb.orchestrator;
+
+import java.math.BigDecimal;
+import java.net.URI;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Map;
+import java.util.Objects;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.DefaultValue;
+
+/**
+ * The orchestrator's settings, under {@code plumb.orchestrator}. Defaults are in application.yml.
+ *
+ * @param clockStart where the simulated clock stands (ADR 0015)
+ * @param psps each PSP by name: {@code psp-a}, {@code psp-b}
+ * @param routing the PSP each method's attempts are pinned to
+ * @param pspTimeout how long a PSP call waits for its answer before its outcome is unknown
+ * @param captureWorker the capture worker's polling
+ * @param fees the platform and PSP fee schedules
+ */
+@ConfigurationProperties("plumb.orchestrator")
+record OrchestratorProperties(
+        Instant clockStart,
+        Map<String, Psp> psps,
+        Map<Method, String> routing,
+        @DefaultValue("10s") Duration pspTimeout,
+        CaptureWorker captureWorker,
+        Fees fees) {
+
+    OrchestratorProperties {
+        Objects.requireNonNull(clockStart, "plumb.orchestrator.clock-start");
+        psps = Map.copyOf(psps);
+        routing = Map.copyOf(routing);
+        for (Method method : Method.values()) {
+            String psp = routing.get(method);
+            if (psp == null || !psps.containsKey(psp)) {
+                throw new IllegalArgumentException(
+                        "plumb.orchestrator.routing." + method.wireName() + " names no configured PSP");
+            }
+        }
+        Objects.requireNonNull(captureWorker, "plumb.orchestrator.capture-worker");
+        fees = fees == null ? new Fees(Map.of(), Map.of()) : fees;
+    }
+
+    /** The PSP an attempt for {@code method} is pinned to. */
+    String pspFor(Method method) {
+        return routing.get(method);
+    }
+
+    Psp psp(String name) {
+        Psp psp = psps.get(name);
+        if (psp == null) {
+            throw new IllegalArgumentException("No PSP named " + name);
+        }
+        return psp;
+    }
+
+    /**
+     * One PSP.
+     *
+     * @param url its API's base URL
+     * @param authorizationExpiry how long its card authorizations last, which the pending entry's
+     *     expiry is counted from
+     */
+    record Psp(URI url, @DefaultValue("7d") Duration authorizationExpiry) {
+
+        Psp {
+            Objects.requireNonNull(url, "url");
+        }
+    }
+
+    record CaptureWorker(@DefaultValue("1s") Duration interval) {}
+
+    /**
+     * Fee schedules, as percentages of the captured amount. A method or PSP not listed gets the
+     * design doc's worked example.
+     *
+     * @param platform the platform's fee by method
+     * @param psp each PSP's fee by method
+     */
+    record Fees(Map<Method, BigDecimal> platform, Map<String, Map<Method, BigDecimal>> psp) {
+
+        static final BigDecimal DEFAULT_PLATFORM = BigDecimal.valueOf(4);
+        static final BigDecimal DEFAULT_PSP = BigDecimal.valueOf(3);
+
+        Fees {
+            platform = platform == null ? Map.of() : Map.copyOf(platform);
+            psp = psp == null ? Map.of() : Map.copyOf(psp);
+        }
+
+        BigDecimal platformPercentage(Method method) {
+            return platform.getOrDefault(method, DEFAULT_PLATFORM);
+        }
+
+        BigDecimal pspPercentage(String pspName, Method method) {
+            return psp.getOrDefault(pspName, Map.of()).getOrDefault(method, DEFAULT_PSP);
+        }
+    }
+}

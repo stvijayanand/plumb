@@ -71,5 +71,9 @@ public final class PlumbPostgres {
         registry.add("spring.flyway.default-schema", () -> SCHEMA);
         registry.add("spring.flyway.schemas", () -> SCHEMA);
         registry.add("spring.flyway.create-schemas", () -> "false");
+        // Imported modules (ledger, outbox) migrate first, each with its own history table, so
+        // the application's own Flyway finds tables already there.
+        registry.add("spring.flyway.baseline-on-migrate", () -> "true");
+        registry.add("spring.flyway.baseline-version", () -> "0");
     }
 }

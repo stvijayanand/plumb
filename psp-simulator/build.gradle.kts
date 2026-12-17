@@ -11,3 +11,10 @@ dependencies {
 
     testImplementation(libs.spring.boot.starter.test)
 }
+
+// The plain jar too (#93): the orchestrator's tests start PSP A and PSP B in their own JVM
+// from it. The Dockerfile still runs the executable jar, build/libs/psp-simulator.jar.
+tasks.named<Jar>("jar") {
+    enabled = true
+    archiveClassifier = "plain"
+}

@@ -1,4 +1,4 @@
-# Docker build context is the repository root (psp-simulator/Dockerfile).
+# Docker build context is the repository root (psp-simulator/Dockerfile, orchestrator/Dockerfile).
 # Keep it to what Gradle needs.
 .git
 .gradle

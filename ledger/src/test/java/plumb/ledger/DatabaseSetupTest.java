@@ -3,13 +3,23 @@ package plumb.ledger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -26,7 +36,14 @@ class DatabaseSetupTest {
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
-    static class TestApplication {}
+    @Import(LedgerConfiguration.class)
+    static class TestApplication {
+
+        @Bean
+        Clock clock() {
+            return Clock.fixed(Instant.parse("2026-12-16T09:00:00Z"), ZoneOffset.UTC);
+        }
+    }
 
     @DynamicPropertySource
     static void postgres(DynamicPropertyRegistry registry) {
@@ -43,7 +60,14 @@ class DatabaseSetupTest {
 
     @Test
     void flywayRanAsTheMigrationRole() {
-        assertThat(tableOwner("flyway_schema_history")).isEqualTo(PlumbPostgres.MIGRATOR_USER);
+        assertThat(tableOwner(LedgerConfiguration.HISTORY_TABLE))
+                .isEqualTo(PlumbPostgres.MIGRATOR_USER);
+    }
+
+    @Test
+    void theLedgerMigratesBeforeTheOutbox() {
+        assertThat(firstMigratedAt(LedgerConfiguration.HISTORY_TABLE))
+                .isBeforeOrEqualTo(firstMigratedAt("outbox_schema_history"));
     }
 
     @Test
@@ -67,7 +91,7 @@ class DatabaseSetupTest {
 
     @Test
     void theAppRoleHasNoRightsOnTablesItWasNotGranted() {
-        assertRefused(() -> jdbc.queryForList("SELECT * FROM plumb.flyway_schema_history"));
+        assertRefused(() -> jdbc.queryForList("SELECT * FROM plumb." + LedgerConfiguration.HISTORY_TABLE));
     }
 
     /** Postgres's SQLSTATE for insufficient_privilege. */
@@ -81,6 +105,24 @@ class DatabaseSetupTest {
                 .isInstanceOfSatisfying(
                         SQLException.class,
                         e -> assertThat(e.getSQLState()).isEqualTo(INSUFFICIENT_PRIVILEGE));
+    }
+
+    /** Read as the migration role: the app role has no rights on history tables. */
+    private static Timestamp firstMigratedAt(String table) {
+        try (Connection connection =
+                        DriverManager.getConnection(
+                                PlumbPostgres.jdbcUrl(),
+                                PlumbPostgres.MIGRATOR_USER,
+                                PlumbPostgres.MIGRATOR_PASSWORD);
+                Statement statement = connection.createStatement();
+                ResultSet result =
+                        statement.executeQuery(
+                                "SELECT min(installed_on) FROM plumb." + table + " WHERE success")) {
+            result.next();
+            return result.getTimestamp(1);
+        } catch (SQLException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private String tableOwner(String table) {
