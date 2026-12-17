@@ -24,6 +24,11 @@ import plumb.testsupport.PlumbPostgres;
  * Postgres container and PSP A and PSP B running in the test JVM. Tests call the payment API and
  * the admin API over HTTP, and read results back through {@code GET} endpoints, the ledger's
  * query interface and the outbox's query for tests: never the orchestrator's tables.
+ *
+ * <p>Failures are injected from outside the API, never read back through it: the risk stub is
+ * scripted per merchant ({@link ScriptedRiskClient}), a Postgres stall is a row lock held on a
+ * connection of the test's own ({@link DatabaseStall}), and the idempotency record purge runs at a
+ * time the test gives.
  */
 @SpringBootTest(
         classes = OrchestratorApplication.class,
@@ -46,6 +51,7 @@ abstract class OrchestratorTestBase {
     @Autowired Ledger ledger;
     @Autowired Outbox outbox;
     @Autowired TransactionTemplate transactions;
+    @Autowired ScriptedRiskClient risk;
 
     Http http() {
         return new Http(URI.create("http://localhost:" + port));

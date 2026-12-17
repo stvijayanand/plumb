@@ -12,6 +12,13 @@ spring:
     # The app role owns nothing (infra/postgres/init/01-roles.sql).
     username: plumb_app
     password: plumb_app
+    # Postgres safety timeouts (design doc section 10): they catch stalls, and
+    # before the PSP call fail the request with a retryable 503.
+    hikari:
+      # The pool wait, in milliseconds.
+      connection-timeout: 1000
+      data-source-properties:
+        options: "-c lock_timeout=2s -c statement_timeout=5s"
   flyway:
     # Flyway runs as the migration role, which owns the plumb schema.
     user: plumb_migrator
@@ -55,6 +62,9 @@ plumb:
     psp-timeout: 10s
     capture-worker:
       interval: 1s
+    idempotency:
+      # Records are kept 7 days (ADR 0007), on the wall clock.
+      purge-interval: 1h
     # Percentages of the captured amount, rounded half up to the cent. A method
     # or PSP not listed gets the design doc's worked example: 4% and 3%.
     fees:

@@ -97,7 +97,7 @@ class PaymentApi {
                                 invoiceReference));
         ResponseEntity.BodyBuilder response =
                 ResponseEntity.status(reply.status()).contentType(MediaType.APPLICATION_JSON);
-        if (reply.status() == HttpStatus.CONFLICT.value()) {
+        if (reply.retryable()) {
             response.header(HttpHeaders.RETRY_AFTER, "1");
         }
         return response.body(reply.body());

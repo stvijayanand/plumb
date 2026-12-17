@@ -6,10 +6,13 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.Optional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Authenticates merchant-facing requests by API key, {@code Authorization: Bearer <key>}: the
@@ -24,10 +27,14 @@ class ApiKeyFilter extends OncePerRequestFilter {
 
     private static final String BEARER = "Bearer ";
 
-    private final Merchants merchants;
+    private static final Logger log = LoggerFactory.getLogger(ApiKeyFilter.class);
 
-    ApiKeyFilter(Merchants merchants) {
+    private final Merchants merchants;
+    private final JsonMapper json;
+
+    ApiKeyFilter(Merchants merchants, JsonMapper json) {
         this.merchants = merchants;
+        this.json = json;
     }
 
     @Override
@@ -40,7 +47,21 @@ class ApiKeyFilter extends OncePerRequestFilter {
     protected void doFilterInternal(
             HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        Optional<String> merchantId = merchant(request.getHeader(HttpHeaders.AUTHORIZATION));
+        Optional<String> merchantId;
+        try {
+            merchantId = merchant(request.getHeader(HttpHeaders.AUTHORIZATION));
+        } catch (RuntimeException e) {
+            if (!DatabaseStalls.isStall(e)) {
+                throw e;
+            }
+            // Before any PSP call: a retryable 503, as for any stall there (design doc section 10).
+            log.warn("Postgres stalled authenticating a request", e);
+            response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+            response.setHeader(HttpHeaders.RETRY_AFTER, "1");
+            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            response.getWriter().write(json.writeValueAsString(ApiError.SERVICE_UNAVAILABLE));
+            return;
+        }
         if (merchantId.isEmpty()) {
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer");

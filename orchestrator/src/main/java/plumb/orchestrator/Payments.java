@@ -234,6 +234,15 @@ class Payments {
                 .map(this::currentAttempt);
     }
 
+    /** The merchant's payment created with this idempotency key, which stays its key for good. */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    Optional<UUID> paymentIdByKey(String merchantId, String idempotencyKey) {
+        return jdbc.sql("SELECT id FROM payment WHERE merchant_id = ? AND idempotency_key = ?")
+                .params(merchantId, idempotencyKey)
+                .query(UUID.class)
+                .optional();
+    }
+
     @Transactional(propagation = Propagation.SUPPORTS)
     Optional<Payment> payment(UUID paymentId) {
         return jdbc.sql(SELECT_PAYMENT + " WHERE id = ?").param(paymentId).query(Payments::payment).optional();
