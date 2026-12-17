@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.IllegalTransactionStateException;
@@ -111,7 +112,7 @@ class TransactionsTest extends LedgerTestBase {
         Account unsettled = Account.unsettled(merchantId);
         try (RowLockHolder holder = new RowLockHolder(unsettled)) {
             CompletableFuture<Balance> other =
-                    CompletableFuture.supplyAsync(
+                    supplyOnOwnThread(
                             () -> inTransaction(() -> ledger.balanceForUpdate(unsettled)));
 
             assertBlocked(other);
@@ -126,7 +127,7 @@ class TransactionsTest extends LedgerTestBase {
         RowLockHolder holder = new RowLockHolder(Account.pspClearing("psp-a"));
         try {
             CompletableFuture<Recorded> authorizeThenVoid =
-                    CompletableFuture.supplyAsync(
+                    supplyOnOwnThread(
                             () -> {
                                 inTransaction(() -> ledger.recordAuthorization(authorization));
                                 return inTransaction(() -> ledger.recordVoid(paymentId));
@@ -144,7 +145,7 @@ class TransactionsTest extends LedgerTestBase {
         inTransaction(() -> ledger.recordAuthorization(authorization));
         try (RowLockHolder holder = new RowLockHolder(Account.platformFeeRevenue())) {
             CompletableFuture<Recorded> capture =
-                    CompletableFuture.supplyAsync(
+                    supplyOnOwnThread(
                             () -> inTransaction(() -> ledger.recordCapture(capture())));
 
             assertBlocked(capture);
@@ -184,7 +185,7 @@ class TransactionsTest extends LedgerTestBase {
                         new RowLockHolder(Account.unsettled(merchantId)));
         try {
             CompletableFuture<List<Recorded>> replays =
-                    CompletableFuture.supplyAsync(
+                    supplyOnOwnThread(
                             () ->
                                     List.of(
                                             inTransaction(() -> ledger.recordRefund(refund)),
@@ -227,8 +228,37 @@ class TransactionsTest extends LedgerTestBase {
                 new CaptureTerms(2, BigDecimal.ZERO));
     }
 
-    private <T> T inOtherTransaction(java.util.function.Supplier<T> work) {
-        return CompletableFuture.supplyAsync(() -> inTransaction(work)).join();
+    private <T> T inOtherTransaction(Supplier<T> work) {
+        return supplyOnOwnThread(() -> inTransaction(work)).join();
+    }
+
+    /**
+     * Runs the work on a new thread, not the common pool: a call that blocks on a row lock holds
+     * its thread, and on a machine with few cores the common pool has too few threads for the
+     * lock holders and the call under test together.
+     */
+    private static <T> CompletableFuture<T> supplyOnOwnThread(Supplier<T> work) {
+        CompletableFuture<T> result = new CompletableFuture<>();
+        Thread thread =
+                new Thread(
+                        () -> {
+                            try {
+                                result.complete(work.get());
+                            } catch (Throwable e) {
+                                result.completeExceptionally(e);
+                            }
+                        });
+        thread.setDaemon(true);
+        thread.start();
+        return result;
+    }
+
+    private static CompletableFuture<Void> runOnOwnThread(Runnable work) {
+        return supplyOnOwnThread(
+                () -> {
+                    work.run();
+                    return null;
+                });
     }
 
     private static void assertBlocked(CompletableFuture<?> call) throws InterruptedException {
@@ -248,7 +278,7 @@ class TransactionsTest extends LedgerTestBase {
 
         RowLockHolder(Account account) throws InterruptedException {
             transaction =
-                    CompletableFuture.runAsync(
+                    runOnOwnThread(
                             () ->
                                     inTransaction(
                                             () -> {
