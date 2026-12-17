@@ -13,7 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * API idempotency records (ADR 0007), unique per merchant, written in the payment's transactions.
- * The first request claims its key with a 30 s lock; a duplicate while the lock is live is told
+ * The first request claims its key with a lock, 30 s by default; a duplicate while the lock is live is told
  * the request is in progress; a replay after the lock ran out, or was released, takes the key
  * over; a replay of a completed request gets the saved response. Records are purged 7 days after
  * they were made. Times here are wall-clock time (ADR 0015).
@@ -21,9 +21,6 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 @Transactional(propagation = Propagation.MANDATORY)
 class IdempotencyRecords {
-
-    /** How long a claim holds its key before a replay may take it over. */
-    static final Duration LOCK_DURATION = Duration.ofSeconds(30);
 
     /** How long a record is kept. */
     static final Duration RETENTION = Duration.ofDays(7);
@@ -52,8 +49,12 @@ class IdempotencyRecords {
 
     private final JdbcClient jdbc;
 
-    IdempotencyRecords(JdbcClient jdbc) {
+    /** How long a claim holds its key before a replay may take it over, in seconds. */
+    private final double lockSeconds;
+
+    IdempotencyRecords(JdbcClient jdbc, OrchestratorProperties properties) {
         this.jdbc = jdbc;
+        this.lockSeconds = properties.idempotency().lockDuration().toMillis() / 1000.0;
     }
 
     /**
@@ -70,7 +71,7 @@ class IdempotencyRecords {
                                 ON CONFLICT (merchant_id, key) DO NOTHING
                                 RETURNING locked_until
                                 """)
-                        .params(merchantId, key, endpoint, requestHash, LOCK_DURATION.toSeconds())
+                        .params(merchantId, key, endpoint, requestHash, lockSeconds)
                         .query((row, n) -> row.getObject("locked_until", OffsetDateTime.class))
                         .optional();
         if (inserted.isPresent()) {
@@ -108,7 +109,7 @@ class IdempotencyRecords {
                           AND locked_until <= now()
                         RETURNING resource_id, locked_until
                         """)
-                .params(LOCK_DURATION.toSeconds(), merchantId, key)
+                .params(lockSeconds, merchantId, key)
                 .query(
                         (row, n) ->
                                 (Claim)

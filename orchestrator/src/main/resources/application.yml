@@ -63,7 +63,9 @@ plumb:
     capture-worker:
       interval: 1s
     idempotency:
-      # Records are kept 7 days (ADR 0007), on the wall clock.
+      # ADR 0007: the lock outlasts the risk budget plus the PSP timeout, and
+      # records are kept 7 days. Both on the wall clock.
+      lock-duration: 30s
       purge-interval: 1h
     # Percentages of the captured amount, rounded half up to the cent. A method
     # or PSP not listed gets the design doc's worked example: 4% and 3%.
