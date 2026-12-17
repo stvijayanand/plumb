@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.IllegalTransactionStateException;
@@ -60,7 +61,7 @@ class TransactionsTest extends LedgerTestBase {
                         () ->
                                 ledger.recordSettlementLine(
                                         new BatchSettlementLine(
-                                                "line-2", "psp-a", List.of(paymentId), List.of(),
+                                                "line-2", "psp-a", List.of(paymentId), List.of(), List.of(),
                                                 97_000, LocalDate.parse("2026-12-17"))))
                 .isInstanceOf(IllegalTransactionStateException.class);
         assertThatThrownBy(() -> ledger.capture(paymentId))
@@ -111,7 +112,7 @@ class TransactionsTest extends LedgerTestBase {
         Account unsettled = Account.unsettled(merchantId);
         try (RowLockHolder holder = new RowLockHolder(unsettled)) {
             CompletableFuture<Balance> other =
-                    CompletableFuture.supplyAsync(
+                    supplyOnOwnThread(
                             () -> inTransaction(() -> ledger.balanceForUpdate(unsettled)));
 
             assertBlocked(other);
@@ -126,7 +127,7 @@ class TransactionsTest extends LedgerTestBase {
         RowLockHolder holder = new RowLockHolder(Account.pspClearing("psp-a"));
         try {
             CompletableFuture<Recorded> authorizeThenVoid =
-                    CompletableFuture.supplyAsync(
+                    supplyOnOwnThread(
                             () -> {
                                 inTransaction(() -> ledger.recordAuthorization(authorization));
                                 return inTransaction(() -> ledger.recordVoid(paymentId));
@@ -144,7 +145,7 @@ class TransactionsTest extends LedgerTestBase {
         inTransaction(() -> ledger.recordAuthorization(authorization));
         try (RowLockHolder holder = new RowLockHolder(Account.platformFeeRevenue())) {
             CompletableFuture<Recorded> capture =
-                    CompletableFuture.supplyAsync(
+                    supplyOnOwnThread(
                             () -> inTransaction(() -> ledger.recordCapture(capture())));
 
             assertBlocked(capture);
@@ -152,6 +153,50 @@ class TransactionsTest extends LedgerTestBase {
             holder.release();
             assertThat(capture.get(UNBLOCKED.toMillis(), TimeUnit.MILLISECONDS).outcome())
                     .isEqualTo(Recorded.Outcome.POSTED);
+        }
+    }
+
+    @Test
+    void aReplayedRefundOrPayerAchReturnTakesNoLockOnAnyBalanceRow() throws Exception {
+        // Two ACH payments: one refunded in full, one returned in full, each once only.
+        inTransaction(() -> ledger.recordAchSucceeded(capture()));
+        String returnedPayment = newPaymentId();
+        inTransaction(
+                () ->
+                        ledger.recordAchSucceeded(
+                                new Capture(
+                                        returnedPayment,
+                                        merchantId,
+                                        "psp-a",
+                                        100_000,
+                                        4_000,
+                                        3_000,
+                                        LocalDate.parse("2026-12-16"),
+                                        new CaptureTerms(2, BigDecimal.ZERO))));
+        Refund refund = new Refund("refund-" + paymentId, paymentId, 100_000);
+        PayerAchReturn achReturn = new PayerAchReturn(returnedPayment, 100_000);
+        Recorded refunded = inTransaction(() -> ledger.recordRefund(refund));
+        Recorded returned = inTransaction(() -> ledger.recordPayerAchReturn(achReturn));
+        // The hot rows a reversal locks, and one of the merchant's.
+        List<RowLockHolder> holders =
+                List.of(
+                        new RowLockHolder(Account.fboCash()),
+                        new RowLockHolder(Account.operatingCash()),
+                        new RowLockHolder(Account.unsettled(merchantId)));
+        try {
+            CompletableFuture<List<Recorded>> replays =
+                    supplyOnOwnThread(
+                            () ->
+                                    List.of(
+                                            inTransaction(() -> ledger.recordRefund(refund)),
+                                            inTransaction(() -> ledger.recordPayerAchReturn(achReturn))));
+
+            assertThat(replays.get(UNBLOCKED.toMillis(), TimeUnit.MILLISECONDS))
+                    .containsExactly(
+                            new Recorded(Recorded.Outcome.ALREADY_POSTED, refunded.entry()),
+                            new Recorded(Recorded.Outcome.ALREADY_POSTED, returned.entry()));
+        } finally {
+            holders.forEach(RowLockHolder::close);
         }
     }
 
@@ -183,8 +228,37 @@ class TransactionsTest extends LedgerTestBase {
                 new CaptureTerms(2, BigDecimal.ZERO));
     }
 
-    private <T> T inOtherTransaction(java.util.function.Supplier<T> work) {
-        return CompletableFuture.supplyAsync(() -> inTransaction(work)).join();
+    private <T> T inOtherTransaction(Supplier<T> work) {
+        return supplyOnOwnThread(() -> inTransaction(work)).join();
+    }
+
+    /**
+     * Runs the work on a new thread, not the common pool: a call that blocks on a row lock holds
+     * its thread, and on a machine with few cores the common pool has too few threads for the
+     * lock holders and the call under test together.
+     */
+    private static <T> CompletableFuture<T> supplyOnOwnThread(Supplier<T> work) {
+        CompletableFuture<T> result = new CompletableFuture<>();
+        Thread thread =
+                new Thread(
+                        () -> {
+                            try {
+                                result.complete(work.get());
+                            } catch (Throwable e) {
+                                result.completeExceptionally(e);
+                            }
+                        });
+        thread.setDaemon(true);
+        thread.start();
+        return result;
+    }
+
+    private static CompletableFuture<Void> runOnOwnThread(Runnable work) {
+        return supplyOnOwnThread(
+                () -> {
+                    work.run();
+                    return null;
+                });
     }
 
     private static void assertBlocked(CompletableFuture<?> call) throws InterruptedException {
@@ -204,7 +278,7 @@ class TransactionsTest extends LedgerTestBase {
 
         RowLockHolder(Account account) throws InterruptedException {
             transaction =
-                    CompletableFuture.runAsync(
+                    runOnOwnThread(
                             () ->
                                     inTransaction(
                                             () -> {

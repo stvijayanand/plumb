@@ -59,7 +59,7 @@ class BatchSettlementTest extends LedgerTestBase {
         String lineId = SettlementTest.newLineId();
         BatchSettlementLine line =
                 new BatchSettlementLine(
-                        lineId, "psp-a", List.of(a1000, a500, b2000), List.of(), 339_500, THURSDAY);
+                        lineId, "psp-a", List.of(a1000, a500, b2000), List.of(), List.of(), 339_500, THURSDAY);
 
         List<Recorded> recorded = inTransaction(() -> ledger.recordSettlementLine(line));
 
@@ -164,6 +164,112 @@ class BatchSettlementTest extends LedgerTestBase {
         assertThat(changeA.fboCash()).isEqualTo(236_000);
         assertThat(inTransaction(() -> ledger.maturityBuckets(merchantA)))
                 .containsExactly(new MaturityBucket(NEW_MERCHANTS_MATURITY_DATE, 39_600));
+    }
+
+    @Test
+    void aSameBatchPayerAchReturnLowersItsPaymentsHoldbackAsARefundOfTheSameAmountDoes() {
+        // As for the full refund above: the return takes the payment's $960 and, through the
+        // waterfall, $40 of the $500 capture's share of unsettled.
+        PayerAchReturn achReturn = returned(a1000, 100_000);
+
+        List<Recorded> recorded =
+                inTransaction(
+                        () ->
+                                ledger.recordSettlementLine(
+                                        batch(
+                                                List.of(a1000, a500, b2000),
+                                                List.of(),
+                                                List.of(achReturn),
+                                                239_500)));
+
+        assertThat(recorded).extracting(Recorded::outcome).containsOnly(Recorded.Outcome.POSTED);
+        assertThat(recorded.get(0).entry().lines())
+                .containsExactly(
+                        new Line(Account.fboCash(), Side.DEBIT, 239_500),
+                        new Line(Account.pspClearing("psp-a"), Side.CREDIT, 239_500),
+                        new Line(Account.operatingCash(), Side.DEBIT, 3_500),
+                        new Line(Account.fboCash(), Side.CREDIT, 3_500));
+        // Only the $500 capture holds back: 10% of the $440 it still holds.
+        assertThat(entryFor(recorded, merchantA).lines())
+                .containsExactly(
+                        new Line(Account.unsettled(merchantA), Side.DEBIT, 44_000),
+                        new Line(Account.merchant(merchantA, AccountType.RISK_RESERVE), Side.CREDIT, 4_400),
+                        new Line(Account.merchant(merchantA, AccountType.MATURING), Side.CREDIT, 39_600));
+        SettlementTest.Balances changeA = SettlementTest.Balances.read(this, merchantA).minus(beforeA);
+        SettlementTest.Balances changeB = SettlementTest.Balances.read(this, merchantB).minus(beforeB);
+        assertThat(changeA.unsettled()).isEqualTo(-144_000);
+        assertThat(changeA.pspClearing()).isEqualTo(-339_500);
+        assertThat(changeA.riskReserve()).isEqualTo(4_400);
+        assertThat(changeA.fboCash()).isEqualTo(236_000);
+        // The FBO identity: once the return is netted, FBO cash is what the merchants hold.
+        assertThat(changeA.fboCash())
+                .isEqualTo(changeA.riskReserve() + changeA.maturing() + changeB.maturing());
+        assertThat(inTransaction(() -> ledger.maturityBuckets(merchantA)))
+                .containsExactly(new MaturityBucket(NEW_MERCHANTS_MATURITY_DATE, 39_600));
+    }
+
+    @Test
+    void aBatchNettingAPayerAchReturnTheLedgerNeverRecordedIsRejectedAndPostsNothing() {
+        returned(a1000, 100_000);
+        SettlementTest.Balances beforeLineA = SettlementTest.Balances.read(this, merchantA);
+        SettlementTest.Balances before = SettlementTest.Balances.read(this, merchantB);
+        // A return is keyed by its payment, so one "recorded for another payment" is a return the
+        // ledger never recorded for the payment the line names.
+        record NotRecorded(PayerAchReturn achReturn, String why) {}
+        for (NotRecorded notRecorded :
+                List.of(
+                        new NotRecorded(new PayerAchReturn(a500, 100_000), "was never recorded"),
+                        new NotRecorded(
+                                new PayerAchReturn(a1000, 30_000),
+                                "was recorded for another payment or amount"))) {
+            PayerAchReturn achReturn = notRecorded.achReturn();
+            BatchSettlementLine line =
+                    batch(
+                            List.of(a1000, a500, b2000),
+                            List.of(),
+                            List.of(achReturn),
+                            339_500 - achReturn.amount());
+
+            assertThatThrownBy(() -> inTransaction(() -> ledger.recordSettlementLine(line)))
+                    .isInstanceOf(SettlementRejectedException.class)
+                    .isNotInstanceOf(SettlementWithoutItemDetailException.class)
+                    .hasMessageContaining(notRecorded.why());
+
+            assertThat(inTransaction(() -> ledger.entry(EntryId.forBusinessKey("settlement:" + line.lineId()))))
+                    .isEmpty();
+        }
+        assertThat(SettlementTest.Balances.read(this, merchantA)).isEqualTo(beforeLineA);
+        assertThat(SettlementTest.Balances.read(this, merchantB)).isEqualTo(before);
+        for (String paymentId : List.of(a1000, a500, b2000)) {
+            assertThat(inTransaction(() -> ledger.capture(paymentId)).orElseThrow().location())
+                    .isEqualTo(CaptureRecord.Location.UNSETTLED);
+        }
+    }
+
+    @Test
+    void aBatchNettingOnlyAPayerAchReturnTakesItOutOfTheFboAccount() {
+        inTransaction(
+                () ->
+                        ledger.recordSettlementLine(
+                                new SettlementLine(
+                                        SettlementTest.newLineId(), "psp-a", b2000, 194_000, THURSDAY)));
+        PayerAchReturn achReturn = returned(b2000, 200_000);
+        SettlementTest.Balances before = SettlementTest.Balances.read(this, merchantB);
+
+        List<Recorded> recorded =
+                inTransaction(
+                        () ->
+                                ledger.recordSettlementLine(
+                                        batch(List.of(), List.of(), List.of(achReturn), -200_000)));
+
+        assertThat(recorded).hasSize(1);
+        assertThat(recorded.get(0).entry().lines())
+                .containsExactly(
+                        new Line(Account.pspClearing("psp-a"), Side.DEBIT, 200_000),
+                        new Line(Account.fboCash(), Side.CREDIT, 200_000));
+        SettlementTest.Balances change = SettlementTest.Balances.read(this, merchantB).minus(before);
+        assertThat(change.fboCash()).isEqualTo(-200_000);
+        assertThat(change.maturing()).isZero();
     }
 
     @Test
@@ -345,8 +451,19 @@ class BatchSettlementTest extends LedgerTestBase {
     }
 
     private BatchSettlementLine batch(List<String> captures, List<Refund> refunds, long net) {
+        return batch(captures, refunds, List.of(), net);
+    }
+
+    private BatchSettlementLine batch(
+            List<String> captures, List<Refund> refunds, List<PayerAchReturn> achReturns, long net) {
         return new BatchSettlementLine(
-                SettlementTest.newLineId(), "psp-a", captures, refunds, net, THURSDAY);
+                SettlementTest.newLineId(), "psp-a", captures, refunds, achReturns, net, THURSDAY);
+    }
+
+    private PayerAchReturn returned(String paymentId, long amount) {
+        PayerAchReturn achReturn = new PayerAchReturn(paymentId, amount);
+        inTransaction(() -> ledger.recordPayerAchReturn(achReturn));
+        return achReturn;
     }
 
     private Refund refunded(String paymentId, long amount) {

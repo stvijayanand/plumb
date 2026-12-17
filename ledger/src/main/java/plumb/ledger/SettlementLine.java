@@ -31,6 +31,7 @@ public record SettlementLine(
 
     /** The same line as a batch line of its one capture. */
     BatchSettlementLine asBatch() {
-        return new BatchSettlementLine(lineId, psp, List.of(paymentId), List.of(), net, settledOn);
+        return new BatchSettlementLine(
+                lineId, psp, List.of(paymentId), List.of(), List.of(), net, settledOn);
     }
 }

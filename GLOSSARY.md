@@ -36,12 +36,16 @@ _Avoid_: Platform cash, operating account
 The amount the platform owes a merchant, split into an unsettled balance, a maturing balance and an available balance. It never goes below zero: a shortfall the merchant can't cover becomes due from merchant.
 _Avoid_: Merchant balance, wallet
 
+**Reversal**:
+Money going back to the payer for a captured payment: a refund or a payer ACH return. A simulated chargeback moves no money in v1, so it isn't one yet.
+_Avoid_: Clawback, chargeback (in v1), refund (when a payer ACH return is meant too)
+
 **Due from merchant**:
-What a merchant owes the platform after a refund or payer ACH return took more than the merchant's payable and risk reserve could cover, so the platform paid the difference from its own money.
+What a merchant owes the platform after a reversal took more than the merchant's payable and risk reserve could cover, so the platform paid the difference from its own money.
 _Avoid_: Negative balance, merchant debt, merchant receivable
 
 **Waterfall**:
-The order a refund or payer ACH return takes a merchant's money in when the payment's own money (its share of unsettled, its maturity bucket, or available) can't cover it: available, then maturing, then unsettled, then risk reserve. What's left becomes due from merchant.
+The order a reversal takes a merchant's money in when the payment's own money (its share of unsettled, its maturity bucket, or available) can't cover it: available, then maturing, then unsettled, then risk reserve. What's left becomes due from merchant.
 _Avoid_: Cascade, fallback order
 
 **Merchant losses**:
