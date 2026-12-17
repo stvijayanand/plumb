@@ -17,6 +17,7 @@ import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.stream.LongStream;
 import net.jqwik.api.Arbitraries;
 import net.jqwik.api.Arbitrary;
 import net.jqwik.api.Combinators;
@@ -32,6 +33,8 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionTemplate;
+import plumb.outbox.Outbox;
+import plumb.outbox.OutboxEvent;
 import plumb.testsupport.PlumbPostgres;
 
 /**
@@ -39,6 +42,7 @@ import plumb.testsupport.PlumbPostgres;
  * both PSPs (authorizations, full and partial captures, late captures, ACH debits, voids, expiry
  * runs, refunds, payer ACH returns, single and batch settlement lines, maturation runs and reserve
  * releases) keep every ledger invariant, and replaying any prefix of a sequence changes nothing.
+ * Every entry posted has exactly one {@code ledger.entries} event in the outbox (#92).
  *
  * <p>Each sequence ends by settling everything: it voids the authorizations it never captured,
  * settles every capture and nets every refund and payer ACH return, then moves the simulated
@@ -83,6 +87,47 @@ class RandomEventSequencesTest {
         invariants.assertAlwaysHold(before);
         invariants.assertSettled(before, simulation.merchants);
         assertReplayingChangesNothing(invariants, simulation.events, replayedAtTheEnd);
+        assertOneEventPerEntry(simulation);
+    }
+
+    /**
+     * Every entry posted has exactly one event, its {@code event_id} the entry id: each
+     * merchant's in the order they were posted, numbered from 1 with no gap, so no replay wrote
+     * one; a settlement line's own entry, keyed {@code platform}.
+     */
+    private static void assertOneEventPerEntry(Simulation simulation) {
+        for (String merchantId : simulation.merchants) {
+            List<OutboxEvent> events =
+                    Spring.OUTBOX.events(EntryEvents.AGGREGATE_TYPE, merchantId);
+            assertThat(events)
+                    .as("merchant %s's events", merchantId)
+                    .extracting(OutboxEvent::eventId)
+                    .containsExactlyElementsOf(
+                            simulation.posted.stream()
+                                    .filter(e -> EntryEvents.key(e).equals(merchantId))
+                                    .map(e -> e.id().value())
+                                    .toList());
+            assertThat(events)
+                    .extracting(OutboxEvent::aggregateVersion)
+                    .containsExactlyElementsOf(
+                            LongStream.rangeClosed(1, events.size()).boxed().toList());
+        }
+        List<Entry> platformEntries =
+                simulation.posted.stream()
+                        .filter(e -> EntryEvents.key(e).equals(Account.PLATFORM))
+                        .toList();
+        for (Entry entry : platformEntries) {
+            assertThat(Spring.OUTBOX.event(entry.id().value()))
+                    .as("the event for %s", entry.businessKey())
+                    .hasValueSatisfying(event -> assertThat(event.key()).isEqualTo(Account.PLATFORM));
+        }
+        int merchantEvents =
+                simulation.merchants.stream()
+                        .mapToInt(m -> Spring.OUTBOX.events(EntryEvents.AGGREGATE_TYPE, m).size())
+                        .sum();
+        assertThat(platformEntries.size() + merchantEvents)
+                .as("events, one per entry posted")
+                .isEqualTo(simulation.posted.size());
     }
 
     /** Replays a prefix of the events, its length chosen by {@code choice}: none of them posts. */
@@ -241,6 +286,8 @@ class RandomEventSequencesTest {
 
         final List<String> merchants = new ArrayList<>();
         final List<Event> events = new ArrayList<>();
+        /** Every entry the events posted, in the order they were posted. */
+        final List<Entry> posted = new ArrayList<>();
 
         private final String run = UUID.randomUUID().toString();
         private final Map<String, CaptureTerms> terms = new HashMap<>();
@@ -460,6 +507,10 @@ class RandomEventSequencesTest {
         private List<Recorded> record(Event event) {
             List<Recorded> recorded = inTransaction(() -> event.recordIn(Spring.LEDGER));
             events.add(event);
+            recorded.stream()
+                    .filter(RandomEventSequencesTest::posted)
+                    .map(Recorded::entry)
+                    .forEach(posted::add);
             recorded.forEach(Simulation::collectStatistics);
             return recorded;
         }
@@ -539,6 +590,7 @@ class RandomEventSequencesTest {
         static final Ledger LEDGER = CONTEXT.getBean(Ledger.class);
         static final TransactionTemplate TRANSACTIONS = CONTEXT.getBean(TransactionTemplate.class);
         static final JdbcClient JDBC = CONTEXT.getBean(JdbcClient.class);
+        static final Outbox OUTBOX = CONTEXT.getBean(Outbox.class);
 
         private static ConfigurableApplicationContext start() {
             Map<String, Object> properties = new HashMap<>();

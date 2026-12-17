@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import plumb.outbox.OutboxEvent;
 
 /**
  * A capture and the expiry job on the same pending entry (ADR 0004): exactly one closing entry
@@ -117,11 +118,17 @@ class LateCaptureTest extends LedgerTestBase {
         assertThat(after.unsettled().pending()).isZero();
         assertThat(after.pspClearing().posted()).isEqualTo(before.pspClearing().posted());
         assertThat(after.pspClearing().pending()).isEqualTo(before.pspClearing().pending() - 100_000);
+        assertThat(events(merchantId))
+                .as("the losing capture writes no event")
+                .extracting(OutboxEvent::eventId)
+                .containsExactly(authorization.id().value(), expiry.entry().id().value());
 
         // The PSP confirmed it, so the caller records it again: it posts as a late capture.
-        assertThat(inTransaction(() -> ledger.recordCapture(capture())).outcome())
-                .isEqualTo(Recorded.Outcome.POSTED_AS_LATE_CAPTURE);
+        Recorded late = inTransaction(() -> ledger.recordCapture(capture()));
+        assertThat(late.outcome()).isEqualTo(Recorded.Outcome.POSTED_AS_LATE_CAPTURE);
         assertCapturedBalances();
+        assertThat(events(merchantId).getLast().eventId()).isEqualTo(late.entry().id().value());
+        assertThat(events(merchantId)).hasSize(3);
     }
 
     @Test

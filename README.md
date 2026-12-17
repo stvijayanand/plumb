@@ -75,7 +75,8 @@ The orchestrator owns every payment's state. Nothing moves until the risk servic
 ```
 plumb/
   docs/            # design doc, ADRs, runbooks, game-day reports, model card
-  orchestrator/    # Java: payment API, state machine, PSP routing, outbox
+  orchestrator/    # Java: payment API, state machine, PSP routing
+  outbox/          # Java: the transactional outbox every Java module writes through
   ledger/          # Java: journal, accounts, balances, invariants
   payouts/         # Java: scheduler, bank rail simulator, merchant policy
   psp-simulator/   # Java: deterministic + chaos modes
@@ -89,7 +90,7 @@ plumb/
   loadtest/        # k6 scenarios
 ```
 
-Of these, only `ledger/` (done, [#59](https://github.com/stvijayanand/plumb/issues/59)), `psp-simulator/` (deterministic and chaos modes; settlement files come in [#67](https://github.com/stvijayanand/plumb/issues/67)) and `infra/postgres/` exist so far. See [Repository layout](#repository-layout) for what is in the repo today.
+Of these, only `ledger/` (done, [#59](https://github.com/stvijayanand/plumb/issues/59)), `outbox/` (writer only; the relay comes later, [#92](https://github.com/stvijayanand/plumb/issues/92)), `psp-simulator/` (deterministic and chaos modes; settlement files come in [#67](https://github.com/stvijayanand/plumb/issues/67)) and `infra/postgres/` exist so far. See [Repository layout](#repository-layout) for what is in the repo today.
 
 ---
 
@@ -163,6 +164,7 @@ Stretch goals, in rough order: chargeback and dispute lifecycle, multi-currency 
 | `CLAUDE.md` | Entry point for coding agents |
 | `settings.gradle.kts`, `gradle/`, `gradlew` | Gradle multi-project build; `gradle/libs.versions.toml` holds every dependency version |
 | `build-logic/` | The `plumb.java-conventions` plugin every Java module applies (Java 21 toolchain, Spring Boot BOM, compiler and test settings), and `plumb.spring-boot-application` for runnable services (Spring Boot plugin, one executable jar) |
+| `outbox/` | The transactional outbox every Java module writes its events through ([ADR 0009](docs/adr/0009-transactional-outbox-to-kafka.md), [#92](https://github.com/stvijayanand/plumb/issues/92)): the `outbox` table in its own Flyway migrations and history table, and the `Outbox` interface that appends an event as the last write of the caller's transaction. No relay to Kafka yet |
 | `ledger/` | The double-entry ledger module ([#59](https://github.com/stvijayanand/plumb/issues/59)): the journal schema in Flyway migrations, and the `Ledger` interface that records business events. Accounts, authorization, void, expiry, capture, single-capture and batch settlement, maturation, refunds and payer ACH returns with the waterfall and due from merchant, and risk reserve release. jqwik property tests and a concurrency test check its invariants |
 | `psp-simulator/` | The PSP simulator: a Spring Boot service run as PSP A and PSP B. Its [README](psp-simulator/README.md) describes the API, webhooks, admin API, scenario tokens and chaos profiles |
 | `test-support/` | Test fixtures shared by every module: a Testcontainers Postgres with the role convention applied |

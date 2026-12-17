@@ -1,15 +1,22 @@
 package plumb.ledger;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.support.TransactionTemplate;
+import plumb.outbox.Outbox;
+import plumb.outbox.OutboxEvent;
 import plumb.testsupport.PlumbPostgres;
 
 /**
@@ -30,7 +37,17 @@ abstract class LedgerTestBase {
     @SpringBootConfiguration
     @EnableAutoConfiguration
     @Import(LedgerConfiguration.class)
-    static class TestApplication {}
+    static class TestApplication {
+
+        /** The simulated clock, standing still (ADR 0015): what the outbox stamps events with. */
+        @Bean
+        Clock clock() {
+            return Clock.fixed(NOW, ZoneOffset.UTC);
+        }
+    }
+
+    /** The simulated clock's time in every ledger test. */
+    static final Instant NOW = Instant.parse("2026-12-16T09:00:00Z");
 
     @DynamicPropertySource
     static void postgres(DynamicPropertyRegistry registry) {
@@ -39,6 +56,7 @@ abstract class LedgerTestBase {
 
     @Autowired Ledger ledger;
     @Autowired TransactionTemplate transactions;
+    @Autowired Outbox outbox;
 
     /** Runs the work in a transaction of its own, which commits unless the work throws. */
     <T> T inTransaction(Supplier<T> work) {
@@ -59,6 +77,11 @@ abstract class LedgerTestBase {
         String merchantId = newMerchantId();
         inTransaction(() -> ledger.openMerchantAccounts(merchantId));
         return merchantId;
+    }
+
+    /** The merchant's {@code ledger.entries} events, oldest first. */
+    List<OutboxEvent> events(String merchantId) {
+        return outbox.events(EntryEvents.AGGREGATE_TYPE, merchantId);
     }
 
     static String newPaymentId() {

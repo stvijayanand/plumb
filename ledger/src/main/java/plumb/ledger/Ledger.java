@@ -17,6 +17,7 @@ import java.util.TreeSet;
 import java.util.function.Supplier;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import plumb.outbox.Outbox;
 
 /**
  * The ledger's public interface (design doc section 5, ADR 0004). Callers record business events;
@@ -28,6 +29,10 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>Callers' transactions run at READ COMMITTED, Postgres's default: an entry that loses a race on
  * a unique constraint re-reads the winner, which a REPEATABLE READ snapshot would not show.
  *
+ * <p>Each entry the ledger writes gets one {@code ledger.entries} event in the outbox, appended as
+ * the recording's last write (ADR 0009, #92); a call that writes no entry writes no event. Callers
+ * never write ledger events themselves.
+ *
  * <p>Recording an event the journal already holds returns the existing entry as {@link
  * Recorded.Outcome#ALREADY_POSTED}; the same entry id with a different payload is an {@link
  * EntryConflictException}. All amounts are integer cents.
@@ -37,10 +42,12 @@ public class Ledger {
 
     private final Journal journal;
     private final LedgerProperties properties;
+    private final Outbox outbox;
 
-    Ledger(Journal journal, LedgerProperties properties) {
+    Ledger(Journal journal, LedgerProperties properties, Outbox outbox) {
         this.journal = journal;
         this.properties = properties;
+        this.outbox = outbox;
     }
 
     /**
@@ -143,6 +150,7 @@ public class Ledger {
                             Optional.of(pending)));
         }
         postings.apply();
+        postings.publish();
         return results;
     }
 
@@ -497,6 +505,7 @@ public class Ledger {
                         part.holdback);
             }
         }
+        postings.publish();
         return results;
     }
 
@@ -788,6 +797,7 @@ public class Ledger {
                             () -> journal.matureDueBuckets(merchantId, date)));
         }
         postings.apply();
+        postings.publish();
         return results;
     }
 
@@ -872,6 +882,7 @@ public class Ledger {
                             () -> journal.releaseDueReserve(merchantId, date)));
         }
         postings.apply();
+        postings.publish();
         return results;
     }
 
@@ -1182,6 +1193,7 @@ public class Ledger {
         Postings postings = new Postings();
         Recorded recorded = postings.write(entry, closesPending, alsoWrite);
         postings.apply();
+        postings.publish();
         return recorded;
     }
 
@@ -1193,6 +1205,7 @@ public class Ledger {
     private final class Postings {
 
         private final Map<Long, Journal.BalanceChange> changes = new TreeMap<>();
+        private final List<Entry> writtenEntries = new ArrayList<>();
 
         Recorded write(Journal.NewEntry entry, Optional<Entry> closesPending) {
             return write(entry, closesPending, () -> {});
@@ -1215,7 +1228,9 @@ public class Ledger {
             alsoWrite.run();
             addPostingChanges(entry.kind(), lines, changes);
             closesPending.ifPresent(pending -> addClosingChanges(pending, changes));
-            return new Recorded(Recorded.Outcome.POSTED, journal.entry(entry.id()).orElseThrow());
+            Entry written = journal.entry(entry.id()).orElseThrow();
+            writtenEntries.add(written);
+            return new Recorded(Recorded.Outcome.POSTED, written);
         }
 
         /**
@@ -1225,6 +1240,15 @@ public class Ledger {
         void apply() {
             journal.lockBalances(changes.keySet());
             changes.forEach(journal::change);
+        }
+
+        /**
+         * Appends one {@code ledger.entries} event for each entry written, none for one found
+         * already recorded or whose pending entry was already closed. It must be the recording's
+         * last write (ADR 0009): the outbox locks each merchant's event counter until commit.
+         */
+        void publish() {
+            outbox.append(writtenEntries.stream().map(EntryEvents::of).toList());
         }
     }
 
