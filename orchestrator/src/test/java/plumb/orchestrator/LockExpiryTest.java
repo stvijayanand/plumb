@@ -9,13 +9,18 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 
 /**
  * A request that outlives its idempotency lock (ADR 0007): a replay takes the key over without
  * any release and resumes the payment, and the first request, when it carries on, answers with the
  * response the replay saved. The lock is 1 s here instead of 30 s so the test needn't wait.
+ *
+ * <p>Its application context is its own, and is closed after it, so that no second capture worker
+ * stays running beside the shared context's: tests that pause the worker pause the only one.
  */
+@DirtiesContext
 @TestPropertySource(properties = "plumb.orchestrator.idempotency.lock-duration=1s")
 class LockExpiryTest extends OrchestratorTestBase {
 

@@ -5,8 +5,8 @@ package plumb.orchestrator;
  * vendor. Each call names the PSP its attempt is pinned to, and an adapter sends it with its PSP
  * idempotency key, {@link PspKey}: {@code <attempt id>:<operation>} (ADR 0007), so a resend for
  * the same attempt executes at most once at the PSP. The
- * operations so far are the tracer bullet's; void, ACH, refunds and queries come with their
- * tickets.
+ * operations so far are the card's authorize, capture and void; ACH, refunds and queries come
+ * with their tickets.
  */
 interface PspGateway {
 
@@ -26,4 +26,7 @@ interface PspGateway {
 
     /** Card capture of {@code amount}, up to the authorized amount, keyed {@code <attempt id>:capture}. */
     PspResult capture(String psp, String attemptId, long amount);
+
+    /** Card void of the whole authorization, before any capture, keyed {@code <attempt id>:void}. */
+    PspResult voidAuthorization(String psp, String attemptId);
 }
