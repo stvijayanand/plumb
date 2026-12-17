@@ -19,8 +19,13 @@ import plumb.testsupport.PlumbPostgres;
  */
 @SpringBootTest(
         classes = LedgerTestBase.TestApplication.class,
-        properties = "plumb.ledger.authorization-grace-period=PT30M")
+        properties =
+                "plumb.ledger.authorization-grace-period="
+                        + LedgerTestBase.AUTHORIZATION_GRACE_PERIOD)
 abstract class LedgerTestBase {
+
+    /** The grace period every ledger test runs with. */
+    static final String AUTHORIZATION_GRACE_PERIOD = "PT30M";
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
