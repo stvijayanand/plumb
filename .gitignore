@@ -41,3 +41,6 @@ out/
 # Local CA certificates for Docker builds (infra/docker/extra-ca/README.md)
 infra/docker/extra-ca/*
 !infra/docker/extra-ca/README.md
+
+# jqwik keeps failed samples here to try first on the next run
+.jqwik-database

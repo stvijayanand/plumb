@@ -12,4 +12,5 @@ dependencies {
 
     testImplementation(project(":test-support"))
     testImplementation(libs.spring.boot.starter.test)
+    testImplementation(libs.jqwik)
 }
