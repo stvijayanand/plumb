@@ -164,7 +164,22 @@ record OrchestratorProperties(
      * @param achCap the largest ACH amount, in cents, the fallback approves
      */
     record FallbackPolicy(
-            @DefaultValue("fallback-v1") String version, @DefaultValue("500000") long achCap) {}
+            @DefaultValue("fallback-v1") String version, @DefaultValue("500000") long achCap) {
+
+        /**
+         * The fallback for an attempt the risk service gave no decision for, flagged with {@code
+         * reason}: card → step up; ACH → approve up to the cap, decline above it, which ends the
+         * attempt {@code RISK_UNAVAILABLE}.
+         */
+        Payments.RiskOutcome outcome(RiskClient.RiskRequest request, String reason) {
+            RiskDecision value =
+                    switch (request.method()) {
+                        case CARD -> RiskDecision.STEP_UP;
+                        case ACH -> request.amount() <= achCap ? RiskDecision.APPROVE : RiskDecision.DECLINE;
+                    };
+            return Payments.RiskOutcome.fallback(value, version, reason);
+        }
+    }
 
     /**
      * Fee schedules, as percentages of the captured amount. A method or PSP not listed gets the

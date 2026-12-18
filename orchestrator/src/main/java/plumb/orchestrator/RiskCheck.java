@@ -63,6 +63,9 @@ class RiskCheck {
             log.warn("Risk call for attempt {} failed", request.attemptId(), e.getCause());
             return fallback(request, RISK_ERROR);
         } catch (InterruptedException e) {
+            // Counted as a failure, so a half-open breaker whose probe this was opens again
+            // rather than waiting for a probe that never reports.
+            breaker.failure();
             Thread.currentThread().interrupt();
             return fallback(request, RISK_ERROR);
         }
@@ -75,18 +78,8 @@ class RiskCheck {
         return Payments.RiskOutcome.decided(decision.get());
     }
 
-    /**
-     * The fallback policy (ADR 0012): card → step up; ACH → approve up to the cap, decline above
-     * it, which ends the attempt {@code RISK_UNAVAILABLE}.
-     */
     private Payments.RiskOutcome fallback(RiskClient.RiskRequest request, String reason) {
-        OrchestratorProperties.FallbackPolicy policy = properties.fallbackPolicy();
-        RiskDecision value =
-                switch (request.method()) {
-                    case CARD -> RiskDecision.STEP_UP;
-                    case ACH -> request.amount() <= policy.achCap() ? RiskDecision.APPROVE : RiskDecision.DECLINE;
-                };
-        return Payments.RiskOutcome.fallback(value, policy.version(), reason);
+        return properties.fallbackPolicy().outcome(request, reason);
     }
 
     @PreDestroy

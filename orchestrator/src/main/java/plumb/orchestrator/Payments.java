@@ -90,6 +90,11 @@ class Payments {
         boolean counted() {
             return uncountedReason.isEmpty();
         }
+
+        /** Whether its risk outcome is step up: the PSP is to authenticate the payer. */
+        boolean stepsUp() {
+            return riskOutcome.map(o -> o.value() == RiskDecision.STEP_UP).orElse(false);
+        }
     }
 
     static final String TOPIC = "payments";

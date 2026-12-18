@@ -146,9 +146,9 @@ class CreatePayment {
             return unavailable();
         }
         Payments.Attempt attempt = ready.attempt();
-        if (!attempt.counted()) {
-            // RISK_UNAVAILABLE: a retryable 503 that isn't saved, and the lock released, so a
-            // retry with the same key opens the next attempt on the same payment at once.
+        if (attempt.uncountedReason().filter(Payments.RISK_UNAVAILABLE::equals).isPresent()) {
+            // A retryable 503 that isn't saved, and the lock released, so a retry with the same
+            // key opens the next attempt on the same payment at once.
             release(request, resume.lockedUntil());
             return error(503, "risk_unavailable", paymentId.toString(), true);
         }
@@ -219,9 +219,7 @@ class CreatePayment {
                                     attemptId,
                                     payment.amount(),
                                     payment.pspToken(),
-                                    attempt.riskOutcome()
-                                            .map(o -> o.value() == RiskDecision.STEP_UP)
-                                            .orElse(false)));
+                                    attempt.stepsUp()));
             case SUBMITTING ->
                     Optional.of(psps.submitAch(attempt.psp(), attemptId, payment.amount(), payment.pspToken()));
             default -> Optional.empty();
@@ -329,16 +327,20 @@ class CreatePayment {
                             if (outcome.riskUnavailable()) {
                                 payments.closeUncounted(current, Payments.RISK_UNAVAILABLE);
                             } else {
-                                payments.transition(current, next(payment.method(), outcome.value()));
+                                payments.transition(
+                                        current, stateAfterRisk(payment.method(), outcome.value()));
                             }
                             return payments.attempt(attempt.id()).orElseThrow();
                         });
         return new BeforePsp(payment, decided);
     }
 
-    /** The state a risk outcome moves a new attempt to (design doc section 3's table). */
-    private static State next(Method method, RiskDecision outcome) {
-        return switch (outcome) {
+    /**
+     * The state a new attempt moves to on a risk outcome of this value (design doc section 3's
+     * table).
+     */
+    private static State stateAfterRisk(Method method, RiskDecision value) {
+        return switch (value) {
             case APPROVE -> method == Method.ACH ? State.SUBMITTING : State.AUTHORIZING;
             case DECLINE -> State.DECLINED;
             case STEP_UP -> {

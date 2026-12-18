@@ -16,7 +16,8 @@ import org.springframework.stereotype.Component;
  * {@link RiskCheck}; Phase 3 replaces only the stub.
  *
  * <p>Like the risk service, it keeps a decision log: every decision it made, including one that
- * came too late to be applied.
+ * came too late to be applied. Only scripted merchants' requests and decisions are kept, so an
+ * unscripted run keeps nothing.
  */
 @Component
 class RiskStub implements RiskClient {
@@ -46,10 +47,12 @@ class RiskStub implements RiskClient {
 
     @Override
     public Optional<RiskDecision> decide(RiskRequest request) {
+        Function<RiskRequest, Optional<RiskDecision>> script = scripts.get(request.merchantId());
+        if (script == null) {
+            return Optional.of(RiskDecision.APPROVE);
+        }
         requests.add(request);
-        Optional<RiskDecision> decision =
-                scripts.getOrDefault(request.merchantId(), r -> Optional.of(RiskDecision.APPROVE))
-                        .apply(request);
+        Optional<RiskDecision> decision = script.apply(request);
         decision.ifPresent(d -> decisions.add(new LoggedDecision(request, d)));
         return decision;
     }
