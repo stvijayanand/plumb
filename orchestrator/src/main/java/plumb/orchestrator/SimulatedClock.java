@@ -31,16 +31,21 @@ class SimulatedClock extends Clock {
     public Instant instant() {
         return read().orElseGet(
                 () -> {
-                    jdbc.sql("INSERT INTO simulated_clock (now) VALUES (?) ON CONFLICT DO NOTHING")
-                            .param(start.atOffset(ZoneOffset.UTC))
-                            .update();
+                    insertRow();
                     return read().orElseThrow();
                 });
     }
 
+    /** Inserts the row at the clock's start, unless it is there already. */
+    private void insertRow() {
+        jdbc.sql("INSERT INTO simulated_clock (now) VALUES (?) ON CONFLICT DO NOTHING")
+                .param(start.atOffset(ZoneOffset.UTC))
+                .update();
+    }
+
     /** Moves the clock to {@code to}, unless it is already later. Only {@link ClockAdvances} moves it. */
     void moveTo(Instant to) {
-        instant();
+        insertRow();
         jdbc.sql("UPDATE simulated_clock SET now = ? WHERE now <= ?")
                 .params(to.atOffset(ZoneOffset.UTC), to.atOffset(ZoneOffset.UTC))
                 .update();

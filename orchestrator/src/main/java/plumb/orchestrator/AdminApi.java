@@ -40,18 +40,18 @@ class AdminApi {
 
     private final Merchants merchants;
     private final Inbox inbox;
-    private final ClockAdvances clock;
+    private final ClockAdvances clockAdvances;
 
-    AdminApi(Merchants merchants, Inbox inbox, ClockAdvances clock) {
+    AdminApi(Merchants merchants, Inbox inbox, ClockAdvances clockAdvances) {
         this.merchants = merchants;
         this.inbox = inbox;
-        this.clock = clock;
+        this.clockAdvances = clockAdvances;
     }
 
     /** Where the simulated clock stands: what the simulators pull when they start (ADR 0015). */
     @GetMapping("/clock")
     ClockNow clock() {
-        return new ClockNow(clock.now());
+        return new ClockNow(clockAdvances.now());
     }
 
     /**
@@ -63,7 +63,7 @@ class AdminApi {
         if (request.by() == null || request.by().isNegative()) {
             return ApiError.invalid("by_must_be_a_non_negative_duration");
         }
-        return ResponseEntity.ok(new ClockNow(clock.advance(request.by())));
+        return ResponseEntity.ok(new ClockNow(clockAdvances.advance(request.by())));
     }
 
     /**
@@ -76,7 +76,7 @@ class AdminApi {
         if (request.to() == null) {
             return ApiError.invalid("to_required");
         }
-        return clock.set(request.to())
+        return clockAdvances.set(request.to())
                 .<ResponseEntity<Object>>map(now -> ResponseEntity.ok(new ClockNow(now)))
                 .orElseGet(() -> ApiError.of(HttpStatus.CONFLICT, "clock_cannot_move_backwards", null));
     }

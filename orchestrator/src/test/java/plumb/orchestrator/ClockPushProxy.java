@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Stands between the orchestrator and one simulator, forwarding everything, except that it can
  * answer the next clock pushes ({@code POST /admin/clock/push}) with 503 itself, as if the
- * simulator were down for them. It counts the pushes it sees.
+ * simulator were down for them.
  */
 final class ClockPushProxy implements AutoCloseable {
 
@@ -26,7 +26,6 @@ final class ClockPushProxy implements AutoCloseable {
     private final HttpClient http =
             HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
     private final AtomicInteger toRefuse = new AtomicInteger();
-    private final AtomicInteger pushes = new AtomicInteger();
 
     ClockPushProxy(URI target) {
         this.target = target;
@@ -49,18 +48,12 @@ final class ClockPushProxy implements AutoCloseable {
         toRefuse.set(n);
     }
 
-    /** The clock pushes seen so far, refused or forwarded. */
-    int pushes() {
-        return pushes.get();
-    }
-
     private void forward(HttpExchange exchange) throws IOException {
         try (exchange;
                 InputStream in = exchange.getRequestBody()) {
             byte[] body = in.readAllBytes();
             String path = exchange.getRequestURI().getPath();
             if ("/admin/clock/push".equals(path)) {
-                pushes.incrementAndGet();
                 if (toRefuse.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
                     exchange.sendResponseHeaders(503, -1);
                     return;

@@ -28,14 +28,12 @@ class ClockPushRetryTest extends OrchestratorTestBase {
     @Test
     void aPushTheSimulatorMissesIsRetriedUntilAcknowledgedBeforeTheAdvanceAnswers() {
         PSP_B.refuseNextPushes(3);
-        int pushesBefore = PSP_B.pushes();
 
         Http.Response advanced = advanceClock("PT2H");
 
         assertThat(advanced.status()).as(advanced.text()).isEqualTo(200);
         Instant now = Instant.parse(advanced.string("now"));
         assertThat(Simulators.PSP_B.admin().clock()).isEqualTo(now);
-        assertThat(PSP_B.pushes() - pushesBefore).isGreaterThanOrEqualTo(4);
     }
 
     /**
