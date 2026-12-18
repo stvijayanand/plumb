@@ -188,6 +188,14 @@ _Avoid_: Risk score, risk result, verdict
 What the platform acts on for one attempt: the risk decision, or the fallback when no decision arrived in time. It is set once and never changes.
 _Avoid_: Final decision, risk decision (when a fallback may have been used)
 
+**Step up**:
+A risk outcome that has the PSP authenticate the payer before it authorizes a card. ACH has no step up at the PSP, so a step-up outcome holds an ACH payment for review instead.
+_Avoid_: 3DS, challenge, SCA
+
+**Review decision**:
+An analyst's approve or decline of a payment held in review. Approve lets a card be captured or submits the ACH debit; decline voids the card or cancels the ACH payment.
+_Avoid_: Manual review result, override
+
 **Fallback**:
 The risk outcome the platform sets for an attempt when the risk service gives no risk decision in time.
 _Avoid_: Fail-open, fail-closed, default decision

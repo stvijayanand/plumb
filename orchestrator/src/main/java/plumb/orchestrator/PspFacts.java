@@ -26,10 +26,10 @@ import plumb.ledger.PayerAchReturn;
  * the ledger records in the same transaction, and the payment's events follow (see {@link
  * Payments}).
  *
- * <p>So far the card happy path, void and expiry (<i>authorized</i>, <i>captured</i>, <i>voided</i>
- * and <i>expired</i>) and ACH: <i>debit processing</i>, <i>debit succeeded</i>, <i>debit
- * failed</i>, <i>canceled</i> and <i>return</i>.
- * Other fact types, and facts for an attempt Plumb has no record of, are left unhandled: neither
+ * <p>So far the card happy path, step up, review, void and expiry (<i>authorized</i>,
+ * <i>authentication failed</i>, <i>captured</i>, <i>voided</i> and <i>expired</i>) and ACH:
+ * <i>debit processing</i>, <i>debit succeeded</i>, <i>debit failed</i>, <i>canceled</i> and
+ * <i>return</i>. Other fact types, and facts for an attempt Plumb has no record of, are left unhandled: neither
  * applied nor raised, and logged.
  */
 @Component
@@ -58,11 +58,21 @@ class PspFacts {
     private static final Logger log = LoggerFactory.getLogger(PspFacts.class);
 
     /**
-     * The states the PSP's <i>expired</i> fact moves a card payment out of: any in which the PSP
-     * still holds the authorization. In review, capture unknown and void unknown join them when
-     * their tickets add those states.
+     * The states the PSP's <i>authorized</i> and <i>authentication failed</i> facts move a card
+     * payment out of: the authorize is in flight, or the PSP waits for the payer's step up. A
+     * step-up's fact can come before the authorize's answer is applied. Authorization unknown joins
+     * them with its ticket (#101).
      */
-    private static final Set<State> EXPIRES_FROM = EnumSet.of(State.AUTHORIZED, State.CAPTURING, State.VOIDING);
+    private static final Set<State> AUTHORIZES_FROM =
+            EnumSet.of(State.AUTHORIZING, State.AWAITING_STEP_UP);
+
+    /**
+     * The states the PSP's <i>expired</i> fact moves a card payment out of: any in which the PSP
+     * still holds the authorization. Capture unknown and void unknown join them when their tickets
+     * add those states.
+     */
+    private static final Set<State> EXPIRES_FROM =
+            EnumSet.of(State.AUTHORIZED, State.IN_REVIEW, State.CAPTURING, State.VOIDING);
 
     /**
      * The states the PSP's <i>debit succeeded</i> fact moves an ACH payment out of: the debit is
@@ -113,11 +123,20 @@ class PspFacts {
         Payments.Payment payment = payments.payment(attempt.paymentId()).orElseThrow();
         switch (fact.type()) {
             case PspFact.AUTHORIZED -> {
-                if (attempt.state() == State.AUTHORIZING) {
+                if (AUTHORIZES_FROM.contains(attempt.state())) {
                     authorized(payment, attempt, fact);
                     return Outcome.APPLIED;
                 }
                 return ignoreOrRaise(payment, attempt, fact, State.AUTHORIZED);
+            }
+            case PspFact.AUTHENTICATION_FAILED -> {
+                if (AUTHORIZES_FROM.contains(attempt.state())) {
+                    // The payer failed or abandoned step up: nothing was authorized, so nothing
+                    // posts, and the attempt counts.
+                    payments.transition(attempt, State.FAILED);
+                    return Outcome.APPLIED;
+                }
+                return ignoreOrRaise(payment, attempt, fact, State.FAILED);
             }
             case PspFact.CAPTURED -> {
                 if (attempt.state() == State.CAPTURING) {
@@ -189,9 +208,14 @@ class PspFacts {
         }
     }
 
+    /**
+     * The PSP authorized the card: the ledger records the authorization's pending entry, and the
+     * payment moves to <i>authorized</i>, or <i>in review</i> if that was its risk outcome, which
+     * holds its capture until an analyst decides.
+     */
     private void authorized(Payments.Payment payment, Payments.Attempt attempt, PspFact fact) {
         payments.authorized(attempt, fact.pspReference(), fact.amount());
-        payments.transition(attempt, State.AUTHORIZED);
+        payments.transition(attempt, attempt.goesToReview() ? State.IN_REVIEW : State.AUTHORIZED);
         Authorization authorization =
                 new Authorization(
                         payment.id().toString(),

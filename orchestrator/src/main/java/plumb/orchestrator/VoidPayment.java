@@ -1,6 +1,8 @@
 package plumb.orchestrator;
 
+import java.util.EnumSet;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -11,10 +13,11 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Voiding a card payment (#95): a merchant releases an authorization it no longer wants. T1 claims
- * the idempotency key, locks the payment's row and, if it is an <i>authorized</i> card payment,
- * commits it to <i>voiding</i>; the PSP void, keyed {@code <attempt id>:void}; T3 applies the PSP's
- * answer through the apply-PSP-fact function, which records the ledger's void, and saves the
- * response: 200 once <i>voided</i>, else 202 with the payment still <i>voiding</i>.
+ * the idempotency key, locks the payment's row and, if it is a card payment <i>authorized</i> or
+ * <i>in review</i> (#100), commits it to <i>voiding</i>; the PSP void, keyed {@code <attempt
+ * id>:void}; T3 applies the PSP's answer through the apply-PSP-fact function, which records the
+ * ledger's void, and saves the response: 200 once <i>voided</i>, else 202 with the payment still
+ * <i>voiding</i>.
  *
  * <p>A void from any other state is a command the state machine rejects (design doc section 6):
  * a 409 {@code payment_not_voidable}, saved like any business 4xx (ADR 0007), and nothing else
@@ -26,13 +29,15 @@ import tools.jackson.databind.json.JsonMapper;
  * in <i>voiding</i> it resends the void with the same PSP key; in any later state it builds the
  * response from the payment and saves it. A Postgres stall in T1 rolls it back and fails the
  * request with a retryable 503 that saves nothing. Unknown outcomes (#101) come with their ticket;
- * until then a PSP answer other than voided leaves the payment <i>voiding</i>. A void from <i>in
- * review</i> comes with review (#100).
+ * until then a PSP answer other than voided leaves the payment <i>voiding</i>.
  */
 @Component
 class VoidPayment {
 
     private static final Logger log = LoggerFactory.getLogger(VoidPayment.class);
+
+    /** The states a card payment can be voided from: the PSP holds its authorization, uncaptured. */
+    private static final Set<State> VOIDABLE = EnumSet.of(State.AUTHORIZED, State.IN_REVIEW);
 
     /** The endpoint a void's idempotency record names, for its payment. */
     static String endpoint(UUID paymentId) {
@@ -116,8 +121,8 @@ class VoidPayment {
     }
 
     /**
-     * T1: claims the key and, under the payment's row lock, moves an <i>authorized</i> card payment
-     * to <i>voiding</i>, or answers.
+     * T1: claims the key and, under the payment's row lock, moves a card payment <i>authorized</i>
+     * or <i>in review</i> to <i>voiding</i>, or answers.
      */
     private Start begin(Request request, TransactionStatus status) {
         IdempotencyRecords.Claim claim =
@@ -144,7 +149,7 @@ class VoidPayment {
                     yield new Start.Answered(error(404, "not_found", null, false));
                 }
                 Payments.Payment payment = found.get();
-                if (payment.method() != Method.CARD || payment.state() != State.AUTHORIZED) {
+                if (payment.method() != Method.CARD || !VOIDABLE.contains(payment.state())) {
                     // A command the state machine rejects: saved, and nothing else changes.
                     Reply rejected =
                             error(409, "payment_not_voidable", payment.state().wireName(), false);

@@ -103,8 +103,8 @@ class PaymentApi {
     }
 
     /**
-     * Voids a card payment that is <i>authorized</i>, with a required {@code Idempotency-Key}; the
-     * body, if any, is a JSON object. Another merchant's payment is a 404 and saves nothing.
+     * Voids a card payment that is <i>authorized</i> or <i>in review</i>, with a required {@code
+     * Idempotency-Key}; the body, if any, is a JSON object. Another merchant's payment is a 404 and saves nothing.
      */
     @PostMapping("/payments/{paymentId}/void")
     ResponseEntity<Object> voidPayment(
@@ -177,7 +177,8 @@ class PaymentApi {
         return answer(run.apply(id.get(), request));
     }
 
-    private static Optional<ResponseEntity<Object>> invalidKey(String idempotencyKey) {
+    /** Why the {@code Idempotency-Key} is unusable, if it is; shared with the admin API. */
+    static Optional<ResponseEntity<Object>> invalidKey(String idempotencyKey) {
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
             return Optional.of(ApiError.invalid("idempotency_key_required"));
         }
@@ -187,7 +188,8 @@ class PaymentApi {
         return Optional.empty();
     }
 
-    private static ResponseEntity<Object> answer(Reply reply) {
+    /** A command's reply as the answer; shared with the admin API. */
+    static ResponseEntity<Object> answer(Reply reply) {
         ResponseEntity.BodyBuilder response =
                 ResponseEntity.status(reply.status()).contentType(MediaType.APPLICATION_JSON);
         if (reply.retryable()) {
@@ -221,6 +223,11 @@ class PaymentApi {
      * request written in another order is the same request (ADR 0007).
      */
     private byte[] requestHash(String endpoint, JsonNode request) {
+        return requestHash(json, endpoint, request);
+    }
+
+    /** {@link #requestHash(String, JsonNode)} for any endpoint; shared with the admin API. */
+    static byte[] requestHash(JsonMapper json, String endpoint, JsonNode request) {
         String canonical = endpoint + "\n" + json.writeValueAsString(canonical(request));
         try {
             return MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8));
@@ -229,19 +236,19 @@ class PaymentApi {
         }
     }
 
-    private Object canonical(JsonNode node) {
+    private static Object canonical(JsonNode node) {
         if (node.isObject()) {
             TreeMap<String, Object> sorted = new TreeMap<>();
             node.properties().forEach(p -> sorted.put(p.getKey(), canonical(p.getValue())));
             return sorted;
         }
         if (node.isArray()) {
-            return node.valueStream().map(this::canonical).toList();
+            return node.valueStream().map(PaymentApi::canonical).toList();
         }
         return node;
     }
 
-    private static Optional<UUID> uuid(String value) {
+    static Optional<UUID> uuid(String value) {
         try {
             return Optional.of(UUID.fromString(value));
         } catch (IllegalArgumentException e) {

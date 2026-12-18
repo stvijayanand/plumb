@@ -330,7 +330,7 @@ stateDiagram-v2
   retry_scheduled --> created: new attempt
   retry_scheduled --> failed: stop
   in_review --> authorized: analyst approve
-  in_review --> voiding: analyst decline or SLA expired
+  in_review --> voiding: analyst decline, void or SLA expired
   authorized --> capturing: capture worker, up to authorized, once
   authorized --> voiding: void
   capturing --> capture_unknown: call timed out

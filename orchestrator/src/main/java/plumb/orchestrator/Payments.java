@@ -91,6 +91,11 @@ class Payments {
             return uncountedReason.isEmpty();
         }
 
+        /** Whether its risk outcome is review: it waits for an analyst's decision. */
+        boolean goesToReview() {
+            return riskOutcome.map(o -> o.value() == RiskDecision.REVIEW).orElse(false);
+        }
+
         /** Whether its risk outcome is step up: the PSP is to authenticate the payer. */
         boolean stepsUp() {
             return riskOutcome.map(o -> o.value() == RiskDecision.STEP_UP).orElse(false);

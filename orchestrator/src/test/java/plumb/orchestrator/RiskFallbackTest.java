@@ -42,9 +42,9 @@ class RiskFallbackTest extends OrchestratorTestBase {
         assertThat(outcome.path("reason").asString()).isEqualTo("RISK_TIMEOUT");
         assertThat(outcome.path("fallbackPolicy").asString()).isEqualTo("fallback-v1");
         // The PSP was asked to authenticate the payer: it waits for step-up, so nothing is
-        // authorized yet. What follows a step-up comes with #100.
+        // authorized yet.
         assertThat(created.status()).as(created.text()).isEqualTo(202);
-        assertThat(created.string("state")).isEqualTo("authorizing");
+        assertThat(created.string("state")).isEqualTo("awaiting_step_up");
         String attemptId = created.at("attempts").get(0).path("id").asString();
         assertThat(Simulators.PSP_A.admin().facts(attemptId)).isEmpty();
         assertThat(pspPayment(attemptId).string("payment", "state")).isEqualTo("awaiting_step_up");
