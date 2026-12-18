@@ -27,6 +27,7 @@ record PspFact(
     static final String AUTHORIZED = "authorized";
     static final String CAPTURED = "captured";
     static final String VOIDED = "voided";
+    static final String EXPIRED = "expired";
 
     PspFact {
         Objects.requireNonNull(psp, "psp");

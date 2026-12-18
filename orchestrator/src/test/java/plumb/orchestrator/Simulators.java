@@ -12,7 +12,8 @@ import plumb.pspsimulator.PspSimulatorApplication;
  * PSP A and PSP B, two PSP simulator instances started in the test JVM on random ports, once per
  * JVM and shared by every test class. Tests reach them only over HTTP: as the orchestrator does,
  * and through their admin API. They deliver their webhooks to the orchestrator under test over
- * real HTTP, through {@link WebhookRelay}.
+ * real HTTP, and take its simulated time when they start, as their clock owner (ADR 0015), both
+ * through {@link OrchestratorRelay}. Their clock then moves only when the orchestrator pushes.
  */
 final class Simulators {
 
@@ -22,6 +23,12 @@ final class Simulators {
     static final Simulator PSP_A = start("psp-a");
     static final Simulator PSP_B = start("psp-b");
 
+    /**
+     * The orchestrator reaches PSP B through this proxy, which forwards everything unless a test
+     * asks it to refuse clock pushes. Attempts are pinned to PSP A, so PSP B sees only pushes.
+     */
+    static final ClockPushProxy PSP_B_PROXY = new ClockPushProxy(PSP_B.url());
+
     private Simulators() {}
 
     /** The instance's webhook signing secret, which the orchestrator is configured with too. */
@@ -30,7 +37,24 @@ final class Simulators {
     }
 
     /** One running instance. */
-    record Simulator(String name, URI url, SimulatorAdmin admin) {}
+    record Simulator(String name, URI url, SimulatorAdmin admin, ConfigurableApplicationContext context)
+            implements AutoCloseable {
+
+        /** Stops the instance, as if it went down. */
+        @Override
+        public void close() {
+            context.close();
+        }
+    }
+
+    /**
+     * Starts one more instance, owned by the orchestrator's clock like PSP A and PSP B but unknown
+     * to the orchestrator, which never calls it or pushes to it: it has only its startup pull. The
+     * caller stops it.
+     */
+    static Simulator startAnother(String name) {
+        return start(name);
+    }
 
     private static Simulator start(String name) {
         ConfigurableApplicationContext context =
@@ -47,11 +71,14 @@ final class Simulators {
                                                         + FlywayAutoConfiguration.class.getName(),
                                                 "--simulator.name=" + name,
                                                 "--simulator.clock-start=" + CLOCK_START,
+                                                "--simulator.clock-owner-url="
+                                                        + OrchestratorRelay.INSTANCE.clockUrl(),
+                                                "--simulator.clock-owner-retry=100ms",
                                                 // Delivered to the orchestrator under test,
                                                 // through the relay, and retried quickly while
                                                 // none is running.
                                                 "--simulator.webhook.url="
-                                                        + WebhookRelay.INSTANCE.webhookUrl(name),
+                                                        + OrchestratorRelay.INSTANCE.webhookUrl(name),
                                                 "--simulator.webhook.secret=" + secret(name),
                                                 "--simulator.webhook.max-deliveries=100",
                                                 "--simulator.webhook.initial-backoff=100ms",
@@ -61,6 +88,6 @@ final class Simulators {
                 URI.create(
                         "http://localhost:"
                                 + context.getEnvironment().getProperty("local.server.port"));
-        return new Simulator(name, url, new SimulatorAdmin(url));
+        return new Simulator(name, url, new SimulatorAdmin(url), context);
     }
 }

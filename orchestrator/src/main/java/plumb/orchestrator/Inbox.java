@@ -4,8 +4,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -74,6 +76,19 @@ class Inbox {
         jdbc.sql("UPDATE psp_inbox SET processed_at = now(), outcome = ? WHERE id = ?")
                 .params(outcome.wireName(), id)
                 .update();
+    }
+
+    /** Which of {@code eventIds}, facts of {@code psp}, the inbox holds. */
+    Set<String> holding(String psp, Collection<String> eventIds) {
+        if (eventIds.isEmpty()) {
+            return Set.of();
+        }
+        return Set.copyOf(
+                jdbc.sql("SELECT psp_event_id FROM psp_inbox WHERE psp = :psp AND psp_event_id IN (:ids)")
+                        .param("psp", psp)
+                        .param("ids", List.copyOf(eventIds))
+                        .query(String.class)
+                        .list());
     }
 
     /** The facts stored for an attempt, in the order they came. For the admin API. */

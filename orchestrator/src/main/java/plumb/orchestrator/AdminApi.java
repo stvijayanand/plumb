@@ -1,5 +1,6 @@
 package plumb.orchestrator;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -13,7 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * The admin API, for development only and unauthenticated, like the simulator's (spec #91).
- * Merchants, and what the PSP fact inbox holds; the simulated clock and analyst decisions come
+ * Merchants, what the PSP fact inbox holds, and the simulated clock; analyst decisions come
  * later.
  */
 @RestController
@@ -21,6 +22,12 @@ import org.springframework.web.bind.annotation.RestController;
 class AdminApi {
 
     record CreateMerchant(String merchantId, String tier, String apiKey) {}
+
+    record Advance(Duration by) {}
+
+    record SetClock(Instant to) {}
+
+    record ClockNow(Instant now) {}
 
     /** A stored PSP fact as the admin API shows it, with how it was applied, if it has been. */
     record InboxFact(
@@ -33,10 +40,45 @@ class AdminApi {
 
     private final Merchants merchants;
     private final Inbox inbox;
+    private final ClockAdvances clockAdvances;
 
-    AdminApi(Merchants merchants, Inbox inbox) {
+    AdminApi(Merchants merchants, Inbox inbox, ClockAdvances clockAdvances) {
         this.merchants = merchants;
         this.inbox = inbox;
+        this.clockAdvances = clockAdvances;
+    }
+
+    /** Where the simulated clock stands: what the simulators pull when they start (ADR 0015). */
+    @GetMapping("/clock")
+    ClockNow clock() {
+        return new ClockNow(clockAdvances.now());
+    }
+
+    /**
+     * Advances the simulated clock by a duration ({@code {"by": "P3D"}}), driving both simulators
+     * with it step by step. It takes no idempotency key: a retry advances again.
+     */
+    @PostMapping("/clock/advance")
+    ResponseEntity<Object> advance(@RequestBody Advance request) {
+        if (request.by() == null || request.by().isNegative()) {
+            return ApiError.invalid("by_must_be_a_non_negative_duration");
+        }
+        return ResponseEntity.ok(new ClockNow(clockAdvances.advance(request.by())));
+    }
+
+    /**
+     * Sets the simulated clock to an instant ({@code {"to": "2027-01-11T00:00:00Z"}}), like an
+     * advance to it. Safe to retry: setting the time it already stands at changes nothing. An
+     * earlier instant is a 409, and changes nothing.
+     */
+    @PostMapping("/clock/set")
+    ResponseEntity<Object> set(@RequestBody SetClock request) {
+        if (request.to() == null) {
+            return ApiError.invalid("to_required");
+        }
+        return clockAdvances.set(request.to())
+                .<ResponseEntity<Object>>map(now -> ResponseEntity.ok(new ClockNow(now)))
+                .orElseGet(() -> ApiError.of(HttpStatus.CONFLICT, "clock_cannot_move_backwards", null));
     }
 
     /**

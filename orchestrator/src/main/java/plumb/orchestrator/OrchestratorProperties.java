@@ -12,7 +12,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 /**
  * The orchestrator's settings, under {@code plumb.orchestrator}. Defaults are in application.yml.
  *
- * @param clockStart where the simulated clock stands (ADR 0015)
+ * @param clockStart where the simulated clock starts on a fresh database (ADR 0015)
+ * @param clock how an advance drives the simulators
  * @param psps each PSP by name: {@code psp-a}, {@code psp-b}
  * @param routing the PSP each method's attempts are pinned to
  * @param pspTimeout how long a PSP call waits for its answer before its outcome is unknown
@@ -26,6 +27,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 @ConfigurationProperties("plumb.orchestrator")
 record OrchestratorProperties(
         Instant clockStart,
+        @DefaultValue ClockSteps clock,
         Map<String, Psp> psps,
         Map<Method, String> routing,
         @DefaultValue("10s") Duration pspTimeout,
@@ -85,6 +87,21 @@ record OrchestratorProperties(
             }
         }
     }
+
+    /**
+     * How an advance drives the simulators (ADR 0015).
+     *
+     * @param pushRetry the wait between two tries of a push a simulator didn't acknowledge
+     * @param pushPatience how long a step waits for a simulator's acknowledgement before it goes on
+     *     without it; the push is still retried until acknowledged, or until a later step's push
+     *     carries the simulator further
+     * @param factPatience how long a step waits for the facts the simulators reported emitting to
+     *     reach the inbox before it goes on without them (a webhook the PSP dropped never comes)
+     */
+    record ClockSteps(
+            @DefaultValue("1s") Duration pushRetry,
+            @DefaultValue("30s") Duration pushPatience,
+            @DefaultValue("30s") Duration factPatience) {}
 
     record CaptureWorker(@DefaultValue("1s") Duration interval) {}
 
