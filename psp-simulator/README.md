@@ -175,7 +175,7 @@ Token strings are an API: once published, they don't change meaning. In code the
 | `card_hard_decline` | Authorize answers 402 hard, `do_not_honor`; the payment is `declined` |
 | `card_duplicate_webhooks` | Every fact for the payment is delivered twice with the same event id |
 | `card_out_of_order_webhooks` | The payment's first fact is held until its second, then both are delivered newest first (*captured* before *authorized*). A held fact is also released when the clock next moves, so a payment with only one fact still delivers it |
-| `card_unrequested_capture` | The contradiction scenario (design doc section 11, row 31): authorize answers 200 *authorized* as usual, then the PSP captures the payment in full on its own and emits *captured*, a capture Plumb never asked for. A capture sent after that is `already_captured` |
+| `card_unrequested_void` | The contradiction scenario (design doc section 11, row 31): authorize answers 200 *authorized* as usual, then the PSP voids the authorization on its own and emits *voided*, a void Plumb never asked for. A capture or void sent after that is `payment_voided` |
 | `card_timeout_after_<op>` | `<op>` is applied, stored and its fact emitted, then the answer is held for `hang`: the client times out |
 | `card_5xx_without_effect_on_<op>` | `<op>` answers 500 having done nothing; nothing is stored |
 | `card_5xx_with_effect_on_<op>` | `<op>` is applied, stored and its fact emitted, then answers 500; a query shows the applied state |

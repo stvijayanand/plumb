@@ -118,19 +118,18 @@ class WebhooksTest extends SharedSimulatorTest {
     }
 
     @Test
-    void theUnrequestedCaptureScenarioCapturesOnItsOwnRightAfterAuthorizing() {
+    void theUnrequestedVoidScenarioVoidsOnItsOwnRightAfterAuthorizing() {
         String attempt = attempt();
-        Response authorized = psp.authorize(attempt, 10_000, "card_unrequested_capture");
+        Response authorized = psp.authorize(attempt, 10_000, "card_unrequested_void");
 
-        // The answer reports the authorization Plumb asked for; a capture it never asked for follows.
+        // The answer reports the authorization Plumb asked for; a void it never asked for follows.
         assertThat(authorized.status()).isEqualTo(200);
         assertThat(authorized.text("fact", "type")).isEqualTo("authorized");
         List<Delivery> deliveries = receiver.awaitAcknowledged(attempt, 2);
-        assertThat(deliveries).extracting(Delivery::type).containsExactly("authorized", "captured");
-        assertThat(deliveries.get(1).fact().path("capturedAmount").asLong()).isEqualTo(10_000);
-        assertThat(psp.payment(attempt).text("payment", "state")).isEqualTo("captured");
-        // A capture Plumb then sends finds the payment already captured.
-        assertThat(psp.capture(attempt, 10_000).text("reason")).isEqualTo("already_captured");
+        assertThat(deliveries).extracting(Delivery::type).containsExactly("authorized", "voided");
+        assertThat(psp.payment(attempt).text("payment", "state")).isEqualTo("voided");
+        // A capture Plumb then sends finds the payment voided.
+        assertThat(psp.capture(attempt, 10_000).text("reason")).isEqualTo("payment_voided");
     }
 
     @Test

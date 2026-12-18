@@ -218,12 +218,11 @@ final class Psp {
                         return Reply.of(202, new PaymentAnswer(psp, view(p), null, AUTHENTICATE_PAYER));
                     }
                     Fact authorized = authorizeNow(p);
-                    if (p.scenario.behaviour() == Behaviour.UNREQUESTED_CAPTURE) {
-                        // The answer still reports the authorization; the capture follows as a fact.
-                        p.state = PaymentState.CAPTURED;
-                        p.captured = p.amount;
+                    if (p.scenario.behaviour() == Behaviour.UNREQUESTED_VOID) {
+                        // The answer still reports the authorization; the void follows as a fact.
+                        p.state = PaymentState.VOIDED;
                         p.dueAt = null;
-                        emit(p, null, FactType.CAPTURED, p.captured);
+                        emit(p, null, FactType.VOIDED, p.amount);
                     }
                     return paymentAnswer(200, p, authorized);
                 }

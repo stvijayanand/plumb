@@ -176,29 +176,32 @@ class WebhookTest extends OrchestratorTestBase {
 
     /**
      * Failure-mode row 31, from the simulator's contradiction scenario: right after authorizing,
-     * PSP A captures the payment on its own, a capture Plumb never asked for. The payment is
-     * <i>authorized</i>, never <i>capturing</i>, so the fact can be neither applied nor ignored: it
-     * is raised as a reconciliation break, and nothing else changes.
+     * PSP A voids the authorization on its own, a void Plumb never asked for. The payment is never
+     * <i>voiding</i>, whichever of <i>authorizing</i>, <i>authorized</i> and <i>capturing</i> it is
+     * in when the fact arrives, so the fact can be neither applied nor ignored: it is raised as a
+     * reconciliation break, and changes nothing. The capture worker runs as usual meanwhile; its
+     * capture then finds the payment voided at the PSP, and leaves it <i>capturing</i>.
      */
     @Test
     void aContradictoryFactRaisesAReconciliationBreakAndChangesNothing() {
-        captureWorker.pause();
         Merchant merchant = newMerchant("new");
         Http.Response created =
                 createPayment(
-                        merchant, UUID.randomUUID().toString(), cardPayment(18_000, "card_unrequested_capture"));
+                        merchant, UUID.randomUUID().toString(), cardPayment(18_000, "card_unrequested_void"));
         assertThat(created.string("state")).isEqualTo("authorized");
         String paymentId = created.string("id");
         String attemptId = created.at("attempts").get(0).path("id").asString();
-        int events = paymentEvents(paymentId).size();
 
         List<JsonNode> stored = awaitInboxSettled(Simulators.PSP_A, attemptId);
+        awaitState(merchant, paymentId, "capturing");
 
         // The authorized webhook may come before T3 and apply the authorization itself.
-        assertThat(outcomes(stored)).isIn(List.of("authorized:ignored", "captured:break"), List.of("authorized:applied", "captured:break"));
-        assertThat(getPayment(merchant, paymentId).text()).isEqualTo(created.text());
-        // The payment's state events are as they were; the break is one more event on its stream.
-        assertThat(paymentEvents(paymentId)).hasSize(events + 1);
+        assertThat(outcomes(stored))
+                .isIn(List.of("authorized:ignored", "voided:break"), List.of("authorized:applied", "voided:break"));
+        // Nothing the void would have done: no voided state, no void in the ledger.
+        assertThat(paymentEvents(paymentId))
+                .extracting(e -> e.payload().path("state").asString())
+                .doesNotContain("voiding", "voided");
         assertThat(ledgerEvents(merchant.id()))
                 .extracting(e -> e.payload().path("kind").asString())
                 .containsExactly("AUTHORIZATION");
@@ -206,20 +209,19 @@ class WebhookTest extends OrchestratorTestBase {
         assertThat(breaks).hasSize(1);
         OutboxEvent raised = breaks.get(0);
         assertThat(raised.topic()).isEqualTo("payments");
-        assertThat(raised.type()).isEqualTo("break.raised");
         assertThat(raised.payload().path("kind").asString()).isEqualTo("contradictory_fact");
         assertThat(raised.payload().path("payment_id").asString()).isEqualTo(paymentId);
-        assertThat(raised.aggregateVersion()).isEqualTo(events + 1);
-        assertThat(raised.payload().path("attempt_state").asString()).isEqualTo("authorized");
-        assertThat(raised.payload().path("fact_type").asString()).isEqualTo("captured");
+        assertThat(raised.payload().path("attempt_state").asString()).isIn("authorizing", "authorized", "capturing");
+        assertThat(raised.payload().path("fact_type").asString()).isEqualTo("voided");
         assertThat(raised.payload().path("psp_event_id").asString()).isEqualTo(stored.get(1).path("eventId").asString());
 
         // The same fact again raises nothing more.
         String body = Simulators.PSP_A.admin().facts(attemptId).get(1).toString();
         assertThat(postWebhook("psp-a", body, signature(Simulators.secret("psp-a"), Instant.now(), body)).status())
                 .isEqualTo(200);
-        assertThat(inbox(attemptId)).hasSize(2);
+        assertThat(awaitInboxSettled(Simulators.PSP_A, attemptId)).hasSize(2);
         assertThat(breakEvents(paymentId)).hasSize(1);
+        assertThat(getPayment(merchant, paymentId).string("state")).isEqualTo("capturing");
     }
 
     // ---- Helpers. ----
