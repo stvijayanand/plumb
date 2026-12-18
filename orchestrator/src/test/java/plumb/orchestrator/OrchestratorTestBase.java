@@ -3,7 +3,12 @@ package plumb.orchestrator;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.URI;
+import java.time.DayOfWeek;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.temporal.TemporalAdjusters;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -49,7 +54,7 @@ abstract class OrchestratorTestBase {
         PlumbPostgres.registerProperties(registry);
         registry.add("plumb.orchestrator.clock-start", Simulators.CLOCK_START::toString);
         registry.add("plumb.orchestrator.psps.psp-a.url", Simulators.PSP_A.url()::toString);
-        registry.add("plumb.orchestrator.psps.psp-b.url", Simulators.PSP_B.url()::toString);
+        registry.add("plumb.orchestrator.psps.psp-b.url", Simulators.PSP_B_PROXY.url()::toString);
         registry.add("plumb.orchestrator.psps.psp-a.webhook-secret", () -> Simulators.secret("psp-a"));
         registry.add("plumb.orchestrator.psps.psp-b.webhook-secret", () -> Simulators.secret("psp-b"));
     }
@@ -57,7 +62,7 @@ abstract class OrchestratorTestBase {
     /** The simulators' webhooks go to this test's orchestrator. */
     @BeforeEach
     void receiveWebhooks() {
-        WebhookRelay.INSTANCE.forwardTo(URI.create("http://localhost:" + port));
+        OrchestratorRelay.INSTANCE.forwardTo(URI.create("http://localhost:" + port));
     }
 
     @LocalServerPort int port;
@@ -135,6 +140,38 @@ abstract class OrchestratorTestBase {
             value = read.get();
         }
         return value;
+    }
+
+    /** Where the orchestrator's simulated clock stands. */
+    Instant clockNow() {
+        return Instant.parse(http().get("/admin/clock").string("now"));
+    }
+
+    /** Advances the simulated clock by an ISO-8601 duration, such as {@code P8D}. */
+    Http.Response advanceClock(String by) {
+        return http().post("/admin/clock/advance", Map.of(), "{\"by\":\"%s\"}".formatted(by));
+    }
+
+    Http.Response setClock(Instant to) {
+        return http().post("/admin/clock/set", Map.of(), "{\"to\":\"%s\"}".formatted(to));
+    }
+
+    /**
+     * Sets the clock to the next Monday at 15:00 UTC, or leaves it there if it stands there
+     * already: that Monday. Every test class shares the clock, so a test that asserts business
+     * dates starts from a weekday it knows.
+     */
+    LocalDate clockToAMonday() {
+        Instant now = clockNow();
+        LocalDate monday = LocalDate.ofInstant(now, ZoneOffset.UTC).with(TemporalAdjusters.nextOrSame(DayOfWeek.MONDAY));
+        Instant at = monday.atTime(15, 0).toInstant(ZoneOffset.UTC);
+        if (at.isBefore(now)) {
+            monday = monday.plusWeeks(1);
+            at = at.plus(Duration.ofDays(7));
+        }
+        Http.Response set = setClock(at);
+        assertThat(set.status()).as(set.text()).isEqualTo(200);
+        return monday;
     }
 
     /** The payment's {@code payments} events, oldest first. */

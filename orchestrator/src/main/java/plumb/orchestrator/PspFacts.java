@@ -2,7 +2,9 @@ package plumb.orchestrator;
 
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.EnumSet;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,7 +25,8 @@ import plumb.ledger.Ledger;
  * the ledger records in the same transaction, and the payment's events follow (see {@link
  * Payments}).
  *
- * <p>So far the card happy path and void: <i>authorized</i>, <i>captured</i> and <i>voided</i>.
+ * <p>So far the card happy path, void and expiry: <i>authorized</i>, <i>captured</i>,
+ * <i>voided</i> and <i>expired</i>.
  * Other fact types, and facts for an attempt Plumb has no record of, are left unhandled: neither
  * applied nor raised, and logged.
  */
@@ -51,6 +54,13 @@ class PspFacts {
     }
 
     private static final Logger log = LoggerFactory.getLogger(PspFacts.class);
+
+    /**
+     * The states the PSP's <i>expired</i> fact moves a card payment out of: any in which the PSP
+     * still holds the authorization. In review, capture unknown and void unknown join them when
+     * their tickets add those states.
+     */
+    private static final Set<State> EXPIRES_FROM = EnumSet.of(State.AUTHORIZED, State.CAPTURING, State.VOIDING);
 
     private final Payments payments;
     private final ReconciliationBreaks breaks;
@@ -103,6 +113,15 @@ class PspFacts {
                     return Outcome.APPLIED;
                 }
                 return ignoreOrRaise(attempt, fact, State.VOIDED);
+            }
+            case PspFact.EXPIRED -> {
+                if (EXPIRES_FROM.contains(attempt.state())) {
+                    // Posts nothing: the ledger's expiry job closes the pending entry once its
+                    // grace period has passed, so an expiry is never recorded as a void.
+                    payments.transition(attempt, State.EXPIRED);
+                    return Outcome.APPLIED;
+                }
+                return ignoreOrRaise(attempt, fact, State.EXPIRED);
             }
             default -> {
                 log.warn("PSP fact type {} isn't handled yet: {}", fact.type(), fact);

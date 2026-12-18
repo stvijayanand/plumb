@@ -45,6 +45,7 @@ class CardPaymentTest extends OrchestratorTestBase {
 
     @Test
     void theLedgerShowsThePendingEntryClosedByOneCaptureWithTheTiersTermsAndBothFees() {
+        LocalDate monday = clockToAMonday();
         Merchant merchant = newMerchant("new");
         String paymentId =
                 createPayment(merchant, UUID.randomUUID().toString(), cardPayment(100_000, "card_ok"))
@@ -68,16 +69,18 @@ class CardPaymentTest extends OrchestratorTestBase {
                         "DEBIT PSP_FEE_EXPENSE platform 3000",
                         "CREDIT PSP_CLEARING psp-a 3000");
 
-        // A new merchant: T+7 business days and a 10% risk reserve. The PSP captured on Monday
-        // 4 January 2027 (its clock's start), so the capture matures on Wednesday the 13th.
+        // A new merchant: T+7 business days and a 10% risk reserve. The PSP captured on a Monday
+        // (as Monday 4 January 2027), so the capture matures on the Wednesday a week later (the
+        // 13th).
         CaptureRecord record = transactions.execute(status -> ledger.capture(paymentId).orElseThrow());
-        assertThat(record.capturedOn()).isEqualTo(LocalDate.parse("2027-01-04"));
-        assertThat(record.maturityDate()).isEqualTo(LocalDate.parse("2027-01-13"));
+        assertThat(record.capturedOn()).isEqualTo(monday);
+        assertThat(record.maturityDate()).isEqualTo(monday.plusDays(9));
         assertThat(record.reservePercentage()).isEqualByComparingTo(BigDecimal.TEN);
     }
 
     @Test
     void anEstablishedMerchantsCaptureCarriesItsTerms() {
+        LocalDate monday = clockToAMonday();
         Merchant merchant = newMerchant("established");
         String paymentId =
                 createPayment(merchant, UUID.randomUUID().toString(), cardPayment(12_345, "card_ok"))
@@ -85,8 +88,8 @@ class CardPaymentTest extends OrchestratorTestBase {
         awaitState(merchant, paymentId, "captured");
 
         CaptureRecord record = transactions.execute(status -> ledger.capture(paymentId).orElseThrow());
-        // T+2 business days from Monday, and no reserve.
-        assertThat(record.maturityDate()).isEqualTo(LocalDate.parse("2027-01-06"));
+        // T+2 business days from Monday, so Wednesday, and no reserve.
+        assertThat(record.maturityDate()).isEqualTo(monday.plusDays(2));
         assertThat(record.reservePercentage()).isEqualByComparingTo(BigDecimal.ZERO);
         // Fees round half up to the cent: 4% of $123.45 is 493.8 cents, 3% is 370.35.
         assertThat(lines(ledgerEvents(merchant.id()).get(1).payload()))

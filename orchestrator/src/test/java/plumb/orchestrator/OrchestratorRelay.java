@@ -14,15 +14,16 @@ import java.time.Duration;
 import java.util.concurrent.Executors;
 
 /**
- * Where PSP A and PSP B deliver their webhooks in tests. The simulators start once per JVM, but
- * each application context the tests start listens on a port of its own, so the simulators POST
- * here and this forwards each delivery, path, signature and body unchanged, to the orchestrator
- * that is running now, and answers with its status. With none running it answers 503, and the
- * simulator retries as it would against a receiver that is down.
+ * Where PSP A and PSP B reach the orchestrator in tests: their webhooks, and their clock owner's
+ * {@code GET /admin/clock} (ADR 0015). The simulators start once per JVM, but each application
+ * context the tests start listens on a port of its own, so the simulators call here and this
+ * forwards each request, method, path, signature and body unchanged, to the orchestrator that is
+ * running now, and answers with its status and body. With none running it answers 503, and the
+ * simulator retries as it would against an orchestrator that is down.
  */
-final class WebhookRelay {
+final class OrchestratorRelay {
 
-    static final WebhookRelay INSTANCE = new WebhookRelay();
+    static final OrchestratorRelay INSTANCE = new OrchestratorRelay();
 
     private final HttpServer server;
     private final HttpClient http =
@@ -31,8 +32,9 @@ final class WebhookRelay {
                     .connectTimeout(Duration.ofSeconds(2))
                     .build();
     private volatile URI target;
+    private volatile Duration webhookDelay = Duration.ZERO;
 
-    private WebhookRelay() {
+    private OrchestratorRelay() {
         try {
             server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         } catch (IOException e) {
@@ -48,24 +50,46 @@ final class WebhookRelay {
         return "http://localhost:" + server.getAddress().getPort() + "/webhooks/" + psp;
     }
 
+    /** The clock owner's URL a simulator pulls the time from when it starts. */
+    String clockUrl() {
+        return "http://localhost:" + server.getAddress().getPort() + "/admin/clock";
+    }
+
     /** Forwards from now on to the orchestrator at {@code orchestrator}. */
     void forwardTo(URI orchestrator) {
         target = orchestrator;
+    }
+
+    /** Holds each webhook this long before forwarding it, as a slow network would; zero turns it off. */
+    void delayWebhooks(Duration delay) {
+        webhookDelay = delay;
     }
 
     private void forward(HttpExchange exchange) throws IOException {
         try (exchange;
                 InputStream in = exchange.getRequestBody()) {
             byte[] body = in.readAllBytes();
+            if (exchange.getRequestURI().getPath().startsWith("/webhooks/") && !webhookDelay.isZero()) {
+                try {
+                    Thread.sleep(webhookDelay);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             URI to = target;
             int status;
+            byte[] answer = new byte[0];
             if (to == null) {
                 status = 503;
             } else {
                 HttpRequest.Builder request =
                         HttpRequest.newBuilder(to.resolve(exchange.getRequestURI().getPath()))
                                 .timeout(Duration.ofSeconds(10))
-                                .POST(HttpRequest.BodyPublishers.ofByteArray(body));
+                                .method(
+                                        exchange.getRequestMethod(),
+                                        "GET".equals(exchange.getRequestMethod())
+                                                ? HttpRequest.BodyPublishers.noBody()
+                                                : HttpRequest.BodyPublishers.ofByteArray(body));
                 String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
                 if (contentType != null) {
                     request.header("Content-Type", contentType);
@@ -75,7 +99,13 @@ final class WebhookRelay {
                     request.header(WebhookApi.SIGNATURE_HEADER, signature);
                 }
                 try {
-                    status = http.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
+                    HttpResponse<byte[]> response =
+                            http.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+                    status = response.statusCode();
+                    answer = response.body();
+                    response.headers()
+                            .firstValue("Content-Type")
+                            .ifPresent(type -> exchange.getResponseHeaders().set("Content-Type", type));
                 } catch (IOException e) {
                     status = 503;
                 } catch (InterruptedException e) {
@@ -83,8 +113,8 @@ final class WebhookRelay {
                     status = 503;
                 }
             }
-            // No body; closing the exchange ends the response.
-            exchange.sendResponseHeaders(status, -1);
+            exchange.sendResponseHeaders(status, answer.length == 0 ? -1 : answer.length);
+            exchange.getResponseBody().write(answer);
         }
     }
 }

@@ -1,19 +1,28 @@
 package plumb.orchestrator;
 
 import java.net.URI;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import tools.jackson.databind.JsonNode;
 
-/** A PSP simulator's admin API, as tests use it: the facts it recorded and their delivery. */
+/**
+ * A PSP simulator's admin API, as tests use it: its clock, the facts it recorded and their
+ * delivery.
+ */
 final class SimulatorAdmin {
 
     private final Http http;
 
     SimulatorAdmin(URI url) {
         this.http = new Http(url);
+    }
+
+    /** Where the simulator's clock stands. */
+    Instant clock() {
+        return Instant.parse(http.get("/admin/clock").string("now"));
     }
 
     /** The facts the simulator recorded for an attempt, in fact order. */

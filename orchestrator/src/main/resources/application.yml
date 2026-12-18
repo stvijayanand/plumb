@@ -45,9 +45,17 @@ management:
 
 plumb:
   orchestrator:
-    # The simulated clock (ADR 0015) stands still here until the clock work
-    # gives it an advance; the PSP simulators start at the same instant.
+    # The simulated clock (ADR 0015): one Postgres row, created here on a fresh
+    # database (where the PSP simulators start too), which then stands still
+    # until POST /admin/clock/advance or /set moves it.
     clock-start: 2027-01-04T15:00:00Z
+    clock:
+      # Each step pushes the new time to both simulators, retried this often
+      # until acknowledged; it waits this long for an acknowledgement, and for
+      # the PSP facts the simulators report emitting, before going on without.
+      push-retry: 1s
+      push-patience: 30s
+      fact-patience: 30s
     psps:
       psp-a:
         url: ${PSP_A_URL:http://localhost:8081}

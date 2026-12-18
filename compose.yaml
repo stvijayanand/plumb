@@ -47,6 +47,11 @@ services:
       # them (GET /admin/facts) without delivering them.
       SIMULATOR_WEBHOOK_URL: ${PSP_A_WEBHOOK_URL-http://orchestrator:8080/webhooks/psp-a}
       SIMULATOR_WEBHOOK_SECRET: whsec_dev_only_psp_a
+      # ADR 0015: the orchestrator owns simulated time. PSP A pulls it when it
+      # starts (retrying until the orchestrator is up) and is then moved only by
+      # the orchestrator's pushes. Set PSP_A_CLOCK_OWNER_URL to blank to run PSP
+      # A on its own clock, advanced through its own admin API.
+      SIMULATOR_CLOCKOWNERURL: ${PSP_A_CLOCK_OWNER_URL-http://orchestrator:8080/admin/clock}
     ports:
       - "8081:8081"
     healthcheck:
@@ -60,6 +65,7 @@ services:
       SERVER_PORT: 8082
       SIMULATOR_WEBHOOK_URL: ${PSP_B_WEBHOOK_URL-http://orchestrator:8080/webhooks/psp-b}
       SIMULATOR_WEBHOOK_SECRET: whsec_dev_only_psp_b
+      SIMULATOR_CLOCKOWNERURL: ${PSP_B_CLOCK_OWNER_URL-http://orchestrator:8080/admin/clock}
     ports:
       - "8082:8082"
     healthcheck:
@@ -68,7 +74,8 @@ services:
 
   # The payment orchestrator (#93), against Postgres and PSP A (each attempt is
   # pinned to the PSP configured for its method, PSP A by default). Both PSPs
-  # deliver their webhooks to it; until it is up they retry with backoff.
+  # deliver their webhooks to it, and take simulated time from it (ADR 0015);
+  # until it is up they retry.
   orchestrator:
     build:
       context: .
