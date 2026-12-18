@@ -31,6 +31,11 @@ record Scenario(String token, Method method, Behaviour behaviour, Operation oper
         DUPLICATE_WEBHOOKS(false),
         /** The payment's first PSP fact is held back and delivered after its second. */
         OUT_OF_ORDER_WEBHOOKS(false),
+        /**
+         * Right after authorizing, the PSP voids the authorization on its own: a void Plumb never
+         * asked for, the contradictory fact of failure-mode row 31.
+         */
+        UNREQUESTED_VOID(false),
         /** The operation is applied, then the answer is held past the client's timeout. */
         TIMEOUT_AFTER(true),
         /** The operation answers 500 having done nothing. */
@@ -65,6 +70,7 @@ record Scenario(String token, Method method, Behaviour behaviour, Operation oper
             if (method == Method.CARD) {
                 add("card_soft_decline", method, Behaviour.SOFT_DECLINE, Operation.AUTHORIZE);
                 add("card_hard_decline", method, Behaviour.HARD_DECLINE, Operation.AUTHORIZE);
+                add("card_unrequested_void", method, Behaviour.UNREQUESTED_VOID, null);
             }
             if (method == Method.ACH) {
                 for (AchReturnCode code : AchReturnCode.values()) {

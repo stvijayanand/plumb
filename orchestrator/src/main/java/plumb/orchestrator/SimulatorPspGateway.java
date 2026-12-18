@@ -5,6 +5,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -87,7 +88,7 @@ class SimulatorPspGateway implements PspGateway {
         }
         try {
             return result(response);
-        } catch (JacksonException | IllegalArgumentException | NullPointerException e) {
+        } catch (JacksonException | IllegalArgumentException | DateTimeException | NullPointerException e) {
             log.warn("Unreadable answer from {} {}: {} {}", psp, path, response.statusCode(), response.body());
             return new PspResult.Unknown("unreadable answer: " + e);
         }
@@ -121,9 +122,19 @@ class SimulatorPspGateway implements PspGateway {
         };
     }
 
-    private static PspFact fact(JsonNode fact) {
-        if (fact.isMissingNode() || fact.isNull()) {
-            throw new IllegalArgumentException("no fact in the answer");
+    /**
+     * A PSP fact as the simulator writes it, in an answer or a webhook's body.
+     *
+     * @throws IllegalArgumentException if it isn't one
+     */
+    static PspFact fact(JsonNode fact) {
+        if (!fact.isObject()) {
+            throw new IllegalArgumentException("no fact");
+        }
+        for (String required : new String[] {"psp", "eventId", "type", "attemptId", "occurredAt"}) {
+            if (!fact.path(required).isString() || fact.path(required).asString().isBlank()) {
+                throw new IllegalArgumentException("the fact has no " + required);
+            }
         }
         return new PspFact(
                 fact.path("psp").asString(),

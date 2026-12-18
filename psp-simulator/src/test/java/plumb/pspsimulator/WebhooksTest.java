@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import plumb.pspsimulator.SimulatorInstance.Response;
 import plumb.pspsimulator.WebhookReceiver.Delivery;
 import tools.jackson.databind.JsonNode;
 
@@ -114,6 +115,21 @@ class WebhooksTest extends SharedSimulatorTest {
         assertThat(receiver.awaitAcknowledged(attempt, 2))
                 .extracting(Delivery::type)
                 .containsExactly("captured", "authorized");
+    }
+
+    @Test
+    void theUnrequestedVoidScenarioVoidsOnItsOwnRightAfterAuthorizing() {
+        String attempt = attempt();
+        Response authorized = psp.authorize(attempt, 10_000, "card_unrequested_void");
+
+        // The answer reports the authorization Plumb asked for; a void it never asked for follows.
+        assertThat(authorized.status()).isEqualTo(200);
+        assertThat(authorized.text("fact", "type")).isEqualTo("authorized");
+        List<Delivery> deliveries = receiver.awaitAcknowledged(attempt, 2);
+        assertThat(deliveries).extracting(Delivery::type).containsExactly("authorized", "voided");
+        assertThat(psp.payment(attempt).text("payment", "state")).isEqualTo("voided");
+        // A capture Plumb then sends finds the payment voided.
+        assertThat(psp.capture(attempt, 10_000).text("reason")).isEqualTo("payment_voided");
     }
 
     @Test

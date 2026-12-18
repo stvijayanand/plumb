@@ -11,7 +11,8 @@ import plumb.pspsimulator.PspSimulatorApplication;
 /**
  * PSP A and PSP B, two PSP simulator instances started in the test JVM on random ports, once per
  * JVM and shared by every test class. Tests reach them only over HTTP: as the orchestrator does,
- * and through their admin API.
+ * and through their admin API. They deliver their webhooks to the orchestrator under test over
+ * real HTTP, through {@link WebhookRelay}.
  */
 final class Simulators {
 
@@ -22,6 +23,11 @@ final class Simulators {
     static final Simulator PSP_B = start("psp-b");
 
     private Simulators() {}
+
+    /** The instance's webhook signing secret, which the orchestrator is configured with too. */
+    static String secret(String name) {
+        return "whsec_test_only_" + name;
+    }
 
     /** One running instance. */
     record Simulator(String name, URI url, SimulatorAdmin admin) {}
@@ -41,10 +47,15 @@ final class Simulators {
                                                         + FlywayAutoConfiguration.class.getName(),
                                                 "--simulator.name=" + name,
                                                 "--simulator.clock-start=" + CLOCK_START,
-                                                // Webhook delivery comes with the inbox: facts
-                                                // are recorded, not delivered.
-                                                "--simulator.webhook.url=",
-                                                "--simulator.webhook.secret=whsec_test_only_" + name)
+                                                // Delivered to the orchestrator under test,
+                                                // through the relay, and retried quickly while
+                                                // none is running.
+                                                "--simulator.webhook.url="
+                                                        + WebhookRelay.INSTANCE.webhookUrl(name),
+                                                "--simulator.webhook.secret=" + secret(name),
+                                                "--simulator.webhook.max-deliveries=100",
+                                                "--simulator.webhook.initial-backoff=100ms",
+                                                "--simulator.webhook.max-backoff=1s")
                                         .toArray(String[]::new));
         URI url =
                 URI.create(

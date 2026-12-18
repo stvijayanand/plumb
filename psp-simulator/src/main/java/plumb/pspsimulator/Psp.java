@@ -217,7 +217,14 @@ final class Psp {
                         p.dueAt = clock.instant().plus(properties.stepUpTimeout());
                         return Reply.of(202, new PaymentAnswer(psp, view(p), null, AUTHENTICATE_PAYER));
                     }
-                    return paymentAnswer(200, p, authorizeNow(p));
+                    Fact authorized = authorizeNow(p);
+                    if (p.scenario.behaviour() == Behaviour.UNREQUESTED_VOID) {
+                        // The answer still reports the authorization; the void follows as a fact.
+                        p.state = PaymentState.VOIDED;
+                        p.dueAt = null;
+                        emit(p, null, FactType.VOIDED, p.amount);
+                    }
+                    return paymentAnswer(200, p, authorized);
                 }
             }
         });

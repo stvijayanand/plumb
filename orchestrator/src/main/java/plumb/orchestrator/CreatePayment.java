@@ -140,8 +140,10 @@ class CreatePayment {
                         : Optional.empty();
 
         // T3: apply the PSP's answer and save the response, built from the payment as it stands:
-        // 201 once it is authorized, else 202 with the payment still in flight. If a request that
-        // took the key over saved first, its response is the one saved, and the one answered.
+        // 201 once it is authorized, else 202 with the payment still in flight. A webhook that
+        // brought the same fact first has applied it already, and T3 ignores it (row 21). If a
+        // request that took the key over saved first, its response is the one saved, and the one
+        // answered.
         return transactions.execute(
                 status -> {
                     result.ifPresent(

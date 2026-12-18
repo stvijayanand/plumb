@@ -15,21 +15,45 @@ import plumb.ledger.Ledger;
 
 /**
  * The apply-PSP-fact function (failure-mode rule 1): the only code that changes a payment or
- * attempt in response to a PSP fact. It locks the payment's row, then applies the fact if a
- * transition exists, or ignores it if the attempt has already been through the state the fact
- * implies, so a duplicate is harmless. What it applies, the ledger records in the same
- * transaction, and the payment's events follow (see {@link Payments}).
+ * attempt in response to a PSP fact, whether the fact came in a PSP call's answer (a request's T3,
+ * the capture worker) or by webhook (the {@link InboxWorker}), and later from the sweeper. It locks
+ * the payment's row, which serialises them all, then applies the fact if a transition exists,
+ * ignores it if the attempt has already been through the state the fact implies (a duplicate, or
+ * out of order), and otherwise raises a reconciliation break and changes nothing. What it applies,
+ * the ledger records in the same transaction, and the payment's events follow (see {@link
+ * Payments}).
  *
- * <p>So far the card happy path and void: <i>authorized</i>, <i>captured</i> and <i>voided</i>. A fact that contradicts the
- * payment's history will be raised as a reconciliation break; until then it is logged and left.
+ * <p>So far the card happy path and void: <i>authorized</i>, <i>captured</i> and <i>voided</i>.
+ * Other fact types, and facts for an attempt Plumb has no record of, are left unhandled: neither
+ * applied nor raised, and logged.
  */
 @Component
 @Transactional(propagation = Propagation.MANDATORY)
 class PspFacts {
 
+    /** What applying a fact did. */
+    enum Outcome {
+        APPLIED,
+        /** The attempt has already been through the state the fact implies: nothing changed. */
+        IGNORED,
+        /** Raised as a reconciliation break: nothing changed. */
+        BREAK,
+        /** A fact type no transition handles yet, or an unknown attempt: nothing changed. */
+        UNHANDLED;
+
+        String wireName() {
+            return name().toLowerCase();
+        }
+
+        static Outcome fromWireName(String name) {
+            return valueOf(name.toUpperCase());
+        }
+    }
+
     private static final Logger log = LoggerFactory.getLogger(PspFacts.class);
 
     private final Payments payments;
+    private final ReconciliationBreaks breaks;
     private final Ledger ledger;
     private final Merchants merchants;
     private final Fees fees;
@@ -37,22 +61,24 @@ class PspFacts {
 
     PspFacts(
             Payments payments,
+            ReconciliationBreaks breaks,
             Ledger ledger,
             Merchants merchants,
             Fees fees,
             OrchestratorProperties properties) {
         this.payments = payments;
+        this.breaks = breaks;
         this.ledger = ledger;
         this.merchants = merchants;
         this.fees = fees;
         this.properties = properties;
     }
 
-    void apply(PspFact fact) {
+    Outcome apply(PspFact fact) {
         Optional<Payments.Attempt> found = payments.lockByAttempt(attemptId(fact));
         if (found.isEmpty()) {
             log.warn("PSP fact {} {} is for an attempt Plumb doesn't know", fact.psp(), fact.eventId());
-            return;
+            return Outcome.UNHANDLED;
         }
         Payments.Attempt attempt = found.get();
         Payments.Payment payment = payments.payment(attempt.paymentId()).orElseThrow();
@@ -60,25 +86,28 @@ class PspFacts {
             case PspFact.AUTHORIZED -> {
                 if (attempt.state() == State.AUTHORIZING) {
                     authorized(payment, attempt, fact);
-                } else {
-                    ignoreOrLeave(attempt, fact, State.AUTHORIZED);
+                    return Outcome.APPLIED;
                 }
+                return ignoreOrRaise(attempt, fact, State.AUTHORIZED);
             }
             case PspFact.CAPTURED -> {
                 if (attempt.state() == State.CAPTURING) {
                     captured(payment, attempt, fact);
-                } else {
-                    ignoreOrLeave(attempt, fact, State.CAPTURED);
+                    return Outcome.APPLIED;
                 }
+                return ignoreOrRaise(attempt, fact, State.CAPTURED);
             }
             case PspFact.VOIDED -> {
                 if (attempt.state() == State.VOIDING) {
                     voided(payment, attempt);
-                } else {
-                    ignoreOrLeave(attempt, fact, State.VOIDED);
+                    return Outcome.APPLIED;
                 }
+                return ignoreOrRaise(attempt, fact, State.VOIDED);
             }
-            default -> log.warn("PSP fact type {} isn't handled yet: {}", fact.type(), fact);
+            default -> {
+                log.warn("PSP fact type {} isn't handled yet: {}", fact.type(), fact);
+                return Outcome.UNHANDLED;
+            }
         }
     }
 
@@ -119,18 +148,13 @@ class PspFacts {
         payments.recordAtCommit(() -> ledger.recordVoid(payment.id().toString()));
     }
 
-    private static void ignoreOrLeave(Payments.Attempt attempt, PspFact fact, State implied) {
+    private Outcome ignoreOrRaise(Payments.Attempt attempt, PspFact fact, State implied) {
         if (attempt.state().hasBeenThrough(implied)) {
             log.debug("Ignoring PSP fact {} {}: attempt {} is already {}", fact.psp(), fact.eventId(), attempt.id(), attempt.state());
-        } else {
-            log.warn(
-                    "PSP fact {} {} ({}) doesn't fit attempt {} in {}; left for reconciliation",
-                    fact.psp(),
-                    fact.eventId(),
-                    fact.type(),
-                    attempt.id(),
-                    attempt.state());
+            return Outcome.IGNORED;
         }
+        breaks.raise(ReconciliationBreaks.CONTRADICTORY_FACT, fact, attempt);
+        return Outcome.BREAK;
     }
 
     private static UUID attemptId(PspFact fact) {

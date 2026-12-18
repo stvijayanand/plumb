@@ -1,15 +1,20 @@
 package plumb.orchestrator;
 
+import java.time.Instant;
+import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
  * The admin API, for development only and unauthenticated, like the simulator's (spec #91).
- * Merchants for now; the simulated clock and analyst decisions come later.
+ * Merchants, and what the PSP fact inbox holds; the simulated clock and analyst decisions come
+ * later.
  */
 @RestController
 @RequestMapping("/admin")
@@ -17,10 +22,44 @@ class AdminApi {
 
     record CreateMerchant(String merchantId, String tier, String apiKey) {}
 
-    private final Merchants merchants;
+    /** A stored PSP fact as the admin API shows it, with how it was applied, if it has been. */
+    record InboxFact(
+            String psp,
+            String eventId,
+            String type,
+            String attemptId,
+            Instant receivedAt,
+            String outcome) {}
 
-    AdminApi(Merchants merchants) {
+    private final Merchants merchants;
+    private final Inbox inbox;
+
+    AdminApi(Merchants merchants, Inbox inbox) {
         this.merchants = merchants;
+        this.inbox = inbox;
+    }
+
+    /**
+     * The PSP facts the inbox holds for an attempt, in the order they came, each with its outcome
+     * ({@code applied}, {@code ignored}, {@code break}, {@code unhandled}) or null while it waits.
+     */
+    @GetMapping("/inbox")
+    Map<String, Object> inbox(@RequestParam String attemptId) {
+        return Map.of(
+                "facts",
+                inbox.facts(attemptId).stream()
+                        .map(
+                                stored ->
+                                        new InboxFact(
+                                                stored.fact().psp(),
+                                                stored.fact().eventId(),
+                                                stored.fact().type(),
+                                                stored.fact().attemptId(),
+                                                stored.receivedAt(),
+                                                stored.outcome()
+                                                        .map(PspFacts.Outcome::wireName)
+                                                        .orElse(null)))
+                        .toList());
     }
 
     /**
