@@ -52,9 +52,12 @@ plumb:
       psp-a:
         url: ${PSP_A_URL:http://localhost:8081}
         authorization-expiry: 7d
+        # Dev-only; Docker Compose gives the simulator the same one.
+        webhook-secret: ${PSP_A_WEBHOOK_SECRET:whsec_dev_only_psp_a}
       psp-b:
         url: ${PSP_B_URL:http://localhost:8082}
         authorization-expiry: 7d
+        webhook-secret: ${PSP_B_WEBHOOK_SECRET:whsec_dev_only_psp_b}
     # Each attempt is pinned to the PSP configured for its method.
     routing:
       card: psp-a
@@ -62,6 +65,10 @@ plumb:
     psp-timeout: 10s
     capture-worker:
       interval: 1s
+    inbox-worker:
+      interval: 1s
+    # A webhook signed further than this from now (wall clock) is rejected as a replay.
+    webhook-tolerance: 5m
     idempotency:
       # ADR 0007: the lock outlasts the risk budget plus the PSP timeout, and
       # records are kept 7 days. Both on the wall clock.

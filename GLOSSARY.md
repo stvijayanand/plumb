@@ -144,6 +144,10 @@ _Avoid_: Processor, acquirer, gateway
 Something the PSP reports as having already happened, by webhook or in answer to a status query. A fact is applied, ignored or raised as a reconciliation break, never rejected.
 _Avoid_: PSP event (when meaning the fact itself), callback, notification
 
+**Reconciliation break**:
+A PSP fact or bank fact that contradicts what the platform knows, so it can be neither applied nor ignored. Nothing changes; it is recorded for a person to investigate.
+_Avoid_: Mismatch, exception, discrepancy (when meaning the recorded break)
+
 **Unknown outcome**:
 The result of a PSP call whose effect the platform can't know, such as a timeout. It is resolved only by a PSP fact, a "no record" answer from the PSP, or resending with the same key.
 _Avoid_: Failed call, error, indeterminate

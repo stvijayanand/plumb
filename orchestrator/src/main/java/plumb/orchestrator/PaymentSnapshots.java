@@ -1,5 +1,6 @@
 package plumb.orchestrator;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -77,6 +78,40 @@ final class PaymentSnapshots {
             PaymentAmounts amounts,
             List<AttemptView> attempts,
             long version) {}
+
+    /** A {@code break.raised} event's payload: the break, and the fact it was raised for. */
+    record BreakRaised(
+            UUID breakId,
+            String kind,
+            UUID paymentId,
+            String merchantId,
+            UUID attemptId,
+            String attemptState,
+            String psp,
+            String pspEventId,
+            String factType,
+            long factAmount,
+            Instant factOccurredAt,
+            Instant raisedAt,
+            long version) {}
+
+    static BreakRaised breakRaised(
+            Payments.Payment payment, PaymentChanges.RaisedBreak raised, long version) {
+        return new BreakRaised(
+                raised.breakId(),
+                raised.kind(),
+                payment.id(),
+                payment.merchantId(),
+                raised.attempt().id(),
+                raised.attempt().state().wireName(),
+                raised.fact().psp(),
+                raised.fact().eventId(),
+                raised.fact().type(),
+                raised.fact().amount(),
+                raised.fact().occurredAt(),
+                raised.raisedAt(),
+                version);
+    }
 
     static AttemptUpdated attempt(
             Payments.Payment payment,

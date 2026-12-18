@@ -37,7 +37,7 @@ Each instance is configured under `simulator.*` (defaults in [`psp-simulator.yml
 | `simulator.hang` | | `30s` | How long a timeout or in-flight scenario holds the call; longer than any client timeout |
 | `simulator.retry-after` | | `1s` | The `Retry-After` of a 429 |
 
-In Compose, `PSP_A_WEBHOOK_URL` and `PSP_B_WEBHOOK_URL` set the webhook URLs; a receiver on the host is `http://host.docker.internal:<port>/...`. If the image build fails with `PKIX path building failed`, see [`infra/docker/extra-ca/`](../infra/docker/extra-ca/README.md). Health is at `GET /actuator/health`.
+In Compose, both instances deliver to the orchestrator's webhook intake (`http://orchestrator:8080/webhooks/psp-a` and `.../psp-b`). `PSP_A_WEBHOOK_URL` and `PSP_B_WEBHOOK_URL` override them; a receiver on the host is `http://host.docker.internal:<port>/...`, and a blank value records facts without delivering them. If the image build fails with `PKIX path building failed`, see [`infra/docker/extra-ca/`](../infra/docker/extra-ca/README.md). Health is at `GET /actuator/health`.
 
 ## PSP API
 
@@ -175,6 +175,7 @@ Token strings are an API: once published, they don't change meaning. In code the
 | `card_hard_decline` | Authorize answers 402 hard, `do_not_honor`; the payment is `declined` |
 | `card_duplicate_webhooks` | Every fact for the payment is delivered twice with the same event id |
 | `card_out_of_order_webhooks` | The payment's first fact is held until its second, then both are delivered newest first (*captured* before *authorized*). A held fact is also released when the clock next moves, so a payment with only one fact still delivers it |
+| `card_unrequested_capture` | The contradiction scenario (design doc section 11, row 31): authorize answers 200 *authorized* as usual, then the PSP captures the payment in full on its own and emits *captured*, a capture Plumb never asked for. A capture sent after that is `already_captured` |
 | `card_timeout_after_<op>` | `<op>` is applied, stored and its fact emitted, then the answer is held for `hang`: the client times out |
 | `card_5xx_without_effect_on_<op>` | `<op>` answers 500 having done nothing; nothing is stored |
 | `card_5xx_with_effect_on_<op>` | `<op>` is applied, stored and its fact emitted, then answers 500; a query shows the applied state |

@@ -2,10 +2,12 @@ package plumb.orchestrator;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import tools.jackson.databind.JsonNode;
 
-/** A PSP simulator's admin API, as tests use it: the facts it recorded. */
+/** A PSP simulator's admin API, as tests use it: the facts it recorded and their delivery. */
 final class SimulatorAdmin {
 
     private final Http http;
@@ -24,6 +26,31 @@ final class SimulatorAdmin {
             }
         }
         return facts;
+    }
+
+    /** How each of the attempt's facts' webhook delivery stands, by event id, in fact order. */
+    Map<String, String> deliveries(String attemptId) {
+        Map<String, String> deliveries = new LinkedHashMap<>();
+        for (JsonNode recorded : http.get("/admin/facts").body().path("facts")) {
+            JsonNode fact = recorded.path("fact");
+            if (attemptId.equals(fact.path("attemptId").asString())) {
+                deliveries.put(fact.path("eventId").asString(), recorded.path("delivery").asString());
+            }
+        }
+        return deliveries;
+    }
+
+    /** Sets the simulator's chaos profile (psp-simulator/README.md, Chaos). */
+    void chaos(String profile) {
+        Http.Response response = http.put("/admin/chaos", profile);
+        if (response.status() != 200) {
+            throw new IllegalStateException("chaos profile refused: " + response.text());
+        }
+    }
+
+    /** Turns chaos off. */
+    void clearChaos() {
+        http.delete("/admin/chaos");
     }
 
     /** The types of the attempt's facts, in fact order. */

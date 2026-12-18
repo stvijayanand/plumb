@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import plumb.pspsimulator.SimulatorInstance.Response;
 import plumb.pspsimulator.WebhookReceiver.Delivery;
 import tools.jackson.databind.JsonNode;
 
@@ -114,6 +115,22 @@ class WebhooksTest extends SharedSimulatorTest {
         assertThat(receiver.awaitAcknowledged(attempt, 2))
                 .extracting(Delivery::type)
                 .containsExactly("captured", "authorized");
+    }
+
+    @Test
+    void theUnrequestedCaptureScenarioCapturesOnItsOwnRightAfterAuthorizing() {
+        String attempt = attempt();
+        Response authorized = psp.authorize(attempt, 10_000, "card_unrequested_capture");
+
+        // The answer reports the authorization Plumb asked for; a capture it never asked for follows.
+        assertThat(authorized.status()).isEqualTo(200);
+        assertThat(authorized.text("fact", "type")).isEqualTo("authorized");
+        List<Delivery> deliveries = receiver.awaitAcknowledged(attempt, 2);
+        assertThat(deliveries).extracting(Delivery::type).containsExactly("authorized", "captured");
+        assertThat(deliveries.get(1).fact().path("capturedAmount").asLong()).isEqualTo(10_000);
+        assertThat(psp.payment(attempt).text("payment", "state")).isEqualTo("captured");
+        // A capture Plumb then sends finds the payment already captured.
+        assertThat(psp.capture(attempt, 10_000).text("reason")).isEqualTo("already_captured");
     }
 
     @Test

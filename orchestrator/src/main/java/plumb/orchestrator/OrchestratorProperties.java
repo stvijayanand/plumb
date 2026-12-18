@@ -17,6 +17,9 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param routing the PSP each method's attempts are pinned to
  * @param pspTimeout how long a PSP call waits for its answer before its outcome is unknown
  * @param captureWorker the capture worker's polling
+ * @param inboxWorker the inbox worker's polling
+ * @param webhookTolerance how far a webhook signature's timestamp may be from now, either way, on
+ *     the wall clock: an older signature is a replay and is rejected
  * @param idempotency the API idempotency records' upkeep
  * @param fees the platform and PSP fee schedules
  */
@@ -27,6 +30,8 @@ record OrchestratorProperties(
         Map<Method, String> routing,
         @DefaultValue("10s") Duration pspTimeout,
         CaptureWorker captureWorker,
+        @DefaultValue InboxWorker inboxWorker,
+        @DefaultValue("5m") Duration webhookTolerance,
         @DefaultValue Idempotency idempotency,
         Fees fees) {
 
@@ -50,6 +55,11 @@ record OrchestratorProperties(
         return routing.get(method);
     }
 
+    /** Whether a PSP of this name is configured. */
+    boolean hasPsp(String name) {
+        return psps.containsKey(name);
+    }
+
     Psp psp(String name) {
         Psp psp = psps.get(name);
         if (psp == null) {
@@ -64,15 +74,21 @@ record OrchestratorProperties(
      * @param url its API's base URL
      * @param authorizationExpiry how long its card authorizations last, which the pending entry's
      *     expiry is counted from
+     * @param webhookSecret the secret its webhooks are signed with (HMAC-SHA256)
      */
-    record Psp(URI url, @DefaultValue("7d") Duration authorizationExpiry) {
+    record Psp(URI url, @DefaultValue("7d") Duration authorizationExpiry, String webhookSecret) {
 
         Psp {
             Objects.requireNonNull(url, "url");
+            if (webhookSecret == null || webhookSecret.isBlank()) {
+                throw new IllegalArgumentException("each PSP needs a webhook-secret");
+            }
         }
     }
 
     record CaptureWorker(@DefaultValue("1s") Duration interval) {}
+
+    record InboxWorker(@DefaultValue("1s") Duration interval) {}
 
     /**
      * API idempotency records (ADR 0007).

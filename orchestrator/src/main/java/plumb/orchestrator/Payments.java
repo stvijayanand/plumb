@@ -85,6 +85,14 @@ class Payments {
         changes().ledgerRecordings.add(ledgerRecording);
     }
 
+    /**
+     * Publishes a reconciliation break raised against the payment as a {@code break.raised} event,
+     * with the payment's other events at commit. The payment itself doesn't change.
+     */
+    void breakRaised(UUID paymentId, PaymentChanges.RaisedBreak raised) {
+        changes().raisedBreak(paymentId, raised);
+    }
+
     /** The transaction's changes, registered to be written when it commits. */
     private PaymentChanges changes() {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -115,7 +123,10 @@ class Payments {
         List<NewEvent> events = new ArrayList<>();
         changes.payments.forEach(
                 (paymentId, changed) -> {
-                    int count = changed.attempts.size() + (changed.payment == null ? 0 : 1);
+                    int count =
+                            changed.attempts.size()
+                                    + (changed.payment == null ? 0 : 1)
+                                    + changed.breaks.size();
                     long version = raiseVersion(paymentId, count) - count;
                     Payment payment = payment(paymentId).orElseThrow();
                     List<Attempt> attempts = attempts(paymentId);
@@ -141,6 +152,15 @@ class Payments {
                                         version,
                                         "payment.updated",
                                         PaymentSnapshots.payment(payment, attempts, changed.payment, version)));
+                    }
+                    for (PaymentChanges.RaisedBreak raised : changed.breaks) {
+                        version++;
+                        events.add(
+                                event(
+                                        paymentId,
+                                        version,
+                                        "break.raised",
+                                        PaymentSnapshots.breakRaised(payment, raised, version)));
                     }
                 });
         changes.ledgerRecordings.forEach(Runnable::run);

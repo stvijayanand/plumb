@@ -5,7 +5,7 @@ import java.util.Objects;
 
 /**
  * A PSP fact: something that has already happened to a payment at the PSP, from a call's answer
- * (or, later, a webhook). Never called an event (glossary).
+ * or a webhook. Never called an event (glossary).
  *
  * @param psp the PSP that reported it
  * @param eventId the PSP's id for it, unique per PSP

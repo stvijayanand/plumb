@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
+import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -38,6 +39,7 @@ import plumb.testsupport.PlumbPostgres;
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
             "plumb.orchestrator.capture-worker.interval=50ms",
+            "plumb.orchestrator.inbox-worker.interval=50ms",
             "plumb.orchestrator.psp-timeout=5s"
         })
 abstract class OrchestratorTestBase {
@@ -48,6 +50,14 @@ abstract class OrchestratorTestBase {
         registry.add("plumb.orchestrator.clock-start", Simulators.CLOCK_START::toString);
         registry.add("plumb.orchestrator.psps.psp-a.url", Simulators.PSP_A.url()::toString);
         registry.add("plumb.orchestrator.psps.psp-b.url", Simulators.PSP_B.url()::toString);
+        registry.add("plumb.orchestrator.psps.psp-a.webhook-secret", () -> Simulators.secret("psp-a"));
+        registry.add("plumb.orchestrator.psps.psp-b.webhook-secret", () -> Simulators.secret("psp-b"));
+    }
+
+    /** The simulators' webhooks go to this test's orchestrator. */
+    @BeforeEach
+    void receiveWebhooks() {
+        WebhookRelay.INSTANCE.forwardTo(URI.create("http://localhost:" + port));
     }
 
     @LocalServerPort int port;

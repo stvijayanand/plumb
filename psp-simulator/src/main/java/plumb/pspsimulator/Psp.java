@@ -217,7 +217,15 @@ final class Psp {
                         p.dueAt = clock.instant().plus(properties.stepUpTimeout());
                         return Reply.of(202, new PaymentAnswer(psp, view(p), null, AUTHENTICATE_PAYER));
                     }
-                    return paymentAnswer(200, p, authorizeNow(p));
+                    Fact authorized = authorizeNow(p);
+                    if (p.scenario.behaviour() == Behaviour.UNREQUESTED_CAPTURE) {
+                        // The answer still reports the authorization; the capture follows as a fact.
+                        p.state = PaymentState.CAPTURED;
+                        p.captured = p.amount;
+                        p.dueAt = null;
+                        emit(p, null, FactType.CAPTURED, p.captured);
+                    }
+                    return paymentAnswer(200, p, authorized);
                 }
             }
         });

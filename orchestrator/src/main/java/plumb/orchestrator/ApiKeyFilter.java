@@ -17,7 +17,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Authenticates merchant-facing requests by API key, {@code Authorization: Bearer <key>}: the
  * request's merchant comes from the key, never from its body. A missing or unknown key is a 401.
- * The admin API and health are not merchant-facing.
+ * The admin API, health and PSP webhooks (signed by the PSP instead) are not merchant-facing.
  */
 @Component
 class ApiKeyFilter extends OncePerRequestFilter {
@@ -40,7 +40,9 @@ class ApiKeyFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI();
-        return path.startsWith("/admin/") || path.startsWith("/actuator/");
+        return path.startsWith("/admin/")
+                || path.startsWith("/actuator/")
+                || path.startsWith("/webhooks/");
     }
 
     @Override
