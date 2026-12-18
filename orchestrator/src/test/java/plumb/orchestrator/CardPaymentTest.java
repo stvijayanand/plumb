@@ -98,7 +98,7 @@ class CardPaymentTest extends OrchestratorTestBase {
 
     @Test
     void anAuthorizeThatEndsInAnythingButAnAuthorizationIsNeverAnsweredAsCreated() {
-        // Declines are handled by a later ticket; until then the payment stays in flight.
+        // PSP declines come with #103; until then the payment stays in flight.
         Merchant merchant = newMerchant("new");
         String key = UUID.randomUUID().toString();
         String body = cardPayment(5_000, "card_hard_decline");

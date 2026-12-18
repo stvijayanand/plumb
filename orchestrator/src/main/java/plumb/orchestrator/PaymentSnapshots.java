@@ -23,7 +23,8 @@ final class PaymentSnapshots {
         }
     }
 
-    record RiskOutcome(String value, boolean fallback, String ruleSet, String fallbackPolicy) {
+    /** {@code reason} says why a fallback was used; it is null for a risk decision. */
+    record RiskOutcome(String value, boolean fallback, String ruleSet, String fallbackPolicy, String reason) {
 
         static RiskOutcome of(Payments.Attempt attempt) {
             return attempt.riskOutcome()
@@ -33,7 +34,8 @@ final class PaymentSnapshots {
                                             o.value().wireName(),
                                             o.fallback(),
                                             o.ruleSet(),
-                                            o.fallbackPolicy()))
+                                            o.fallbackPolicy(),
+                                            o.reason()))
                     .orElse(null);
         }
     }
@@ -63,6 +65,8 @@ final class PaymentSnapshots {
             String pspReference,
             RiskOutcome riskOutcome,
             AttemptAmounts amounts,
+            boolean counted,
+            String uncountedReason,
             long version) {}
 
     /** A {@code payment.updated} event's payload. */
@@ -128,6 +132,8 @@ final class PaymentSnapshots {
                 attempt.pspReference().orElse(null),
                 RiskOutcome.of(attempt),
                 new AttemptAmounts(attempt.authorizedAmount(), attempt.capturedAmount()),
+                attempt.counted(),
+                attempt.uncountedReason().orElse(null),
                 version);
     }
 
@@ -158,7 +164,9 @@ final class PaymentSnapshots {
             String state,
             String psp,
             RiskOutcome riskOutcome,
-            AttemptAmounts amounts) {
+            AttemptAmounts amounts,
+            boolean counted,
+            String uncountedReason) {
 
         static AttemptView of(Payments.Attempt attempt) {
             return new AttemptView(
@@ -167,7 +175,9 @@ final class PaymentSnapshots {
                     attempt.state().wireName(),
                     attempt.psp(),
                     RiskOutcome.of(attempt),
-                    new AttemptAmounts(attempt.authorizedAmount(), attempt.capturedAmount()));
+                    new AttemptAmounts(attempt.authorizedAmount(), attempt.capturedAmount()),
+                    attempt.counted(),
+                    attempt.uncountedReason().orElse(null));
         }
     }
 

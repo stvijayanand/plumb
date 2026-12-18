@@ -82,6 +82,19 @@ plumb:
       # records are kept 7 days. Both on the wall clock.
       lock-duration: 30s
       purge-interval: 1h
+    # The risk call (ADRs 0010 and 0012): wait this long for a decision, never
+    # retry, and apply the fallback policy without one. The breaker opens after
+    # this many failures in a row and probes again after open-for. The policy's
+    # version is recorded with every fallback: give a changed policy a new one.
+    risk:
+      deadline: 100ms
+      circuit-breaker:
+        failure-threshold: 5
+        open-for: 10s
+      fallback-policy:
+        version: fallback-v1
+        # $5,000, in cents.
+        ach-cap: 500000
     # Percentages of the captured amount, rounded half up to the cent. A method
     # or PSP not listed gets the design doc's worked example: 4% and 3%.
     fees:

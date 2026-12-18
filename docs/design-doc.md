@@ -303,7 +303,8 @@ Decided in [Payment state machine for card and ACH](https://github.com/stvijayan
 - **One payment record, two transition tables** (card and ACH), sharing state names where the meaning matches. ACH has no *authorized* state and no pending entry: submit is authorize and capture in one ([ACH research](https://github.com/stvijayanand/plumb/blob/research/ach-returns/docs/research/ach-returns.md)).
 - **Commands vs PSP facts.** Commands (from Plumb, the risk service, an analyst or the payer) are **rejected** when illegal and nothing changes. PSP facts can't be rejected, because the money already moved. A fact is **applied** if a transition exists, **ignored** if the attempt has already been through the state it implies (duplicates, out-of-order webhooks), and otherwise raised as a **reconciliation break**: nothing changes and a person investigates.
 - **Every PSP call has an unknown-outcome twin**, entered on timeout. It resolves only through a PSP fact, a "no record" answer (back to the in-flight state), or a resend with the **same** PSP idempotency key. A new key is always rejected.
-- **Attempts.** A retry is a new attempt on the same payment, up to 3. Each attempt is scored afresh and gets its own PSP keys. Card soft declines are tried again, hard declines fail. ACH R01 gets Nacha's two reinitiations; R02 and unauthorized codes fail, and a revoked mandate blocks another attempt. Attempts rejected as `risk_unavailable` or `psp_unavailable` don't count toward the cap.
+- **Attempts.** A retry is a new attempt on the same payment, up to 3. Each attempt is scored afresh and gets its own PSP keys. Card soft declines are tried again, hard declines fail. ACH R01 gets Nacha's two reinitiations; R02 and unauthorized codes fail, and a revoked mandate blocks another attempt.
+- **Uncounted attempts.** An attempt ended `RISK_UNAVAILABLE` (the fallback rejected it) or `PSP_UNAVAILABLE` (both PSP circuits open) made no PSP call. It closes *declined* as uncounted, doesn't count toward the cap, and the payment stays in *created*. The reply is a retryable 503 (`risk_unavailable` or `psp_unavailable`, with the payment id) that isn't saved, and the idempotency lock is released. A retry with the same key takes the key over and opens the next attempt on the same payment, scored afresh. A payment left in *created* this way with no retry for 7 days is canceled by the sweeper. The sweeper resumes only payments with an open attempt.
 - **Refunds are separate records** (requested → succeeded or failed; a succeeded refund can still fail later), allowed from *captured* or *succeeded*. Card refunds may be partial; ACH refunds are full and once only. A refund posts when the PSP confirms it. Likewise, a payer ACH return is of the whole debit and happens at most once per payment.
 - **Settlement is an amount on the payment, not a state.** Settling more than was captured is a reconciliation break.
 - **ACH *succeeded* is not final.** A return moves the payment to *returned* and posts like a refund; an unauthorized code also revokes the mandate. So does an unauthorized code on a *debit failed*. A mandate is the payer's authorization to one merchant, so it is revoked for that merchant and bank account token only.
@@ -661,10 +662,6 @@ $$\text{Cost}(t) = \sum_{\text{missed fraud}} (\text{amount} + \text{chargeback 
 ## 15. Open questions
 
 Nothing here blocks Phase 2's ledger and core work, except where marked. Each is settled when its phase forces it, by `/to-spec` or a new ADR.
-
-### Ledger (settle before Phase 2 coding)
-
-- **Which payment state an uncounted attempt leaves** (`risk_unavailable`, `psp_unavailable`), and how the next attempt re-enters the state machine.
 
 ### Payer risk, model and features (Phases 3–4)
 

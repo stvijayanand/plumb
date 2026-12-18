@@ -47,11 +47,32 @@ class Payments {
 
     /**
      * The risk outcome committed for an attempt (T2), which never changes after: the risk
-     * decision, which names its rule set, or the fallback, which names its fallback policy.
+     * decision, which names its rule set, or the fallback, which names its fallback policy and why
+     * it was used.
      *
      * @param value approve, decline, review or step up
+     * @param reason why the fallback was used ({@code RISK_TIMEOUT}, {@code RISK_ERROR}, {@code
+     *     RISK_CIRCUIT_OPEN}); null for a risk decision
      */
-    record RiskOutcome(RiskDecision value, boolean fallback, String ruleSet, String fallbackPolicy) {}
+    record RiskOutcome(
+            RiskDecision value, boolean fallback, String ruleSet, String fallbackPolicy, String reason) {
+
+        static RiskOutcome decided(RiskDecision value) {
+            return new RiskOutcome(value, false, null, null, null);
+        }
+
+        static RiskOutcome fallback(RiskDecision value, String fallbackPolicy, String reason) {
+            return new RiskOutcome(value, true, null, fallbackPolicy, reason);
+        }
+
+        /** A fallback that declined: the attempt ends {@code RISK_UNAVAILABLE} and doesn't count. */
+        boolean riskUnavailable() {
+            return fallback && value == RiskDecision.DECLINE;
+        }
+    }
+
+    /** Why an attempt closed without counting toward the cap: the fallback declined it. */
+    static final String RISK_UNAVAILABLE = "RISK_UNAVAILABLE";
 
     record Attempt(
             UUID id,
@@ -62,7 +83,19 @@ class Payments {
             Optional<RiskOutcome> riskOutcome,
             Optional<String> pspReference,
             long authorizedAmount,
-            long capturedAmount) {}
+            long capturedAmount,
+            Optional<String> uncountedReason) {
+
+        /** Whether it counts toward the payment's cap of 3 attempts. */
+        boolean counted() {
+            return uncountedReason.isEmpty();
+        }
+
+        /** Whether its risk outcome is step up: the PSP is to authenticate the payer. */
+        boolean stepsUp() {
+            return riskOutcome.map(o -> o.value() == RiskDecision.STEP_UP).orElse(false);
+        }
+    }
 
     static final String TOPIC = "payments";
     static final String AGGREGATE_TYPE = "payment";
@@ -216,6 +249,35 @@ class Payments {
         return attempt(attemptId).orElseThrow();
     }
 
+    /**
+     * Opens the payment's next attempt, in <i>created</i>, pinned to {@code psp}, after an attempt
+     * that closed uncounted: the payment itself stays in <i>created</i>.
+     */
+    Attempt openAttempt(UUID paymentId, String psp) {
+        int number = currentAttempt(paymentId).number() + 1;
+        UUID attemptId = UUID.randomUUID();
+        jdbc.sql(
+                        """
+                        INSERT INTO attempt (id, payment_id, number, psp, state)
+                        VALUES (?, ?, ?, ?, ?)
+                        """)
+                .params(attemptId, paymentId, number, psp, State.CREATED.wireName())
+                .update();
+        changes().attempt(paymentId, attemptId, null, State.CREATED);
+        return attempt(attemptId).orElseThrow();
+    }
+
+    /**
+     * Closes the attempt <i>declined</i> without counting it toward the cap, for {@code reason}
+     * ({@code RISK_UNAVAILABLE}): the payment stays in <i>created</i>, where the next attempt opens.
+     */
+    void closeUncounted(Attempt attempt, String reason) {
+        jdbc.sql("UPDATE attempt SET state = ?, uncounted_reason = ? WHERE id = ?")
+                .params(State.DECLINED.wireName(), reason, attempt.id())
+                .update();
+        changes().attempt(attempt.paymentId(), attempt.id(), attempt.state(), State.DECLINED);
+    }
+
     /** Locks the payment's row until commit, and reads it. */
     Payment lock(UUID paymentId) {
         return jdbc.sql(SELECT_PAYMENT + " WHERE id = ? FOR UPDATE")
@@ -313,7 +375,7 @@ class Payments {
                                 """
                                 UPDATE attempt
                                 SET risk_outcome = ?, risk_fallback = ?, risk_rule_set = ?,
-                                    risk_fallback_policy = ?
+                                    risk_fallback_policy = ?, risk_reason = ?
                                 WHERE id = ? AND risk_outcome IS NULL
                                 """)
                         .params(
@@ -321,6 +383,7 @@ class Payments {
                                 outcome.fallback(),
                                 outcome.ruleSet(),
                                 outcome.fallbackPolicy(),
+                                outcome.reason(),
                                 attempt.id())
                         .update();
         if (updated != 1) {
@@ -365,7 +428,8 @@ class Payments {
     private static final String SELECT_ATTEMPT =
             """
             SELECT id, payment_id, number, psp, state, risk_outcome, risk_fallback, risk_rule_set,
-                   risk_fallback_policy, psp_reference, authorized_amount, captured_amount
+                   risk_fallback_policy, risk_reason, psp_reference, authorized_amount,
+                   captured_amount, uncounted_reason
             FROM attempt
             """;
 
@@ -392,7 +456,8 @@ class Payments {
                                         RiskDecision.valueOf(value.toUpperCase()),
                                         row.getBoolean("risk_fallback"),
                                         row.getString("risk_rule_set"),
-                                        row.getString("risk_fallback_policy")));
+                                        row.getString("risk_fallback_policy"),
+                                        row.getString("risk_reason")));
         return new Attempt(
                 row.getObject("id", UUID.class),
                 row.getObject("payment_id", UUID.class),
@@ -402,6 +467,7 @@ class Payments {
                 outcome,
                 Optional.ofNullable(row.getString("psp_reference")),
                 row.getLong("authorized_amount"),
-                row.getLong("captured_amount"));
+                row.getLong("captured_amount"),
+                Optional.ofNullable(row.getString("uncounted_reason")));
     }
 }

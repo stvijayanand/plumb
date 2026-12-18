@@ -132,6 +132,10 @@ _Avoid_: Fee withdrawal, revenue transfer
 One try at collecting a payment through the PSP. A payment has up to three attempts, each with its own PSP reference.
 _Avoid_: Retry (when meaning the attempt itself), charge
 
+**Uncounted attempt**:
+An attempt that closed without a PSP call because the platform, not the payer, could not go on: risk unavailable or both PSPs unavailable. It doesn't count toward the payment's three attempts, and the payment stays in *created* for the next one.
+_Avoid_: Failed attempt, free retry
+
 **Idempotency key**:
 A key the client sends with a request so that retrying the same request has its effect only once.
 _Avoid_: Request id, dedup key

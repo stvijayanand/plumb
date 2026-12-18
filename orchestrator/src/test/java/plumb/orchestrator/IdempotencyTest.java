@@ -123,6 +123,8 @@ class IdempotencyTest extends OrchestratorTestBase {
     @Test
     void aCreateReplayedAfterItsRecordIsPurgedGets409WithThePaymentId() {
         Merchant merchant = newMerchant("new");
+        // Scripted, so the stub records the merchant's risk requests.
+        risk.script(merchant.id(), request -> Optional.of(RiskDecision.APPROVE));
         String key = UUID.randomUUID().toString();
         String body = cardPayment(4_300, "card_ok");
         Http.Response first = createPayment(merchant, key, body);
