@@ -10,7 +10,7 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * A PSP simulator's admin API, as tests use it: its clock, the facts it recorded and their
- * delivery.
+ * delivery, and payers' step-up outcomes.
  */
 final class SimulatorAdmin {
 
@@ -60,6 +60,17 @@ final class SimulatorAdmin {
     /** Turns chaos off. */
     void clearChaos() {
         http.delete("/admin/chaos");
+    }
+
+    /**
+     * Reports the payer's step-up outcome for an attempt, {@code passed} or {@code failed}, as the
+     * payer's bank would: the PSP's answer.
+     */
+    Http.Response stepUp(String attemptId, String outcome) {
+        return http.post(
+                "/admin/payments/" + attemptId + "/step-up",
+                Map.of(),
+                "{\"outcome\":\"%s\"}".formatted(outcome));
     }
 
     /** The types of the attempt's facts, in fact order. */

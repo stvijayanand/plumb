@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -87,6 +88,25 @@ class CardExpiryTest extends OrchestratorTestBase {
 
         setClock(authorizedAt.plus(Duration.ofDays(7)).plus(Duration.ofMinutes(90)));
 
+        assertThat(ledgerEvents(merchant.id())).extracting(e -> e.payload().path("kind").asString())
+                .containsExactly("AUTHORIZATION", "VOID");
+    }
+
+    /** A card held in review still lapses at the PSP, with no analyst decision (#100). */
+    @Test
+    void aCardInReviewEndsExpiredWhenThePspExpiresIt() {
+        Merchant merchant = newMerchant("new");
+        risk.script(merchant.id(), request -> Optional.of(RiskDecision.REVIEW));
+        Http.Response created =
+                createPayment(merchant, UUID.randomUUID().toString(), cardPayment(30_000, "card_ok"));
+        assertThat(created.string("state")).isEqualTo("in_review");
+        String attemptId = created.at("attempts").get(0).path("id").asString();
+
+        advanceClock("P8D");
+
+        assertThat(getPayment(merchant, created.string("id")).string("state")).isEqualTo("expired");
+        assertThat(outcomes(awaitInboxSettled(Simulators.PSP_A, attemptId)))
+                .endsWith("expired:applied");
         assertThat(ledgerEvents(merchant.id())).extracting(e -> e.payload().path("kind").asString())
                 .containsExactly("AUTHORIZATION", "VOID");
     }

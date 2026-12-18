@@ -18,7 +18,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 /**
  * Card void (#95): a merchant releases an authorization it no longer wants. {@code POST
- * /payments/{id}/void} moves an <i>authorized</i> card payment through <i>voiding</i>, the PSP void
+ * /payments/{id}/void} moves an <i>authorized</i> or <i>in review</i> card payment through
+ * <i>voiding</i>, the PSP void
  * keyed {@code <attempt id>:void}, to <i>voided</i>, and the ledger closes the pending entry with a
  * void and posts nothing. From any other state the void is rejected and changes nothing.
  *
@@ -68,6 +69,26 @@ class VoidTest extends OrchestratorTestBase {
         captureWorker.resume();
         captureWorker.captureAll();
         assertThat(getPayment(merchant, paymentId).string("state")).isEqualTo("voided");
+    }
+
+    /** A card held in review can be voided by its merchant, before any analyst decides (#100). */
+    @Test
+    void aCardPaymentInReviewIsVoided() {
+        Merchant merchant = newMerchant("new");
+        risk.script(merchant.id(), request -> Optional.of(RiskDecision.REVIEW));
+        Http.Response created =
+                createPayment(merchant, UUID.randomUUID().toString(), cardPayment(20_000, "card_ok"));
+        assertThat(created.string("state")).isEqualTo("in_review");
+        String attemptId = created.at("attempts").get(0).path("id").asString();
+
+        Http.Response voided = voidPayment(merchant, created.string("id"), UUID.randomUUID().toString());
+
+        assertThat(voided.status()).as(voided.text()).isEqualTo(200);
+        assertThat(voided.string("state")).isEqualTo("voided");
+        assertThat(Simulators.PSP_A.admin().factTypes(attemptId)).containsExactly("authorized", "voided");
+        assertThat(ledgerEvents(merchant.id()))
+                .extracting(e -> e.payload().path("kind").asString())
+                .containsExactly("AUTHORIZATION", "VOID");
     }
 
     /**

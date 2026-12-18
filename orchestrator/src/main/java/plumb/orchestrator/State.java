@@ -2,16 +2,25 @@ package plumb.orchestrator;
 
 /**
  * A payment's or an attempt's state (design doc section 6). One set of names for both methods'
- * transition tables, shared where the meaning matches. So far the risk decline, the card table's happy
- * path, void and expiry, and the ACH table's submit, success, cancel, failure and return; the rest
- * of both tables comes with the tickets that need it.
+ * transition tables, shared where the meaning matches. So far the risk decline, review and step up,
+ * the card table's happy path, void and expiry, and the ACH table's submit, success, cancel, failure
+ * and return; the rest of both tables comes with the tickets that need it.
  */
 enum State {
     CREATED(null, null),
     /** A risk decline, before any PSP call: final, and it posts nothing. */
     DECLINED(CREATED, CREATED),
     AUTHORIZING(CREATED, null),
+    /** The PSP waits for the payer to authenticate (step up): it gives up after 15 minutes. */
+    AWAITING_STEP_UP(AUTHORIZING, null),
     AUTHORIZED(AUTHORIZING, null),
+    /**
+     * Held until an analyst decides: a card the PSP has authorized, its capture held; an ACH
+     * payment before submit. A card moves here from <i>authorizing</i> on the PSP's
+     * <i>authorized</i> fact, so it counts as having been through <i>authorized</i>: a duplicate of
+     * that fact is ignored, never raised.
+     */
+    IN_REVIEW(AUTHORIZED, CREATED),
     CAPTURING(AUTHORIZED, null),
     CAPTURED(CAPTURING, null),
     VOIDING(AUTHORIZED, null),
@@ -26,11 +35,11 @@ enum State {
     CANCELING(null, PROCESSING),
     CANCELED(null, CANCELING),
     /**
-     * The debit failed (any return code until automatic retries come, #103): final, and it posts
-     * nothing. The PSP accepted the debit before it failed, so a failed attempt has been through
-     * <i>processing</i>.
+     * Final, and it posts nothing. A card whose payer failed or abandoned step up; an ACH debit
+     * that failed (any return code until automatic retries come, #103), which the PSP had accepted,
+     * so a failed ACH attempt has been through <i>processing</i>.
      */
-    FAILED(null, PROCESSING),
+    FAILED(AWAITING_STEP_UP, PROCESSING),
     /** The payer's bank returned the succeeded debit: final. */
     RETURNED(null, SUCCEEDED);
 

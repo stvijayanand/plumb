@@ -31,6 +31,8 @@ record PspFact(
         String returnCategory) {
 
     static final String AUTHORIZED = "authorized";
+    /** The payer failed step up, or abandoned it and the PSP gave up: nothing was authorized. */
+    static final String AUTHENTICATION_FAILED = "authentication_failed";
     static final String CAPTURED = "captured";
     static final String VOIDED = "voided";
     static final String EXPIRED = "expired";

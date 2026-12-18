@@ -38,11 +38,14 @@ import tools.jackson.databind.json.JsonMapper;
  * {@code risk_declined}. A fallback that declines (an ACH payment over the cap) ends the attempt
  * {@code RISK_UNAVAILABLE}: it closes uncounted, the payment stays in <i>created</i>, and the reply
  * is a retryable 503 {@code risk_unavailable} that isn't saved, with the key's lock released; a
- * retry with the same key opens the next attempt on the same payment. Review and ACH step up come
- * with #100.
+ * retry with the same key opens the next attempt on the same payment. Review authorizes a card
+ * and holds it <i>in review</i> once authorized; an ACH payment in review, or with a step-up
+ * outcome, which ACH treats as review, waits <i>in review</i> with no PSP call. An analyst's
+ * decision moves either on ({@link DecideReview}).
  *
- * <p>A PSP result other than an authorization or an accepted debit leaves the payment in flight and
- * saves a 202 that shows it, never a 201.
+ * <p>A step-up authorize the PSP answers with payer authentication to do moves the payment to
+ * <i>awaiting step up</i>, and saves a 202. Any other PSP result than an authorization or an
+ * accepted debit leaves the payment in flight and saves a 202 that shows it, never a 201.
  */
 @Component
 class CreatePayment {
@@ -52,7 +55,8 @@ class CreatePayment {
     private static final Logger log = LoggerFactory.getLogger(CreatePayment.class);
 
     /** The states a payment waits in for the PSP call's answer: the response is then a 202. */
-    private static final Set<State> IN_FLIGHT = EnumSet.of(State.AUTHORIZING, State.SUBMITTING);
+    private static final Set<State> IN_FLIGHT =
+            EnumSet.of(State.AUTHORIZING, State.AWAITING_STEP_UP, State.SUBMITTING);
 
     /** A valid create request, from an authenticated merchant. */
     record Request(
@@ -170,6 +174,7 @@ class CreatePayment {
                                 switch (r) {
                                     case PspResult.Completed completed -> facts.apply(completed.fact());
                                     case PspResult.Pending pending -> facts.apply(pending.fact());
+                                    case PspResult.ActionRequired action -> awaitStepUp(paymentId);
                                     default ->
                                             log.warn(
                                                     "PSP call for attempt {} answered {}; not handled yet",
@@ -187,6 +192,19 @@ class CreatePayment {
                                     reply.body());
                     return new Reply(saved.code(), saved.body());
                 });
+    }
+
+    /**
+     * The PSP waits for the payer to authenticate: the payment waits <i>awaiting step up</i>, unless
+     * the step-up's fact moved it on already. The payer's outcome, or the PSP giving up, arrives as
+     * a fact.
+     */
+    private void awaitStepUp(UUID paymentId) {
+        payments.lock(paymentId);
+        Payments.Attempt current = payments.currentAttempt(paymentId);
+        if (current.state() == State.AUTHORIZING) {
+            payments.transition(current, State.AWAITING_STEP_UP);
+        }
     }
 
     /**
@@ -337,19 +355,15 @@ class CreatePayment {
 
     /**
      * The state a new attempt moves to on a risk outcome of this value (design doc section 3's
-     * table).
+     * table): a card authorizes on approve, review and step up (with payer authentication), and
+     * review holds it once authorized; ACH has no step up at the PSP, so step up holds it for
+     * review before submit, like review.
      */
     private static State stateAfterRisk(Method method, RiskDecision value) {
         return switch (value) {
-            case APPROVE -> method == Method.ACH ? State.SUBMITTING : State.AUTHORIZING;
             case DECLINE -> State.DECLINED;
-            case STEP_UP -> {
-                if (method == Method.ACH) {
-                    throw new UnsupportedOperationException("ACH step up, as review, comes with #100");
-                }
-                yield State.AUTHORIZING;
-            }
-            case REVIEW -> throw new UnsupportedOperationException("review comes with #100");
+            case APPROVE -> method == Method.ACH ? State.SUBMITTING : State.AUTHORIZING;
+            case REVIEW, STEP_UP -> method == Method.ACH ? State.IN_REVIEW : State.AUTHORIZING;
         };
     }
 

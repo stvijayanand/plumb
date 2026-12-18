@@ -3,19 +3,25 @@ package plumb.orchestrator;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * The admin API, for development only and unauthenticated, like the simulator's (spec #91).
- * Merchants, what the PSP fact inbox holds, and the simulated clock; analyst decisions come
- * later.
+ * Merchants, analysts' review decisions, what the PSP fact inbox holds, and the simulated clock.
  */
 @RestController
 @RequestMapping("/admin")
@@ -41,11 +47,61 @@ class AdminApi {
     private final Merchants merchants;
     private final Inbox inbox;
     private final ClockAdvances clockAdvances;
+    private final DecideReview decideReview;
+    private final JsonMapper json;
 
-    AdminApi(Merchants merchants, Inbox inbox, ClockAdvances clockAdvances) {
+    AdminApi(
+            Merchants merchants,
+            Inbox inbox,
+            ClockAdvances clockAdvances,
+            DecideReview decideReview,
+            JsonMapper json) {
         this.merchants = merchants;
         this.inbox = inbox;
         this.clockAdvances = clockAdvances;
+        this.decideReview = decideReview;
+        this.json = json;
+    }
+
+    /**
+     * An analyst's decision on a payment in review, {@code {"decision": "approve"}} or {@code
+     * "decline"}, with a required {@code Idempotency-Key} ({@link DecideReview}). A request that
+     * fails validation is a 400 and saves nothing; an unknown payment is a 404.
+     */
+    @PostMapping("/payments/{paymentId}/review-decision")
+    ResponseEntity<Object> reviewDecision(
+            @PathVariable String paymentId,
+            @RequestHeader(name = PaymentApi.IDEMPOTENCY_KEY, required = false) String idempotencyKey,
+            @RequestBody(required = false) String body) {
+        Optional<ResponseEntity<Object>> invalid = PaymentApi.invalidKey(idempotencyKey);
+        if (invalid.isPresent()) {
+            return invalid.get();
+        }
+        Optional<UUID> id = PaymentApi.uuid(paymentId);
+        if (id.isEmpty()) {
+            return ApiError.of(HttpStatus.NOT_FOUND, "not_found", null);
+        }
+        JsonNode request;
+        try {
+            request = json.readTree(body == null ? "" : body);
+        } catch (JacksonException e) {
+            return ApiError.invalid("malformed_body");
+        }
+        if (!request.isObject()) {
+            return ApiError.invalid("malformed_body");
+        }
+        Optional<DecideReview.Decision> decision =
+                DecideReview.Decision.fromWireName(request.path("decision").asString(""));
+        if (decision.isEmpty()) {
+            return ApiError.invalid("unknown_decision");
+        }
+        return PaymentApi.answer(
+                decideReview.decide(
+                        new DecideReview.Request(
+                                id.get(),
+                                idempotencyKey,
+                                PaymentApi.requestHash(json, DecideReview.endpoint(id.get()), request),
+                                decision.get())));
     }
 
     /** Where the simulated clock stands: what the simulators pull when they start (ADR 0015). */
