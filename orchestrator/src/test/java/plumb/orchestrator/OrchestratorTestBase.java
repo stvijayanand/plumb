@@ -3,6 +3,11 @@ package plumb.orchestrator;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.URI;
+import javax.crypto.spec.SecretKeySpec;
+import javax.crypto.Mac;
+import java.util.HexFormat;
+import java.security.GeneralSecurityException;
+import java.nio.charset.StandardCharsets;
 import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
@@ -24,6 +29,7 @@ import plumb.ledger.Ledger;
 import plumb.outbox.Outbox;
 import plumb.outbox.OutboxEvent;
 import plumb.testsupport.PlumbPostgres;
+import tools.jackson.databind.JsonNode;
 
 /**
  * The orchestrator as its clients see it: the application on a random port, against the shared
@@ -110,6 +116,12 @@ abstract class OrchestratorTestBase {
                 .formatted(amount, cardToken, UUID.randomUUID());
     }
 
+    static String achPayment(long amount, String bankAccountToken) {
+        return """
+                {"amount":%d,"method":"ach","pspToken":"%s","invoiceReference":"inv-%s"}"""
+                .formatted(amount, bankAccountToken, UUID.randomUUID());
+    }
+
     Http.Response createPayment(Merchant merchant, String idempotencyKey, String body) {
         return http().post("/payments", merchant.auth(idempotencyKey), body);
     }
@@ -182,5 +194,71 @@ abstract class OrchestratorTestBase {
     /** The merchant's {@code ledger.entries} events, oldest first. */
     List<OutboxEvent> ledgerEvents(String merchantId) {
         return outbox.events("ledger", merchantId);
+    }
+
+    /** The {@code break.raised} events of a payment's reconciliation breaks, oldest first. */
+    List<OutboxEvent> breakEvents(String paymentId) {
+        return paymentEvents(paymentId).stream().filter(e -> e.type().equals("break.raised")).toList();
+    }
+
+    /**
+     * Waits until every fact the simulator recorded for the attempt has been delivered, so is in
+     * the inbox, and the inbox worker has applied each: the facts the inbox holds for it.
+     */
+    List<JsonNode> awaitInboxSettled(Simulators.Simulator psp, String attemptId) {
+        await(
+                () -> psp.admin().deliveries(attemptId),
+                deliveries -> !deliveries.isEmpty() && deliveries.values().stream().allMatch("delivered"::equals),
+                "every fact of attempt " + attemptId + " delivered");
+        return await(
+                () -> inbox(attemptId),
+                facts ->
+                        facts.size() >= psp.admin().deliveries(attemptId).size()
+                                && facts.stream().noneMatch(f -> f.path("outcome").isNull()),
+                "every fact of attempt " + attemptId + " applied");
+    }
+
+    Http.Response postWebhook(String psp, String body, String signature) {
+        return http().post("/webhooks/" + psp, Map.of("Psp-Signature", signature), body);
+    }
+
+    /** The PSP facts the inbox holds for an attempt, in the order they were stored. */
+    List<JsonNode> inbox(String attemptId) {
+        Http.Response response = http().get("/admin/inbox?attemptId=" + attemptId);
+        assertThat(response.status()).as(response.text()).isEqualTo(200);
+        return response.at("facts").valueStream().toList();
+    }
+
+    /** Each line of a {@code ledger.entries} event as {@code <side> <account type> <owner> <amount>}. */
+    static List<String> lines(JsonNode entry) {
+        return entry.path("lines").valueStream()
+                .map(
+                        line ->
+                                line.path("side").asString()
+                                        + " "
+                                        + line.path("account_type").asString()
+                                        + " "
+                                        + line.path("account_owner").asString()
+                                        + " "
+                                        + line.path("amount").asLong())
+                .toList();
+    }
+
+    /** Each stored fact as {@code <type>:<outcome>}. */
+    static List<String> outcomes(List<JsonNode> stored) {
+        return stored.stream().map(f -> f.path("type").asString() + ":" + f.path("outcome").asString()).toList();
+    }
+
+    /** A {@code Psp-Signature}: {@code t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">}. */
+    static String signature(String secret, Instant at, String body) {
+        long t = at.getEpochSecond();
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] v1 = mac.doFinal((t + "." + body).getBytes(StandardCharsets.UTF_8));
+            return "t=" + t + ",v1=" + HexFormat.of().formatHex(v1);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }

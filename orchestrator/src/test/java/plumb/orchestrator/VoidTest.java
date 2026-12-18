@@ -164,6 +164,30 @@ class VoidTest extends OrchestratorTestBase {
         assertThat(Simulators.PSP_A.admin().factTypes(attemptId)).doesNotContain("voided");
     }
 
+    /** ACH has no authorization to release: a void is rejected, and the debit goes on. */
+    @Test
+    void aVoidOfAnAchPaymentIsRejectedAndChangesNothing() {
+        Merchant merchant = newMerchant("new");
+        Http.Response created =
+                createPayment(merchant, UUID.randomUUID().toString(), achPayment(30_000, "bank_ok"));
+        assertThat(created.string("state")).isEqualTo("processing");
+        String paymentId = created.string("id");
+        int events = paymentEvents(paymentId).size();
+        String key = UUID.randomUUID().toString();
+
+        Http.Response rejected = voidPayment(merchant, paymentId, key);
+
+        assertThat(rejected.status()).as(rejected.text()).isEqualTo(409);
+        assertThat(rejected.string("error")).isEqualTo("payment_not_voidable");
+        assertThat(rejected.string("reason")).isEqualTo("processing");
+        assertThat(getPayment(merchant, paymentId).text()).isEqualTo(created.text());
+        assertThat(paymentEvents(paymentId)).hasSize(events);
+        assertThat(ledgerEvents(merchant.id())).isEmpty();
+        String attemptId = created.at("attempts").get(0).path("id").asString();
+        assertThat(Simulators.PSP_A.admin().factTypes(attemptId)).containsExactly("debit_processing");
+        assertThat(voidPayment(merchant, paymentId, key).text()).isEqualTo(rejected.text());
+    }
+
     @Test
     void anotherMerchantsPaymentIsNotFoundAndItsKeySavesNothing() {
         Merchant owner = newMerchant("new");

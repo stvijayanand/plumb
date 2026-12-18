@@ -67,6 +67,24 @@ class SimulatorPspGateway implements PspGateway {
         return post(psp, "/v1/card/void", PspKey.of(attemptId, "void"), Map.of("attemptId", attemptId));
     }
 
+    @Override
+    public PspResult submitAch(String psp, String attemptId, long amount, String bankAccountToken) {
+        return post(
+                psp,
+                "/v1/ach/submit",
+                PspKey.of(attemptId, "submit"),
+                Map.of(
+                        "attemptId", attemptId,
+                        "amount", amount,
+                        "currency", "USD",
+                        "bankAccountToken", bankAccountToken));
+    }
+
+    @Override
+    public PspResult cancelAch(String psp, String attemptId) {
+        return post(psp, "/v1/ach/cancel", PspKey.of(attemptId, "cancel"), Map.of("attemptId", attemptId));
+    }
+
     private PspResult post(String psp, String path, PspKey key, Map<String, Object> body) {
         HttpRequest request =
                 HttpRequest.newBuilder(properties.psp(psp).url().resolve(path))
@@ -143,6 +161,8 @@ class SimulatorPspGateway implements PspGateway {
                 fact.path("attemptId").asString(),
                 fact.path("pspReference").asString(null),
                 fact.path("amount").asLong(),
-                Instant.parse(fact.path("occurredAt").asString()));
+                Instant.parse(fact.path("occurredAt").asString()),
+                fact.path("pspCode").asString(null),
+                fact.path("returnCategory").asString(null));
     }
 }

@@ -144,6 +144,10 @@ _Avoid_: Processor, acquirer, gateway
 Something the PSP reports as having already happened, by webhook or in answer to a status query. A fact is applied, ignored or raised as a reconciliation break, never rejected.
 _Avoid_: PSP event (when meaning the fact itself), callback, notification
 
+**Mandate**:
+A payer's authorization for one merchant to debit its bank account by ACH, named by the bank account's PSP token. An unauthorized return code (the payer says it never authorized the debit) revokes it, and a revoked mandate blocks any later attempt or new payment with that token for that merchant.
+_Avoid_: Authorization (that is the card hold), consent
+
 **Reconciliation break**:
 A PSP fact or bank fact that contradicts what the platform knows, so it can be neither applied nor ignored. Nothing changes; it is recorded for a person to investigate.
 _Avoid_: Mismatch, exception, discrepancy (when meaning the recorded break)
