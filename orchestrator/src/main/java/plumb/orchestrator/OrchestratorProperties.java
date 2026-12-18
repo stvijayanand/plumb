@@ -22,6 +22,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param webhookTolerance how far a webhook signature's timestamp may be from now, either way, on
  *     the wall clock: an older signature is a replay and is rejected
  * @param idempotency the API idempotency records' upkeep
+ * @param risk the risk call's deadline and circuit breaker, and the fallback policy
  * @param fees the platform and PSP fee schedules
  */
 @ConfigurationProperties("plumb.orchestrator")
@@ -35,6 +36,7 @@ record OrchestratorProperties(
         @DefaultValue InboxWorker inboxWorker,
         @DefaultValue("5m") Duration webhookTolerance,
         @DefaultValue Idempotency idempotency,
+        @DefaultValue Risk risk,
         Fees fees) {
 
     OrchestratorProperties {
@@ -123,6 +125,46 @@ record OrchestratorProperties(
             }
         }
     }
+
+    /**
+     * The risk call (ADRs 0010 and 0012).
+     *
+     * @param deadline how long the orchestrator waits for a risk decision before the fallback
+     *     applies; the call is never retried
+     * @param circuitBreaker the circuit breaker around the call
+     * @param fallbackPolicy the fallback policy
+     */
+    record Risk(
+            @DefaultValue("100ms") Duration deadline,
+            @DefaultValue CircuitBreakerSettings circuitBreaker,
+            @DefaultValue FallbackPolicy fallbackPolicy) {
+
+        Risk {
+            if (deadline.isNegative() || deadline.isZero()) {
+                throw new IllegalArgumentException("plumb.orchestrator.risk.deadline must be positive");
+            }
+        }
+    }
+
+    /**
+     * A circuit breaker's settings.
+     *
+     * @param failureThreshold how many failed calls in a row open it
+     * @param openFor how long it stays open before it lets one probe through
+     */
+    record CircuitBreakerSettings(
+            @DefaultValue("5") int failureThreshold, @DefaultValue("10s") Duration openFor) {}
+
+    /**
+     * The fallback policy (ADR 0012): card falls back to step up; ACH is approved up to {@code
+     * achCap} and declined above it. Changed only by pull request, with a new version, which every
+     * fallback records.
+     *
+     * @param version the policy's version
+     * @param achCap the largest ACH amount, in cents, the fallback approves
+     */
+    record FallbackPolicy(
+            @DefaultValue("fallback-v1") String version, @DefaultValue("500000") long achCap) {}
 
     /**
      * Fee schedules, as percentages of the captured amount. A method or PSP not listed gets the

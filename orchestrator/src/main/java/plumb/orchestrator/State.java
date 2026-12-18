@@ -2,12 +2,14 @@ package plumb.orchestrator;
 
 /**
  * A payment's or an attempt's state (design doc section 6). One set of names for both methods'
- * transition tables, shared where the meaning matches. So far the card table's happy path, void and
- * expiry, and the ACH table's submit, success, cancel, failure and return; the rest of both tables
- * comes with the tickets that need it.
+ * transition tables, shared where the meaning matches. So far the risk decline, the card table's happy
+ * path, void and expiry, and the ACH table's submit, success, cancel, failure and return; the rest
+ * of both tables comes with the tickets that need it.
  */
 enum State {
     CREATED(null, null),
+    /** A risk decline, before any PSP call: final, and it posts nothing. */
+    DECLINED(CREATED, CREATED),
     AUTHORIZING(CREATED, null),
     AUTHORIZED(AUTHORIZING, null),
     CAPTURING(AUTHORIZED, null),

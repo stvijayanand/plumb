@@ -3,6 +3,7 @@ package plumb.orchestrator;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -145,23 +146,28 @@ class VoidTest extends OrchestratorTestBase {
     }
 
     @Test
-    void aVoidOfAPaymentThatWasNeverAuthorizedIsRejectedAndChangesNothing() {
-        // A hard decline: until declines have their ticket, the payment stays authorizing.
+    void aVoidOfADeclinedPaymentIsRejectedAndChangesNothing() {
         Merchant merchant = newMerchant("new");
-        Http.Response created =
-                createPayment(merchant, UUID.randomUUID().toString(), cardPayment(30_000, "card_hard_decline"));
-        String paymentId = created.string("id");
+        risk.script(merchant.id(), request -> Optional.of(RiskDecision.DECLINE));
+        Http.Response declined =
+                createPayment(merchant, UUID.randomUUID().toString(), cardPayment(30_000, "card_ok"));
+        String paymentId = declined.string("paymentId");
+        Http.Response before = getPayment(merchant, paymentId);
+        assertThat(before.string("state")).isEqualTo("declined");
         int events = paymentEvents(paymentId).size();
+        String key = UUID.randomUUID().toString();
 
-        Http.Response rejected = voidPayment(merchant, paymentId, UUID.randomUUID().toString());
+        Http.Response rejected = voidPayment(merchant, paymentId, key);
 
         assertThat(rejected.status()).as(rejected.text()).isEqualTo(409);
         assertThat(rejected.string("error")).isEqualTo("payment_not_voidable");
-        assertThat(getPayment(merchant, paymentId).string("state")).isEqualTo(created.string("state"));
+        assertThat(rejected.string("reason")).isEqualTo("declined");
+        assertThat(getPayment(merchant, paymentId).text()).isEqualTo(before.text());
         assertThat(paymentEvents(paymentId)).hasSize(events);
         assertThat(ledgerEvents(merchant.id())).isEmpty();
-        String attemptId = created.at("attempts").get(0).path("id").asString();
-        assertThat(Simulators.PSP_A.admin().factTypes(attemptId)).doesNotContain("voided");
+        String attemptId = before.at("attempts").get(0).path("id").asString();
+        assertThat(Simulators.PSP_A.admin().facts(attemptId)).isEmpty();
+        assertThat(voidPayment(merchant, paymentId, key).text()).isEqualTo(rejected.text());
     }
 
     /** ACH has no authorization to release: a void is rejected, and the debit goes on. */

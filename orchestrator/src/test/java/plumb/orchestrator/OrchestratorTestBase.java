@@ -38,12 +38,14 @@ import tools.jackson.databind.JsonNode;
  * query interface and the outbox's query for tests: never the orchestrator's tables.
  *
  * <p>Failures are injected from outside the API, never read back through it: the risk stub is
- * scripted per merchant ({@link ScriptedRiskClient}), a Postgres stall is a row lock held on a
+ * scripted per merchant ({@link RiskStub}), a Postgres stall is a row lock held on a
  * connection of the test's own ({@link DatabaseStall}), the idempotency record purge runs at a
  * time the test gives, and the capture worker can be paused, as if it were down (failure-mode row
  * 24), so a payment stays <i>authorized</i>; a race test runs one of its passes against a request.
  * Only one application context runs a capture worker at a time: a test class with a context of
- * its own closes it after itself ({@code @DirtiesContext}).
+ * its own closes it after itself ({@code @DirtiesContext}). The risk deadline is a minute here, so
+ * a test can hold a request in its risk call; the risk tests that need the real 100 ms have
+ * contexts of their own.
  */
 @SpringBootTest(
         classes = OrchestratorApplication.class,
@@ -51,7 +53,10 @@ import tools.jackson.databind.JsonNode;
         properties = {
             "plumb.orchestrator.capture-worker.interval=50ms",
             "plumb.orchestrator.inbox-worker.interval=50ms",
-            "plumb.orchestrator.psp-timeout=5s"
+            "plumb.orchestrator.psp-timeout=5s",
+            // Long, so a test can hold a request in its risk call; RiskFallbackTest and
+            // RiskCircuitBreakerTest run with the real 100 ms.
+            "plumb.orchestrator.risk.deadline=1m"
         })
 abstract class OrchestratorTestBase {
 
@@ -75,7 +80,7 @@ abstract class OrchestratorTestBase {
     @Autowired Ledger ledger;
     @Autowired Outbox outbox;
     @Autowired TransactionTemplate transactions;
-    @Autowired ScriptedRiskClient risk;
+    @Autowired RiskStub risk;
 
     Http http() {
         return new Http(URI.create("http://localhost:" + port));

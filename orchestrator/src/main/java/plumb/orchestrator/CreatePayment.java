@@ -32,10 +32,17 @@ import tools.jackson.databind.json.JsonMapper;
  * with a retryable 503 that isn't saved, and releases the key's lock, best effort, so a replay
  * takes over at once (failure-mode rule 2).
  *
- * <p>So far the approved card and ACH paths: an approved card is authorized, an approved ACH
- * payment is submitted and answered once the PSP accepts the debit (<i>processing</i>). Other risk
- * outcomes and unknown outcomes come with their tickets; a PSP result other than an authorization
- * or an accepted debit leaves the payment in flight and saves a 202 that shows it, never a 201.
+ * <p>The risk outcome is the risk service's decision within the deadline, or the fallback ({@link
+ * RiskCheck}). Approve authorizes a card or submits an ACH debit; step up authorizes a card with
+ * payer authentication; decline ends the payment <i>declined</i> with no PSP call and saves a 402
+ * {@code risk_declined}. A fallback that declines (an ACH payment over the cap) ends the attempt
+ * {@code RISK_UNAVAILABLE}: it closes uncounted, the payment stays in <i>created</i>, and the reply
+ * is a retryable 503 {@code risk_unavailable} that isn't saved, with the key's lock released; a
+ * retry with the same key opens the next attempt on the same payment. Review and ACH step up come
+ * with #100.
+ *
+ * <p>A PSP result other than an authorization or an accepted debit leaves the payment in flight and
+ * saves a 202 that shows it, never a 201.
  */
 @Component
 class CreatePayment {
@@ -86,7 +93,7 @@ class CreatePayment {
     private final Payments payments;
     private final PspFacts facts;
     private final RevokedMandates mandates;
-    private final RiskClient risk;
+    private final RiskCheck riskCheck;
     private final PspGateway psps;
     private final OrchestratorProperties properties;
     private final JsonMapper json;
@@ -97,7 +104,7 @@ class CreatePayment {
             Payments payments,
             PspFacts facts,
             RevokedMandates mandates,
-            RiskClient risk,
+            RiskCheck riskCheck,
             PspGateway psps,
             OrchestratorProperties properties,
             JsonMapper json) {
@@ -106,7 +113,7 @@ class CreatePayment {
         this.payments = payments;
         this.facts = facts;
         this.mandates = mandates;
-        this.risk = risk;
+        this.riskCheck = riskCheck;
         this.psps = psps;
         this.properties = properties;
         this.json = json;
@@ -139,6 +146,12 @@ class CreatePayment {
             return unavailable();
         }
         Payments.Attempt attempt = ready.attempt();
+        if (!attempt.counted()) {
+            // RISK_UNAVAILABLE: a retryable 503 that isn't saved, and the lock released, so a
+            // retry with the same key opens the next attempt on the same payment at once.
+            release(request, resume.lockedUntil());
+            return error(503, "risk_unavailable", paymentId.toString(), true);
+        }
 
         // The PSP call, keyed <attempt id>:authorize or <attempt id>:submit: a resend after a
         // takeover reuses the key.
@@ -165,19 +178,36 @@ class CreatePayment {
                                 }
                             });
                     Payments.Payment payment = payments.lock(paymentId);
-                    int code = IN_FLIGHT.contains(payment.state()) ? 202 : 201;
-                    String body =
-                            json.writeValueAsString(
-                                    PaymentSnapshots.view(payment, payments.attempts(payment.id())));
+                    Reply reply = response(payment);
                     IdempotencyRecords.Claim.Completed saved =
-                            idempotency.complete(request.merchantId(), request.idempotencyKey(), code, body);
+                            idempotency.complete(
+                                    request.merchantId(),
+                                    request.idempotencyKey(),
+                                    reply.status(),
+                                    reply.body());
                     return new Reply(saved.code(), saved.body());
                 });
     }
 
     /**
-     * The PSP call the attempt's state asks for: a card authorize from <i>authorizing</i>, an ACH
-     * submit from <i>submitting</i>, else none.
+     * The response saved for the payment as it stands: a 402 {@code risk_declined} with the
+     * payment's id once risk declined it, and never why (ADR 0011); a 202 while it waits in flight
+     * for the PSP; else a 201.
+     */
+    private Reply response(Payments.Payment payment) {
+        if (payment.state() == State.DECLINED) {
+            return error(402, "risk_declined", payment.id().toString(), false);
+        }
+        int code = IN_FLIGHT.contains(payment.state()) ? 202 : 201;
+        return new Reply(
+                code,
+                json.writeValueAsString(PaymentSnapshots.view(payment, payments.attempts(payment.id()))));
+    }
+
+    /**
+     * The PSP call the attempt's state asks for: a card authorize from <i>authorizing</i>, with
+     * payer authentication if the risk outcome is step up; an ACH submit from <i>submitting</i>;
+     * else none (a decline).
      */
     private Optional<PspResult> pspCall(Payments.Payment payment, Payments.Attempt attempt) {
         String attemptId = attempt.id().toString();
@@ -185,7 +215,13 @@ class CreatePayment {
             case AUTHORIZING ->
                     Optional.of(
                             psps.authorize(
-                                    attempt.psp(), attemptId, payment.amount(), payment.pspToken(), false));
+                                    attempt.psp(),
+                                    attemptId,
+                                    payment.amount(),
+                                    payment.pspToken(),
+                                    attempt.riskOutcome()
+                                            .map(o -> o.value() == RiskDecision.STEP_UP)
+                                            .orElse(false)));
             case SUBMITTING ->
                     Optional.of(psps.submitAch(attempt.psp(), attemptId, payment.amount(), payment.pspToken()));
             default -> Optional.empty();
@@ -247,31 +283,40 @@ class CreatePayment {
 
     /**
      * The risk call and T2, if no risk outcome is committed yet: the payment and its current
-     * attempt as they then stand. The risk call holds no transaction or lock, and a duplicate call for the same
-     * attempt gets the decision the risk service already logged.
+     * attempt as they then stand. If the last attempt closed uncounted, this request opens the
+     * next one on the same payment first. The risk call holds no transaction or lock, and a
+     * duplicate call for the same attempt gets the decision the risk service already logged.
      */
     private BeforePsp decideRisk(UUID paymentId) {
         Payments.Payment payment = payments.payment(paymentId).orElseThrow();
-        Payments.Attempt attempt = payments.attempts(paymentId).getLast();
+        Payments.Attempt last = payments.attempts(paymentId).getLast();
+        Payments.Attempt attempt =
+                last.counted()
+                        ? last
+                        : transactions.execute(
+                                status -> {
+                                    payments.lock(paymentId);
+                                    Payments.Attempt current = payments.currentAttempt(paymentId);
+                                    return current.counted()
+                                            ? current
+                                            : payments.openAttempt(
+                                                    paymentId, properties.pspFor(payment.method()));
+                                });
         if (attempt.state() != State.CREATED) {
             return new BeforePsp(payment, attempt);
         }
-        RiskDecision decision =
-                risk.decide(
-                                new RiskClient.RiskRequest(
-                                        attempt.id(),
-                                        paymentId,
-                                        payment.merchantId(),
-                                        payment.method(),
-                                        payment.amount()))
-                        .orElseThrow(
-                                () -> new UnsupportedOperationException("the fallback policy comes later"));
-        if (decision != RiskDecision.APPROVE) {
-            throw new UnsupportedOperationException("risk decision " + decision + " comes later");
-        }
+        Payments.RiskOutcome outcome =
+                riskCheck.outcome(
+                        new RiskClient.RiskRequest(
+                                attempt.id(),
+                                paymentId,
+                                payment.merchantId(),
+                                payment.method(),
+                                payment.amount()));
 
-        // T2: the risk outcome, which never changes after, and the new state. If another request
-        // committed one meanwhile, that one stands.
+        // T2: the risk outcome, which never changes after, and the new state. A fallback that
+        // declines closes the attempt uncounted and leaves the payment in created. If another
+        // request committed an outcome meanwhile, that one stands.
         Payments.Attempt decided =
                 transactions.execute(
                         status -> {
@@ -280,14 +325,30 @@ class CreatePayment {
                             if (current.state() != State.CREATED) {
                                 return current;
                             }
-                            payments.commitRiskOutcome(
-                                    current, new Payments.RiskOutcome(decision, false, null, null));
-                            payments.transition(
-                                    current,
-                                    payment.method() == Method.ACH ? State.SUBMITTING : State.AUTHORIZING);
+                            payments.commitRiskOutcome(current, outcome);
+                            if (outcome.riskUnavailable()) {
+                                payments.closeUncounted(current, Payments.RISK_UNAVAILABLE);
+                            } else {
+                                payments.transition(current, next(payment.method(), outcome.value()));
+                            }
                             return payments.attempt(attempt.id()).orElseThrow();
                         });
         return new BeforePsp(payment, decided);
+    }
+
+    /** The state a risk outcome moves a new attempt to (design doc section 3's table). */
+    private static State next(Method method, RiskDecision outcome) {
+        return switch (outcome) {
+            case APPROVE -> method == Method.ACH ? State.SUBMITTING : State.AUTHORIZING;
+            case DECLINE -> State.DECLINED;
+            case STEP_UP -> {
+                if (method == Method.ACH) {
+                    throw new UnsupportedOperationException("ACH step up, as review, comes with #100");
+                }
+                yield State.AUTHORIZING;
+            }
+            case REVIEW -> throw new UnsupportedOperationException("review comes with #100");
+        };
     }
 
     /** Runs a step before the PSP call, turning a Postgres stall into {@link Stalled}. */

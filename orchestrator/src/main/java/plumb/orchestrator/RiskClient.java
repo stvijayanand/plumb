@@ -4,9 +4,11 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Asks the risk service for an attempt's risk decision (ADR 0010). Empty means no decision: a
- * timeout, an error or an unreadable reply, for which the fallback policy of ADR 0012 applies.
- * Phase 2's implementation is an in-process stub; Phase 3 replaces only the stub.
+ * The risk service (ADR 0010): asked for an attempt's risk decision, it answers with one, or with
+ * none when its reply is unreadable; it may also be slow or throw. Callers go through {@link
+ * RiskCheck}, which holds the deadline, the circuit breaker and the fallback policy of ADR 0012.
+ * Phase 2's implementation is an in-process stub ({@link RiskStub}); Phase 3 replaces only the
+ * stub.
  */
 interface RiskClient {
 
