@@ -204,6 +204,14 @@ class Payments {
                 .single();
     }
 
+    /** Locks the payment's row until commit, and reads it, if there is one. */
+    Optional<Payment> lockIfPresent(UUID paymentId) {
+        return jdbc.sql(SELECT_PAYMENT + " WHERE id = ? FOR UPDATE")
+                .param(paymentId)
+                .query(Payments::payment)
+                .optional();
+    }
+
     /** Locks the payment an attempt belongs to, and reads the attempt. */
     Optional<Attempt> lockByAttempt(UUID attemptId) {
         Optional<UUID> paymentId =

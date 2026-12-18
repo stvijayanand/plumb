@@ -61,6 +61,11 @@ class SimulatorPspGateway implements PspGateway {
                 Map.of("attemptId", attemptId, "amount", amount, "currency", "USD"));
     }
 
+    @Override
+    public PspResult voidAuthorization(String psp, String attemptId) {
+        return post(psp, "/v1/card/void", PspKey.of(attemptId, "void"), Map.of("attemptId", attemptId));
+    }
+
     private PspResult post(String psp, String path, PspKey key, Map<String, Object> body) {
         HttpRequest request =
                 HttpRequest.newBuilder(properties.psp(psp).url().resolve(path))

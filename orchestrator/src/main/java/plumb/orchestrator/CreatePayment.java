@@ -48,16 +48,6 @@ class CreatePayment {
             String invoiceReference) {}
 
     /**
-     * The answer: status and JSON body; a retryable one tells the client to retry after a second.
-     */
-    record Reply(int status, String body, boolean retryable) {
-
-        Reply(int status, String body) {
-            this(status, body, false);
-        }
-    }
-
-    /**
      * How T1 ended: with an answer already, or with the key this request's, locked until {@code
      * lockedUntil}, and the payment it goes on with.
      */

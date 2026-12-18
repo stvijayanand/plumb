@@ -27,8 +27,11 @@ import plumb.testsupport.PlumbPostgres;
  *
  * <p>Failures are injected from outside the API, never read back through it: the risk stub is
  * scripted per merchant ({@link ScriptedRiskClient}), a Postgres stall is a row lock held on a
- * connection of the test's own ({@link DatabaseStall}), and the idempotency record purge runs at a
- * time the test gives.
+ * connection of the test's own ({@link DatabaseStall}), the idempotency record purge runs at a
+ * time the test gives, and the capture worker can be paused, as if it were down (failure-mode row
+ * 24), so a payment stays <i>authorized</i>; a race test runs one of its passes against a request.
+ * Only one application context runs a capture worker at a time: a test class with a context of
+ * its own closes it after itself ({@code @DirtiesContext}).
  */
 @SpringBootTest(
         classes = OrchestratorApplication.class,

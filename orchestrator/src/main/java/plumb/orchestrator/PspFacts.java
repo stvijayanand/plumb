@@ -20,7 +20,7 @@ import plumb.ledger.Ledger;
  * implies, so a duplicate is harmless. What it applies, the ledger records in the same
  * transaction, and the payment's events follow (see {@link Payments}).
  *
- * <p>So far the card happy path: <i>authorized</i> and <i>captured</i>. A fact that contradicts the
+ * <p>So far the card happy path and void: <i>authorized</i>, <i>captured</i> and <i>voided</i>. A fact that contradicts the
  * payment's history will be raised as a reconciliation break; until then it is logged and left.
  */
 @Component
@@ -71,6 +71,13 @@ class PspFacts {
                     ignoreOrLeave(attempt, fact, State.CAPTURED);
                 }
             }
+            case PspFact.VOIDED -> {
+                if (attempt.state() == State.VOIDING) {
+                    voided(payment, attempt);
+                } else {
+                    ignoreOrLeave(attempt, fact, State.VOIDED);
+                }
+            }
             default -> log.warn("PSP fact type {} isn't handled yet: {}", fact.type(), fact);
         }
     }
@@ -104,6 +111,12 @@ class PspFacts {
                         LocalDate.ofInstant(fact.occurredAt(), ZoneOffset.UTC),
                         merchants.captureTerms(payment.merchantId()));
         payments.recordAtCommit(() -> ledger.recordCapture(capture));
+    }
+
+    /** The authorization is released: the ledger closes its pending entry and posts nothing. */
+    private void voided(Payments.Payment payment, Payments.Attempt attempt) {
+        payments.transition(attempt, State.VOIDED);
+        payments.recordAtCommit(() -> ledger.recordVoid(payment.id().toString()));
     }
 
     private static void ignoreOrLeave(Payments.Attempt attempt, PspFact fact, State implied) {

@@ -31,11 +31,14 @@ class PaymentApi {
     static final String IDEMPOTENCY_KEY = "Idempotency-Key";
 
     private final CreatePayment createPayment;
+    private final VoidPayment voidPayment;
     private final Payments payments;
     private final JsonMapper json;
 
-    PaymentApi(CreatePayment createPayment, Payments payments, JsonMapper json) {
+    PaymentApi(
+            CreatePayment createPayment, VoidPayment voidPayment, Payments payments, JsonMapper json) {
         this.createPayment = createPayment;
+        this.voidPayment = voidPayment;
         this.payments = payments;
         this.json = json;
     }
@@ -50,11 +53,9 @@ class PaymentApi {
             @RequestAttribute(ApiKeyFilter.MERCHANT_ID) String merchantId,
             @RequestHeader(name = IDEMPOTENCY_KEY, required = false) String idempotencyKey,
             @RequestBody(required = false) String body) {
-        if (idempotencyKey == null || idempotencyKey.isBlank()) {
-            return ApiError.invalid("idempotency_key_required");
-        }
-        if (idempotencyKey.length() > 255) {
-            return ApiError.invalid("idempotency_key_too_long");
+        Optional<ResponseEntity<Object>> invalid = invalidKey(idempotencyKey);
+        if (invalid.isPresent()) {
+            return invalid.get();
         }
         JsonNode request;
         try {
@@ -85,16 +86,66 @@ class PaymentApi {
         if (invoiceReference == null || invoiceReference.length() > 255) {
             return ApiError.invalid("invoice_reference_required");
         }
-        CreatePayment.Reply reply =
+        Reply reply =
                 createPayment.create(
                         new CreatePayment.Request(
                                 merchantId,
                                 idempotencyKey,
-                                requestHash(request),
+                                requestHash(CreatePayment.ENDPOINT, request),
                                 method.get(),
                                 amount.asLong(),
                                 pspToken,
                                 invoiceReference));
+        return answer(reply);
+    }
+
+    /**
+     * Voids a card payment that is <i>authorized</i>, with a required {@code Idempotency-Key}; the
+     * body, if any, is a JSON object. Another merchant's payment is a 404 and saves nothing.
+     */
+    @PostMapping("/payments/{paymentId}/void")
+    ResponseEntity<Object> voidPayment(
+            @RequestAttribute(ApiKeyFilter.MERCHANT_ID) String merchantId,
+            @PathVariable String paymentId,
+            @RequestHeader(name = IDEMPOTENCY_KEY, required = false) String idempotencyKey,
+            @RequestBody(required = false) String body) {
+        Optional<ResponseEntity<Object>> invalid = invalidKey(idempotencyKey);
+        if (invalid.isPresent()) {
+            return invalid.get();
+        }
+        JsonNode request;
+        try {
+            request = json.readTree(body == null || body.isBlank() ? "{}" : body);
+        } catch (JacksonException e) {
+            return ApiError.invalid("malformed_body");
+        }
+        if (!request.isObject()) {
+            return ApiError.invalid("malformed_body");
+        }
+        Optional<UUID> id = uuid(paymentId);
+        if (id.isEmpty()) {
+            return ApiError.of(HttpStatus.NOT_FOUND, "not_found", null);
+        }
+        return answer(
+                voidPayment.voidPayment(
+                        new VoidPayment.Request(
+                                merchantId,
+                                id.get(),
+                                idempotencyKey,
+                                requestHash(VoidPayment.endpoint(id.get()), request))));
+    }
+
+    private static Optional<ResponseEntity<Object>> invalidKey(String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            return Optional.of(ApiError.invalid("idempotency_key_required"));
+        }
+        if (idempotencyKey.length() > 255) {
+            return Optional.of(ApiError.invalid("idempotency_key_too_long"));
+        }
+        return Optional.empty();
+    }
+
+    private static ResponseEntity<Object> answer(Reply reply) {
         ResponseEntity.BodyBuilder response =
                 ResponseEntity.status(reply.status()).contentType(MediaType.APPLICATION_JSON);
         if (reply.retryable()) {
@@ -127,8 +178,8 @@ class PaymentApi {
      * SHA-256 over the endpoint and the canonical JSON body: properties sorted by name, so the same
      * request written in another order is the same request (ADR 0007).
      */
-    private byte[] requestHash(JsonNode request) {
-        String canonical = CreatePayment.ENDPOINT + "\n" + json.writeValueAsString(canonical(request));
+    private byte[] requestHash(String endpoint, JsonNode request) {
+        String canonical = endpoint + "\n" + json.writeValueAsString(canonical(request));
         try {
             return MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8));
         } catch (NoSuchAlgorithmException e) {
