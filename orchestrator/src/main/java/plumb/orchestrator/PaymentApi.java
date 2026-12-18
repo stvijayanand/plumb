@@ -6,6 +6,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.BiFunction;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -32,13 +33,19 @@ class PaymentApi {
 
     private final CreatePayment createPayment;
     private final VoidPayment voidPayment;
+    private final CancelPayment cancelPayment;
     private final Payments payments;
     private final JsonMapper json;
 
     PaymentApi(
-            CreatePayment createPayment, VoidPayment voidPayment, Payments payments, JsonMapper json) {
+            CreatePayment createPayment,
+            VoidPayment voidPayment,
+            CancelPayment cancelPayment,
+            Payments payments,
+            JsonMapper json) {
         this.createPayment = createPayment;
         this.voidPayment = voidPayment;
+        this.cancelPayment = cancelPayment;
         this.payments = payments;
         this.json = json;
     }
@@ -74,10 +81,6 @@ class PaymentApi {
         if (method.isEmpty()) {
             return ApiError.invalid("unknown_method");
         }
-        if (method.get() != Method.CARD) {
-            // ACH comes with its own ticket.
-            return ApiError.invalid("method_not_supported");
-        }
         String pspToken = text(request, "pspToken");
         if (pspToken == null) {
             return ApiError.invalid("psp_token_required");
@@ -109,6 +112,51 @@ class PaymentApi {
             @PathVariable String paymentId,
             @RequestHeader(name = IDEMPOTENCY_KEY, required = false) String idempotencyKey,
             @RequestBody(required = false) String body) {
+        return command(
+                paymentId,
+                idempotencyKey,
+                body,
+                (id, request) ->
+                        voidPayment.voidPayment(
+                                new VoidPayment.Request(
+                                        merchantId,
+                                        id,
+                                        idempotencyKey,
+                                        requestHash(VoidPayment.endpoint(id), request))));
+    }
+
+    /**
+     * Cancels an ACH payment that is <i>processing</i>, with a required {@code Idempotency-Key};
+     * the body, if any, is a JSON object. Another merchant's payment is a 404 and saves nothing.
+     */
+    @PostMapping("/payments/{paymentId}/cancel")
+    ResponseEntity<Object> cancelPayment(
+            @RequestAttribute(ApiKeyFilter.MERCHANT_ID) String merchantId,
+            @PathVariable String paymentId,
+            @RequestHeader(name = IDEMPOTENCY_KEY, required = false) String idempotencyKey,
+            @RequestBody(required = false) String body) {
+        return command(
+                paymentId,
+                idempotencyKey,
+                body,
+                (id, request) ->
+                        cancelPayment.cancel(
+                                new CancelPayment.Request(
+                                        merchantId,
+                                        id,
+                                        idempotencyKey,
+                                        requestHash(CancelPayment.endpoint(id), request))));
+    }
+
+    /**
+     * A command on one payment: checks the key and the body, which if any is a JSON object, and
+     * runs it. A payment id that isn't one is a 404.
+     */
+    private ResponseEntity<Object> command(
+            String paymentId,
+            String idempotencyKey,
+            String body,
+            BiFunction<UUID, JsonNode, Reply> run) {
         Optional<ResponseEntity<Object>> invalid = invalidKey(idempotencyKey);
         if (invalid.isPresent()) {
             return invalid.get();
@@ -126,13 +174,7 @@ class PaymentApi {
         if (id.isEmpty()) {
             return ApiError.of(HttpStatus.NOT_FOUND, "not_found", null);
         }
-        return answer(
-                voidPayment.voidPayment(
-                        new VoidPayment.Request(
-                                merchantId,
-                                id.get(),
-                                idempotencyKey,
-                                requestHash(VoidPayment.endpoint(id.get()), request))));
+        return answer(run.apply(id.get(), request));
     }
 
     private static Optional<ResponseEntity<Object>> invalidKey(String idempotencyKey) {

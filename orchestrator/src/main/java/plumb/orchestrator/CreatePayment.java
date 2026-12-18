@@ -1,7 +1,9 @@
 package plumb.orchestrator;
 
 import java.time.OffsetDateTime;
+import java.util.EnumSet;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
@@ -19,16 +21,21 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>A request that takes over a key whose lock has run out resumes the payment from its state
  * (ADR 0007's crash recovery): in <i>created</i> it asks the risk service again with the same
- * attempt id; in <i>authorizing</i> it resends the authorize with the same PSP key; in any later
- * state it builds the response from the payment and saves it.
+ * attempt id; in <i>authorizing</i> or <i>submitting</i> it resends the authorize or the ACH submit
+ * with the same PSP key; in any later state it builds the response from the payment and saves it.
+ *
+ * <p>An ACH payment whose bank account token's mandate the merchant has had revoked is rejected in
+ * T1: a 422 {@code mandate_revoked}, saved like any business 4xx (ADR 0007), and no payment is
+ * created.
  *
  * <p>A Postgres stall before the PSP call (a safety timeout, a lost connection) fails the request
  * with a retryable 503 that isn't saved, and releases the key's lock, best effort, so a replay
  * takes over at once (failure-mode rule 2).
  *
- * <p>So far the approved card path. Other risk outcomes, ACH and unknown outcomes come with their
- * tickets; a PSP result other than an authorization leaves the payment in <i>authorizing</i> and
- * saves a 202 that shows it, never a 201.
+ * <p>So far the approved card and ACH paths: an approved card is authorized, an approved ACH
+ * payment is submitted and answered once the PSP accepts the debit (<i>processing</i>). Other risk
+ * outcomes and unknown outcomes come with their tickets; a PSP result other than an authorization
+ * or an accepted debit leaves the payment in flight and saves a 202 that shows it, never a 201.
  */
 @Component
 class CreatePayment {
@@ -36,6 +43,9 @@ class CreatePayment {
     static final String ENDPOINT = "POST /payments";
 
     private static final Logger log = LoggerFactory.getLogger(CreatePayment.class);
+
+    /** The states a payment waits in for the PSP call's answer: the response is then a 202. */
+    private static final Set<State> IN_FLIGHT = EnumSet.of(State.AUTHORIZING, State.SUBMITTING);
 
     /** A valid create request, from an authenticated merchant. */
     record Request(
@@ -75,6 +85,7 @@ class CreatePayment {
     private final IdempotencyRecords idempotency;
     private final Payments payments;
     private final PspFacts facts;
+    private final RevokedMandates mandates;
     private final RiskClient risk;
     private final PspGateway psps;
     private final OrchestratorProperties properties;
@@ -85,6 +96,7 @@ class CreatePayment {
             IdempotencyRecords idempotency,
             Payments payments,
             PspFacts facts,
+            RevokedMandates mandates,
             RiskClient risk,
             PspGateway psps,
             OrchestratorProperties properties,
@@ -93,6 +105,7 @@ class CreatePayment {
         this.idempotency = idempotency;
         this.payments = payments;
         this.facts = facts;
+        this.mandates = mandates;
         this.risk = risk;
         this.psps = psps;
         this.properties = properties;
@@ -127,20 +140,13 @@ class CreatePayment {
         }
         Payments.Attempt attempt = ready.attempt();
 
-        // The PSP call, keyed <attempt id>:authorize: a resend after a takeover reuses the key.
-        Optional<PspResult> result =
-                attempt.state() == State.AUTHORIZING
-                        ? Optional.of(
-                                psps.authorize(
-                                        attempt.psp(),
-                                        attempt.id().toString(),
-                                        ready.payment().amount(),
-                                        ready.payment().pspToken(),
-                                        false))
-                        : Optional.empty();
+        // The PSP call, keyed <attempt id>:authorize or <attempt id>:submit: a resend after a
+        // takeover reuses the key.
+        Optional<PspResult> result = pspCall(ready.payment(), attempt);
 
         // T3: apply the PSP's answer and save the response, built from the payment as it stands:
-        // 201 once it is authorized, else 202 with the payment still in flight. A webhook that
+        // 201 once the PSP has authorized it (card) or accepted the debit (ACH), else 202 with the
+        // payment still in flight. A webhook that
         // brought the same fact first has applied it already, and T3 ignores it (row 21). If a
         // request that took the key over saved first, its response is the one saved, and the one
         // answered.
@@ -150,15 +156,16 @@ class CreatePayment {
                             r -> {
                                 switch (r) {
                                     case PspResult.Completed completed -> facts.apply(completed.fact());
+                                    case PspResult.Pending pending -> facts.apply(pending.fact());
                                     default ->
                                             log.warn(
-                                                    "Authorize of attempt {} answered {}; not handled yet",
+                                                    "PSP call for attempt {} answered {}; not handled yet",
                                                     attempt.id(),
                                                     r);
                                 }
                             });
                     Payments.Payment payment = payments.lock(paymentId);
-                    int code = payment.state() == State.AUTHORIZING ? 202 : 201;
+                    int code = IN_FLIGHT.contains(payment.state()) ? 202 : 201;
                     String body =
                             json.writeValueAsString(
                                     PaymentSnapshots.view(payment, payments.attempts(payment.id())));
@@ -166,6 +173,23 @@ class CreatePayment {
                             idempotency.complete(request.merchantId(), request.idempotencyKey(), code, body);
                     return new Reply(saved.code(), saved.body());
                 });
+    }
+
+    /**
+     * The PSP call the attempt's state asks for: a card authorize from <i>authorizing</i>, an ACH
+     * submit from <i>submitting</i>, else none.
+     */
+    private Optional<PspResult> pspCall(Payments.Payment payment, Payments.Attempt attempt) {
+        String attemptId = attempt.id().toString();
+        return switch (attempt.state()) {
+            case AUTHORIZING ->
+                    Optional.of(
+                            psps.authorize(
+                                    attempt.psp(), attemptId, payment.amount(), payment.pspToken(), false));
+            case SUBMITTING ->
+                    Optional.of(psps.submitAch(attempt.psp(), attemptId, payment.amount(), payment.pspToken()));
+            default -> Optional.empty();
+        };
     }
 
     /** T1: claims the key and inserts the payment in <i>created</i>, or answers. */
@@ -189,6 +213,18 @@ class CreatePayment {
                     status.setRollbackOnly();
                     yield new Start.Answered(
                             error(409, "idempotency_key_expired", existing.get().toString(), false));
+                }
+                if (request.method() == Method.ACH
+                        && mandates.isRevoked(request.merchantId(), request.pspToken())) {
+                    // A command the state machine rejects: saved, and no payment is created.
+                    Reply rejected = error(422, "mandate_revoked", null, false);
+                    IdempotencyRecords.Claim.Completed saved =
+                            idempotency.complete(
+                                    request.merchantId(),
+                                    request.idempotencyKey(),
+                                    rejected.status(),
+                                    rejected.body());
+                    yield new Start.Answered(new Reply(saved.code(), saved.body()));
                 }
                 UUID paymentId = UUID.randomUUID();
                 payments.create(
@@ -246,7 +282,9 @@ class CreatePayment {
                             }
                             payments.commitRiskOutcome(
                                     current, new Payments.RiskOutcome(decision, false, null, null));
-                            payments.transition(current, State.AUTHORIZING);
+                            payments.transition(
+                                    current,
+                                    payment.method() == Method.ACH ? State.SUBMITTING : State.AUTHORIZING);
                             return payments.attempt(attempt.id()).orElseThrow();
                         });
         return new BeforePsp(payment, decided);

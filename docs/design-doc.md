@@ -306,7 +306,7 @@ Decided in [Payment state machine for card and ACH](https://github.com/stvijayan
 - **Attempts.** A retry is a new attempt on the same payment, up to 3. Each attempt is scored afresh and gets its own PSP keys. Card soft declines are tried again, hard declines fail. ACH R01 gets Nacha's two reinitiations; R02 and unauthorized codes fail, and a revoked mandate blocks another attempt. Attempts rejected as `risk_unavailable` or `psp_unavailable` don't count toward the cap.
 - **Refunds are separate records** (requested → succeeded or failed; a succeeded refund can still fail later), allowed from *captured* or *succeeded*. Card refunds may be partial; ACH refunds are full and once only. A refund posts when the PSP confirms it. Likewise, a payer ACH return is of the whole debit and happens at most once per payment.
 - **Settlement is an amount on the payment, not a state.** Settling more than was captured is a reconciliation break.
-- **ACH *succeeded* is not final.** A return moves the payment to *returned* and posts like a refund; an unauthorized code also revokes the mandate.
+- **ACH *succeeded* is not final.** A return moves the payment to *returned* and posts like a refund; an unauthorized code also revokes the mandate. So does an unauthorized code on a *debit failed*. A mandate is the payer's authorization to one merchant, so it is revoked for that merchant and bank account token only.
 - **Final states:** declined, failed, voided, expired, canceled, returned. *Captured* and ACH *succeeded* still receive refunds and settlement.
 
 **Card** (step-up runs inside the PSP's authorize, per ADR 0008):

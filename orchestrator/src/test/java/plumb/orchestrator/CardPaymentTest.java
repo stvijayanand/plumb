@@ -110,17 +110,4 @@ class CardPaymentTest extends OrchestratorTestBase {
         assertThat(createPayment(merchant, key, body).status()).isEqualTo(202);
     }
 
-    private static List<String> lines(JsonNode entry) {
-        return entry.path("lines").valueStream()
-                .map(
-                        line ->
-                                line.path("side").asString()
-                                        + " "
-                                        + line.path("account_type").asString()
-                                        + " "
-                                        + line.path("account_owner").asString()
-                                        + " "
-                                        + line.path("amount").asLong())
-                .toList();
-    }
 }

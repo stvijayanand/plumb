@@ -328,6 +328,13 @@ class Payments {
         }
     }
 
+    /** The PSP's reference for the attempt's payment, from the fact that first gave it. */
+    void recordPspReference(Attempt attempt, String pspReference) {
+        jdbc.sql("UPDATE attempt SET psp_reference = ? WHERE id = ?")
+                .params(pspReference, attempt.id())
+                .update();
+    }
+
     void authorized(Attempt attempt, String pspReference, long amount) {
         jdbc.sql("UPDATE attempt SET psp_reference = ?, authorized_amount = ? WHERE id = ?")
                 .params(pspReference, amount, attempt.id())

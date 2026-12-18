@@ -14,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import plumb.ledger.Authorization;
 import plumb.ledger.Capture;
 import plumb.ledger.Ledger;
+import plumb.ledger.PayerAchReturn;
 
 /**
  * The apply-PSP-fact function (failure-mode rule 1): the only code that changes a payment or
@@ -25,8 +26,9 @@ import plumb.ledger.Ledger;
  * the ledger records in the same transaction, and the payment's events follow (see {@link
  * Payments}).
  *
- * <p>So far the card happy path, void and expiry: <i>authorized</i>, <i>captured</i>,
- * <i>voided</i> and <i>expired</i>.
+ * <p>So far the card happy path, void and expiry (<i>authorized</i>, <i>captured</i>, <i>voided</i>
+ * and <i>expired</i>) and ACH: <i>debit processing</i>, <i>debit succeeded</i>, <i>debit
+ * failed</i>, <i>canceled</i> and <i>return</i>.
  * Other fact types, and facts for an attempt Plumb has no record of, are left unhandled: neither
  * applied nor raised, and logged.
  */
@@ -62,7 +64,22 @@ class PspFacts {
      */
     private static final Set<State> EXPIRES_FROM = EnumSet.of(State.AUTHORIZED, State.CAPTURING, State.VOIDING);
 
+    /**
+     * The states the PSP's <i>debit succeeded</i> fact moves an ACH payment out of: the debit is
+     * at the bank, and a cancel still in flight lost the race. Submit unknown joins them with its
+     * ticket (#101).
+     */
+    private static final Set<State> DEBIT_SUCCEEDS_FROM = EnumSet.of(State.PROCESSING, State.CANCELING);
+
+    /**
+     * The states the PSP's <i>debit failed</i> fact moves an ACH payment out of: any before the
+     * debit succeeded. Submit unknown joins them with its ticket (#101).
+     */
+    private static final Set<State> DEBIT_FAILS_FROM =
+            EnumSet.of(State.SUBMITTING, State.PROCESSING, State.CANCELING);
+
     private final Payments payments;
+    private final RevokedMandates mandates;
     private final ReconciliationBreaks breaks;
     private final Ledger ledger;
     private final Merchants merchants;
@@ -71,12 +88,14 @@ class PspFacts {
 
     PspFacts(
             Payments payments,
+            RevokedMandates mandates,
             ReconciliationBreaks breaks,
             Ledger ledger,
             Merchants merchants,
             Fees fees,
             OrchestratorProperties properties) {
         this.payments = payments;
+        this.mandates = mandates;
         this.breaks = breaks;
         this.ledger = ledger;
         this.merchants = merchants;
@@ -98,21 +117,21 @@ class PspFacts {
                     authorized(payment, attempt, fact);
                     return Outcome.APPLIED;
                 }
-                return ignoreOrRaise(attempt, fact, State.AUTHORIZED);
+                return ignoreOrRaise(payment, attempt, fact, State.AUTHORIZED);
             }
             case PspFact.CAPTURED -> {
                 if (attempt.state() == State.CAPTURING) {
                     captured(payment, attempt, fact);
                     return Outcome.APPLIED;
                 }
-                return ignoreOrRaise(attempt, fact, State.CAPTURED);
+                return ignoreOrRaise(payment, attempt, fact, State.CAPTURED);
             }
             case PspFact.VOIDED -> {
                 if (attempt.state() == State.VOIDING) {
                     voided(payment, attempt);
                     return Outcome.APPLIED;
                 }
-                return ignoreOrRaise(attempt, fact, State.VOIDED);
+                return ignoreOrRaise(payment, attempt, fact, State.VOIDED);
             }
             case PspFact.EXPIRED -> {
                 if (EXPIRES_FROM.contains(attempt.state())) {
@@ -121,7 +140,47 @@ class PspFacts {
                     payments.transition(attempt, State.EXPIRED);
                     return Outcome.APPLIED;
                 }
-                return ignoreOrRaise(attempt, fact, State.EXPIRED);
+                return ignoreOrRaise(payment, attempt, fact, State.EXPIRED);
+            }
+            case PspFact.DEBIT_PROCESSING -> {
+                if (attempt.state() == State.SUBMITTING) {
+                    payments.recordPspReference(attempt, fact.pspReference());
+                    payments.transition(attempt, State.PROCESSING);
+                    return Outcome.APPLIED;
+                }
+                return ignoreOrRaise(payment, attempt, fact, State.PROCESSING);
+            }
+            case PspFact.DEBIT_SUCCEEDED -> {
+                if (DEBIT_SUCCEEDS_FROM.contains(attempt.state())) {
+                    debitSucceeded(payment, attempt, fact);
+                    return Outcome.APPLIED;
+                }
+                return ignoreOrRaise(payment, attempt, fact, State.SUCCEEDED);
+            }
+            case PspFact.CANCELED -> {
+                if (attempt.state() == State.CANCELING) {
+                    // Nothing was posted for a debit that never succeeded, so nothing is.
+                    payments.transition(attempt, State.CANCELED);
+                    return Outcome.APPLIED;
+                }
+                return ignoreOrRaise(payment, attempt, fact, State.CANCELED);
+            }
+            case PspFact.DEBIT_FAILED -> {
+                if (DEBIT_FAILS_FROM.contains(attempt.state())) {
+                    // Nothing was posted for a debit that never succeeded, so nothing is. Every
+                    // code fails the payment until R01 reinitiation comes with #103.
+                    payments.transition(attempt, State.FAILED);
+                    revokeIfUnauthorized(payment, fact);
+                    return Outcome.APPLIED;
+                }
+                return ignoreOrRaise(payment, attempt, fact, State.FAILED);
+            }
+            case PspFact.RETURN -> {
+                if (attempt.state() == State.SUCCEEDED) {
+                    returned(payment, attempt, fact);
+                    return Outcome.APPLIED;
+                }
+                return ignoreOrRaise(payment, attempt, fact, State.RETURNED);
             }
             default -> {
                 log.warn("PSP fact type {} isn't handled yet: {}", fact.type(), fact);
@@ -161,14 +220,53 @@ class PspFacts {
         payments.recordAtCommit(() -> ledger.recordCapture(capture));
     }
 
+    /**
+     * The ACH debit succeeded: recorded as a capture with no pending entry, under the tier's terms
+     * as they stand now and with capturedOn from when the PSP says it succeeded.
+     */
+    private void debitSucceeded(Payments.Payment payment, Payments.Attempt attempt, PspFact fact) {
+        payments.captured(attempt, fact.amount());
+        payments.transition(attempt, State.SUCCEEDED);
+        Capture capture =
+                new Capture(
+                        payment.id().toString(),
+                        payment.merchantId(),
+                        attempt.psp(),
+                        fact.amount(),
+                        fees.platformFee(payment.method(), fact.amount()),
+                        fees.pspFee(attempt.psp(), payment.method(), fact.amount()),
+                        LocalDate.ofInstant(fact.occurredAt(), ZoneOffset.UTC),
+                        merchants.captureTerms(payment.merchantId()));
+        payments.recordAtCommit(() -> ledger.recordAchSucceeded(capture));
+    }
+
+    /**
+     * The payer's bank returned the succeeded debit: the ledger records a payer ACH return of the
+     * whole debit, which it posts like a refund, waterfall and due from merchant included.
+     */
+    private void returned(Payments.Payment payment, Payments.Attempt attempt, PspFact fact) {
+        payments.transition(attempt, State.RETURNED);
+        revokeIfUnauthorized(payment, fact);
+        PayerAchReturn achReturn = new PayerAchReturn(payment.id().toString(), fact.amount());
+        payments.recordAtCommit(() -> ledger.recordPayerAchReturn(achReturn));
+    }
+
+    /** An unauthorized return code revokes the payer's mandate to the merchant. */
+    private void revokeIfUnauthorized(Payments.Payment payment, PspFact fact) {
+        if (fact.unauthorized()) {
+            mandates.revoke(payment, fact.pspCode(), fact.occurredAt());
+        }
+    }
+
     /** The authorization is released: the ledger closes its pending entry and posts nothing. */
     private void voided(Payments.Payment payment, Payments.Attempt attempt) {
         payments.transition(attempt, State.VOIDED);
         payments.recordAtCommit(() -> ledger.recordVoid(payment.id().toString()));
     }
 
-    private Outcome ignoreOrRaise(Payments.Attempt attempt, PspFact fact, State implied) {
-        if (attempt.state().hasBeenThrough(implied)) {
+    private Outcome ignoreOrRaise(
+            Payments.Payment payment, Payments.Attempt attempt, PspFact fact, State implied) {
+        if (attempt.state().hasBeenThrough(payment.method(), implied)) {
             log.debug("Ignoring PSP fact {} {}: attempt {} is already {}", fact.psp(), fact.eventId(), attempt.id(), attempt.state());
             return Outcome.IGNORED;
         }
