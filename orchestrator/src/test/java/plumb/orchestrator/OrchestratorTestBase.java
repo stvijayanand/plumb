@@ -40,12 +40,12 @@ import tools.jackson.databind.JsonNode;
  * <p>Failures are injected from outside the API, never read back through it: the risk stub is
  * scripted per merchant ({@link RiskStub}), which records only scripted merchants' requests; a
  * Postgres stall is a row lock held on a connection of the test's own ({@link DatabaseStall}); the
- * idempotency record purge runs at a time the test gives, and the capture worker can be paused, as if it were down (failure-mode row
- * 24), so a payment stays <i>authorized</i>; a race test runs one of its passes against a request.
- * Only one application context runs a capture worker at a time: a test class with a context of
- * its own closes it after itself ({@code @DirtiesContext}). The risk deadline is a minute here, so
- * a test can hold a request in its risk call; the risk tests that need the real 100 ms have
- * contexts of their own.
+ * idempotency record purge runs at a time the test gives, and the capture worker can be paused, as
+ * if it were down (failure-mode row 24), so a payment stays <i>authorized</i>; a race test runs one
+ * of its passes against a request. Only one application context runs a capture worker at a time: a
+ * test class with a context of its own closes it after itself ({@code @DirtiesContext}). The risk
+ * deadline is a minute here, so a test can hold a request in its risk call; the risk tests that
+ * need the real 100 ms have contexts of their own.
  */
 @SpringBootTest(
         classes = OrchestratorApplication.class,
