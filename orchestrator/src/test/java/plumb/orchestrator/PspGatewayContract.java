@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -47,34 +48,64 @@ abstract class PspGatewayContract {
          * A card whose first call of {@code operation} (authorize, capture, void, refund) runs at
          * the PSP but whose answer is lost: the adapter sees no answer that says what happened.
          */
-        Optional<String> cardUnknownOn(String operation);
+        Optional<String> cardAnswerLostOn(Operation operation);
 
         /** A card whose first call of {@code operation} fails without running, with no answer that says so. */
-        Optional<String> cardLostOn(String operation);
+        Optional<String> cardFailsUnrunOn(Operation operation);
 
         /** A card whose first call of {@code operation} is refused unrun, to be resent later (rate limit). */
-        Optional<String> cardNotExecutedOn(String operation);
+        Optional<String> cardNotExecutedOn(Operation operation);
 
         /** A card whose first call of {@code operation} stays in flight at the PSP past the adapter's timeout. */
-        Optional<String> cardInFlightOn(String operation);
+        Optional<String> cardInFlightOn(Operation operation);
 
         /** A bank account whose debit succeeds. */
         String bankAccount();
 
-        /** As {@link #cardUnknownOn}, for ACH submit, cancel and refund. */
-        Optional<String> bankUnknownOn(String operation);
+        /** As {@link #cardAnswerLostOn}, for ACH submit, cancel and refund. */
+        Optional<String> bankAnswerLostOn(Operation operation);
 
         /** As {@link #cardNotExecutedOn}, for ACH submit, cancel and refund. */
-        Optional<String> bankNotExecutedOn(String operation);
+        Optional<String> bankNotExecutedOn(Operation operation);
 
-        /** The payer passes step-up for the attempt, as their bank would report it to the PSP. */
-        void payerPassesStepUp(String attemptId);
+        /**
+         * The payer passes step-up for the attempt, as their bank would report it to the PSP.
+         * False if the PSP can't be made to; the test is then skipped.
+         */
+        boolean payerPassesStepUp(String attemptId);
 
-        /** Time passes until the attempt's ACH debit, submitted just now, has succeeded at the PSP. */
-        void debitSucceeds(String attemptId);
+        /**
+         * Time passes until the attempt's ACH debit, submitted just now, has succeeded at the PSP.
+         * False if the PSP can't be made to; the test is then skipped.
+         */
+        boolean debitSucceeds(String attemptId);
 
-        /** Time passes until the attempt's ACH debit, submitted just now, can no longer be canceled. */
-        void cancelWindowCloses(String attemptId);
+        /**
+         * Time passes until the attempt's ACH debit, submitted just now, can no longer be canceled.
+         * False if the PSP can't be made to; the test is then skipped.
+         */
+        boolean cancelWindowCloses(String attemptId);
+
+        /**
+         * Whether an ACH debit, just submitted, can still be canceled: false at a PSP that settles
+         * ACH at once, such as a sandbox.
+         */
+        boolean achCancelWindowOpensOnSubmit();
+    }
+
+    /** A PSP call a scenario can fail, by its PSP key's operation name. */
+    enum Operation {
+        AUTHORIZE,
+        CAPTURE,
+        VOID,
+        SUBMIT,
+        CANCEL,
+        REFUND;
+
+        /** The operation as a PSP key names it, e.g. {@code capture}. */
+        String wireName() {
+            return name().toLowerCase(Locale.ROOT);
+        }
     }
 
     /** The adapter under test, ready for a test; the same one every time within a test. */
@@ -134,7 +165,7 @@ abstract class PspGatewayContract {
                 PspResult.ActionRequired.class, action -> assertThat(action.nextAction()).isNotBlank());
         assertThat(psp.gateway().authorize(psp.name(), attempt, AMOUNT, psp.card(), true)).isEqualTo(first);
 
-        psp.payerPassesStepUp(attempt);
+        assumeTrue(psp.payerPassesStepUp(attempt), "the PSP under test can't report a payer's step-up");
 
         assertCompleted(psp.gateway().capture(psp.name(), attempt, AMOUNT), PspFact.CAPTURED, attempt, AMOUNT);
     }
@@ -167,10 +198,7 @@ abstract class PspGatewayContract {
 
         PspResult first = psp.gateway().voidAuthorization(psp.name(), attempt);
 
-        assertThat(first).isInstanceOf(PspResult.Completed.class);
-        PspFact fact = ((PspResult.Completed) first).fact();
-        assertThat(fact.type()).isEqualTo(PspFact.VOIDED);
-        assertThat(fact.attemptId()).isEqualTo(attempt);
+        assertCompleted(first, PspFact.VOIDED, attempt);
         assertThat(psp.gateway().voidAuthorization(psp.name(), attempt)).isEqualTo(first);
     }
 
@@ -180,8 +208,8 @@ abstract class PspGatewayContract {
         String attempt = captured(psp, psp.card());
 
         assertThat(psp.gateway().voidAuthorization(psp.name(), attempt)).isInstanceOf(PspResult.Rejected.class);
-        assertThat(psp.gateway().refund(psp.name(), newId(), attempt, AMOUNT))
-                .isInstanceOf(PspResult.Completed.class);
+        assertCompleted(
+                psp.gateway().refund(psp.name(), newId(), attempt, AMOUNT), PspFact.REFUND_SUCCEEDED, attempt, AMOUNT);
     }
 
     @Test
@@ -245,14 +273,12 @@ abstract class PspGatewayContract {
     @Test
     void anAchCancelCompletesWithACanceledFactAndItsResendReturnsTheOriginalResult() {
         PspUnderTest psp = psp();
+        assumeTrue(psp.achCancelWindowOpensOnSubmit(), "the PSP under test settles ACH at once");
         String attempt = submitted(psp, psp.bankAccount());
 
         PspResult first = psp.gateway().cancelAch(psp.name(), attempt);
 
-        assertThat(first).isInstanceOfSatisfying(PspResult.Completed.class, c -> {
-            assertThat(c.fact().type()).isEqualTo(PspFact.CANCELED);
-            assertThat(c.fact().attemptId()).isEqualTo(attempt);
-        });
+        assertCompleted(first, PspFact.CANCELED, attempt);
         assertThat(psp.gateway().cancelAch(psp.name(), attempt)).isEqualTo(first);
     }
 
@@ -261,7 +287,7 @@ abstract class PspGatewayContract {
         PspUnderTest psp = psp();
         String attempt = submitted(psp, psp.bankAccount());
 
-        psp.cancelWindowCloses(attempt);
+        assumeTrue(psp.cancelWindowCloses(attempt), "the PSP under test can't be made to lock a debit");
 
         assertThat(psp.gateway().cancelAch(psp.name(), attempt))
                 .isEqualTo(new PspResult.Rejected(PspGateway.TOO_LATE_TO_CANCEL));
@@ -271,7 +297,7 @@ abstract class PspGatewayContract {
     void anAchRefundIsPendingWithARefundPendingFactAndItsResendReturnsTheOriginalResult() {
         PspUnderTest psp = psp();
         String attempt = submitted(psp, psp.bankAccount());
-        psp.debitSucceeds(attempt);
+        assumeTrue(psp.debitSucceeds(attempt), "the PSP under test can't be made to settle a debit");
         String refund = newId();
 
         PspResult first = psp.gateway().refund(psp.name(), refund, attempt, AMOUNT);
@@ -285,7 +311,7 @@ abstract class PspGatewayContract {
     @Test
     void anAchSubmitWhoseAnswerIsLostIsUnknownAndItsResendReturnsWhatRanWithoutRunningAgain() {
         PspUnderTest psp = psp();
-        String bankAccount = token(psp.bankUnknownOn("submit"));
+        String bankAccount = token(psp.bankAnswerLostOn(Operation.SUBMIT));
         String attempt = newId();
 
         assertThat(psp.gateway().submitAch(psp.name(), attempt, AMOUNT, bankAccount))
@@ -299,21 +325,21 @@ abstract class PspGatewayContract {
     @Test
     void anAchCancelWhoseAnswerIsLostIsUnknownAndItsResendReturnsWhatRanWithoutRunningAgain() {
         PspUnderTest psp = psp();
-        String attempt = submitted(psp, token(psp.bankUnknownOn("cancel")));
+        assumeTrue(psp.achCancelWindowOpensOnSubmit(), "the PSP under test settles ACH at once");
+        String attempt = submitted(psp, token(psp.bankAnswerLostOn(Operation.CANCEL)));
 
         assertThat(psp.gateway().cancelAch(psp.name(), attempt)).isInstanceOf(PspResult.Unknown.class);
 
         PspResult resent = psp.gateway().cancelAch(psp.name(), attempt);
-        assertThat(resent).isInstanceOfSatisfying(
-                PspResult.Completed.class, c -> assertThat(c.fact().type()).isEqualTo(PspFact.CANCELED));
+        assertCompleted(resent, PspFact.CANCELED, attempt);
         assertThat(psp.gateway().cancelAch(psp.name(), attempt)).isEqualTo(resent);
     }
 
     @Test
     void anAchRefundWhoseAnswerIsLostIsUnknownAndItsResendReturnsWhatRanWithoutRunningAgain() {
         PspUnderTest psp = psp();
-        String attempt = submitted(psp, token(psp.bankUnknownOn("refund")));
-        psp.debitSucceeds(attempt);
+        String attempt = submitted(psp, token(psp.bankAnswerLostOn(Operation.REFUND)));
+        assumeTrue(psp.debitSucceeds(attempt), "the PSP under test can't be made to settle a debit");
         String refund = newId();
 
         assertThat(psp.gateway().refund(psp.name(), refund, attempt, AMOUNT)).isInstanceOf(PspResult.Unknown.class);
@@ -326,7 +352,7 @@ abstract class PspGatewayContract {
     @Test
     void aRateLimitedAchSubmitIsNotExecutedAndItsResendRunsIt() {
         PspUnderTest psp = psp();
-        String bankAccount = token(psp.bankNotExecutedOn("submit"));
+        String bankAccount = token(psp.bankNotExecutedOn(Operation.SUBMIT));
         String attempt = newId();
 
         assertThat(psp.gateway().submitAch(psp.name(), attempt, AMOUNT, bankAccount))
@@ -346,7 +372,7 @@ abstract class PspGatewayContract {
     @Test
     void anAuthorizeWhoseAnswerIsLostIsUnknownAndItsResendReturnsWhatRanWithoutRunningAgain() {
         PspUnderTest psp = psp();
-        String card = token(psp.cardUnknownOn("authorize"));
+        String card = token(psp.cardAnswerLostOn(Operation.AUTHORIZE));
         String attempt = newId();
 
         assertThat(psp.gateway().authorize(psp.name(), attempt, AMOUNT, card, false))
@@ -361,7 +387,7 @@ abstract class PspGatewayContract {
     @Test
     void aCaptureWhoseAnswerIsLostIsUnknownAndItsResendReturnsWhatRanWithoutRunningAgain() {
         PspUnderTest psp = psp();
-        String attempt = authorized(psp, token(psp.cardUnknownOn("capture")));
+        String attempt = authorized(psp, token(psp.cardAnswerLostOn(Operation.CAPTURE)));
 
         assertThat(psp.gateway().capture(psp.name(), attempt, AMOUNT)).isInstanceOf(PspResult.Unknown.class);
 
@@ -373,20 +399,19 @@ abstract class PspGatewayContract {
     @Test
     void aVoidWhoseAnswerIsLostIsUnknownAndItsResendReturnsWhatRanWithoutRunningAgain() {
         PspUnderTest psp = psp();
-        String attempt = authorized(psp, token(psp.cardUnknownOn("void")));
+        String attempt = authorized(psp, token(psp.cardAnswerLostOn(Operation.VOID)));
 
         assertThat(psp.gateway().voidAuthorization(psp.name(), attempt)).isInstanceOf(PspResult.Unknown.class);
 
         PspResult resent = psp.gateway().voidAuthorization(psp.name(), attempt);
-        assertThat(resent).isInstanceOfSatisfying(
-                PspResult.Completed.class, c -> assertThat(c.fact().type()).isEqualTo(PspFact.VOIDED));
+        assertCompleted(resent, PspFact.VOIDED, attempt);
         assertThat(psp.gateway().voidAuthorization(psp.name(), attempt)).isEqualTo(resent);
     }
 
     @Test
     void aCardRefundWhoseAnswerIsLostIsUnknownAndItsResendRunsNoSecondRefund() {
         PspUnderTest psp = psp();
-        String attempt = captured(psp, token(psp.cardUnknownOn("refund")));
+        String attempt = captured(psp, token(psp.cardAnswerLostOn(Operation.REFUND)));
         String refund = newId();
 
         assertThat(psp.gateway().refund(psp.name(), refund, attempt, 6_000)).isInstanceOf(PspResult.Unknown.class);
@@ -395,8 +420,8 @@ abstract class PspGatewayContract {
         PspResult resent = psp.gateway().refund(psp.name(), refund, attempt, 6_000);
         assertCompleted(resent, PspFact.REFUND_SUCCEEDED, attempt, 6_000);
         assertThat(psp.gateway().refund(psp.name(), refund, attempt, 6_000)).isEqualTo(resent);
-        // Had a resend run, more than the capture would be refunded and this would be rejected. The
-        // card loses this refund's first answer too, so it is resent.
+        // Had a resend run, more than the capture would be refunded and this would be rejected.
+        // Unknown here says nothing about that, so a lost answer is resent, with the same key.
         String rest = newId();
         PspResult restResult = psp.gateway().refund(psp.name(), rest, attempt, 4_000);
         if (restResult instanceof PspResult.Unknown) {
@@ -408,7 +433,7 @@ abstract class PspGatewayContract {
     @Test
     void anAuthorizeThatFailedUnrunIsUnknownThePspHasNoRecordAndItsResendRunsIt() {
         PspUnderTest psp = psp();
-        String card = token(psp.cardLostOn("authorize"));
+        String card = token(psp.cardFailsUnrunOn(Operation.AUTHORIZE));
         String attempt = newId();
 
         assertThat(psp.gateway().authorize(psp.name(), attempt, AMOUNT, card, false))
@@ -424,7 +449,7 @@ abstract class PspGatewayContract {
     @Test
     void aRateLimitedAuthorizeIsNotExecutedAndItsResendRunsIt() {
         PspUnderTest psp = psp();
-        String card = token(psp.cardNotExecutedOn("authorize"));
+        String card = token(psp.cardNotExecutedOn(Operation.AUTHORIZE));
         String attempt = newId();
 
         assertThat(psp.gateway().authorize(psp.name(), attempt, AMOUNT, card, false))
@@ -439,7 +464,7 @@ abstract class PspGatewayContract {
     @Test
     void aResendWhileTheFirstCallIsStillInFlightIsNotExecutedAndTheCallRunsOnce() throws InterruptedException {
         PspUnderTest psp = psp();
-        String attempt = authorized(psp, token(psp.cardInFlightOn("capture")));
+        String attempt = authorized(psp, token(psp.cardInFlightOn(Operation.CAPTURE)));
 
         assertThat(psp.gateway().capture(psp.name(), attempt, AMOUNT)).isInstanceOf(PspResult.Unknown.class);
         PspResult resent = psp.gateway().capture(psp.name(), attempt, AMOUNT);
@@ -530,9 +555,19 @@ abstract class PspGatewayContract {
 
     /** The fact of a {@link PspResult.Completed} of this type, about this attempt, of this amount. */
     PspFact assertCompleted(PspResult result, String type, String attemptId, long amount) {
+        PspFact fact = assertCompleted(result, type, attemptId);
+        assertThat(fact.amount()).isEqualTo(amount);
+        return fact;
+    }
+
+    /** The fact of a {@link PspResult.Completed} of this type, about this attempt. */
+    PspFact assertCompleted(PspResult result, String type, String attemptId) {
         assertThat(result).isInstanceOf(PspResult.Completed.class);
         PspFact fact = ((PspResult.Completed) result).fact();
-        assertFact(fact, type, attemptId, amount);
+        assertThat(fact.psp()).isEqualTo(psp().name());
+        assertThat(fact.type()).isEqualTo(type);
+        assertThat(fact.attemptId()).isEqualTo(attemptId);
+        assertThat(fact.eventId()).isNotBlank();
         return fact;
     }
 

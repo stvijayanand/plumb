@@ -27,7 +27,7 @@ class SimulatorPspGatewayContractTest extends PspGatewayContract {
     private static final Duration PSP_TIMEOUT = Duration.ofSeconds(1);
 
     private static ConfigurableApplicationContext simulator;
-    private static Http admin;
+    private static SimulatorAdmin admin;
     private static SimulatorPspGateway gateway;
 
     @BeforeAll
@@ -50,7 +50,7 @@ class SimulatorPspGatewayContractTest extends PspGatewayContract {
                                                 "--simulator.retry-after=1s")
                                         .toArray(String[]::new));
         URI url = URI.create("http://localhost:" + simulator.getEnvironment().getProperty("local.server.port"));
-        admin = new Http(url);
+        admin = new SimulatorAdmin(url);
         gateway = new SimulatorPspGateway(properties(url));
     }
 
@@ -61,7 +61,7 @@ class SimulatorPspGatewayContractTest extends PspGatewayContract {
 
     @BeforeEach
     void resetSimulator() {
-        expectOk(admin.post("/admin/reset", Map.of(), "{}"));
+        admin.reset();
     }
 
     /** Just enough settings for the adapter: the one PSP, and its timeout. */
@@ -73,6 +73,8 @@ class SimulatorPspGatewayContractTest extends PspGatewayContract {
                 Map.of(Method.CARD, NAME, Method.ACH, NAME),
                 PSP_TIMEOUT,
                 new OrchestratorProperties.CaptureWorker(Duration.ofSeconds(1)),
+                // None of the rest is the adapter's: inbox worker, sweeper, T3, webhook tolerance,
+                // idempotency, risk, fees, retries.
                 null,
                 null,
                 null,
@@ -112,23 +114,23 @@ class SimulatorPspGatewayContractTest extends PspGatewayContract {
                 }
 
                 @Override
-                public Optional<String> cardUnknownOn(String operation) {
-                    return Optional.of("card_timeout_after_" + operation);
+                public Optional<String> cardAnswerLostOn(Operation operation) {
+                    return Optional.of("card_timeout_after_" + operation.wireName());
                 }
 
                 @Override
-                public Optional<String> cardLostOn(String operation) {
-                    return Optional.of("card_5xx_without_effect_on_" + operation);
+                public Optional<String> cardFailsUnrunOn(Operation operation) {
+                    return Optional.of("card_5xx_without_effect_on_" + operation.wireName());
                 }
 
                 @Override
-                public Optional<String> cardNotExecutedOn(String operation) {
-                    return Optional.of("card_rate_limited_on_" + operation);
+                public Optional<String> cardNotExecutedOn(Operation operation) {
+                    return Optional.of("card_rate_limited_on_" + operation.wireName());
                 }
 
                 @Override
-                public Optional<String> cardInFlightOn(String operation) {
-                    return Optional.of("card_in_flight_on_" + operation);
+                public Optional<String> cardInFlightOn(Operation operation) {
+                    return Optional.of("card_in_flight_on_" + operation.wireName());
                 }
 
                 @Override
@@ -137,46 +139,46 @@ class SimulatorPspGatewayContractTest extends PspGatewayContract {
                 }
 
                 @Override
-                public Optional<String> bankUnknownOn(String operation) {
-                    return Optional.of("bank_5xx_with_effect_on_" + operation);
+                public Optional<String> bankAnswerLostOn(Operation operation) {
+                    return Optional.of("bank_5xx_with_effect_on_" + operation.wireName());
                 }
 
                 @Override
-                public Optional<String> bankNotExecutedOn(String operation) {
-                    return Optional.of("bank_rate_limited_on_" + operation);
+                public Optional<String> bankNotExecutedOn(Operation operation) {
+                    return Optional.of("bank_rate_limited_on_" + operation.wireName());
                 }
 
                 @Override
-                public void payerPassesStepUp(String attemptId) {
-                    expectOk(admin.post(
-                            "/admin/payments/" + attemptId + "/step-up", Map.of(), "{\"outcome\":\"passed\"}"));
+                public boolean payerPassesStepUp(String attemptId) {
+                    Http.Response response = admin.stepUp(attemptId, "passed");
+                    if (response.status() != 200) {
+                        throw new IllegalStateException("step-up refused: " + response.status() + " " + response.text());
+                    }
+                    return true;
                 }
 
                 @Override
-                public void debitSucceeds(String attemptId) {
+                public boolean debitSucceeds(String attemptId) {
                     // Submitted Monday 15:00: it succeeds two business days later, Wednesday 15:00.
-                    advance("P2D");
+                    admin.advance("P2D");
+                    return true;
                 }
 
                 @Override
-                public void cancelWindowCloses(String attemptId) {
+                public boolean cancelWindowCloses(String attemptId) {
                     // Cancel works until the end of the submit business day, Monday.
-                    advance("P1D");
+                    admin.advance("P1D");
+                    return true;
+                }
+
+                @Override
+                public boolean achCancelWindowOpensOnSubmit() {
+                    return true;
                 }
             };
 
     @Override
     PspUnderTest psp() {
         return SIMULATOR;
-    }
-
-    private static void advance(String by) {
-        expectOk(admin.post("/admin/clock/advance", Map.of(), "{\"by\":\"%s\"}".formatted(by)));
-    }
-
-    private static void expectOk(Http.Response response) {
-        if (response.status() != 200) {
-            throw new IllegalStateException("simulator admin call failed: " + response.status() + " " + response.text());
-        }
     }
 }

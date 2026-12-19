@@ -51,9 +51,25 @@ final class SimulatorAdmin {
 
     /** Sets the simulator's chaos profile (psp-simulator/README.md, Chaos). */
     void chaos(String profile) {
-        Http.Response response = http.put("/admin/chaos", profile);
+        expectOk(http.put("/admin/chaos", profile), "chaos profile");
+    }
+
+    /**
+     * Moves the simulator's clock forward by an ISO-8601 duration. Only for an instance that keeps
+     * its own clock: one with a clock owner refuses it.
+     */
+    void advance(String by) {
+        expectOk(http.post("/admin/clock/advance", Map.of(), "{\"by\":\"%s\"}".formatted(by)), "clock advance");
+    }
+
+    /** Clears the simulator's payments, refunds, idempotency records, facts and chaos, and resets its clock. */
+    void reset() {
+        expectOk(http.post("/admin/reset", Map.of(), "{}"), "reset");
+    }
+
+    private static void expectOk(Http.Response response, String call) {
         if (response.status() != 200) {
-            throw new IllegalStateException("chaos profile refused: " + response.text());
+            throw new IllegalStateException(call + " refused: " + response.status() + " " + response.text());
         }
     }
 
