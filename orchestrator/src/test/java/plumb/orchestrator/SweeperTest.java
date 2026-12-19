@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
+import plumb.outbox.OutboxEvent;
 
 /**
  * The sweeper (#101): it resumes every payment stuck longer than the idempotency lock without
@@ -323,5 +324,43 @@ class SweeperTest extends OrchestratorTestBase {
         assertThat(ledgerEvents(merchant.id()))
                 .extracting(e -> e.payload().path("kind").asString())
                 .containsExactly("AUTHORIZATION", "CAPTURE");
+    }
+
+    /**
+     * A resend the PSP rejects (here a cancel it refuses, its answer stored) would get the same
+     * rejection however often it is sent. The sweeper raises one reconciliation break and stops
+     * taking the payment up, so a person decides; it doesn't resend every lock's length forever.
+     */
+    @Test
+    void aResendThePspRejectsRaisesOneBreakAndTheSweeperStops() throws Exception {
+        Merchant merchant = newMerchant("new");
+        Http.Response created =
+                createPayment(merchant, UUID.randomUUID().toString(), achPayment(27_272, "bank_ok"));
+        assertThat(created.string("state")).isEqualTo("processing");
+        String paymentId = created.string("id");
+        String attemptId = created.at("attempts").get(0).path("id").asString();
+        pspCalls.fault(
+                call -> call.operation().equals("cancel") && call.attemptId().equals(attemptId),
+                call -> new PspResult.Rejected("debit_failed"));
+
+        Http.Response canceling =
+                http().post("/payments/" + paymentId + "/cancel", merchant.auth(UUID.randomUUID().toString()), "");
+        assertThat(canceling.status()).as(canceling.text()).isEqualTo(202);
+        assertThat(canceling.string("state")).isEqualTo("canceling");
+
+        List<OutboxEvent> breaks = await(() -> breakEvents(paymentId), b -> !b.isEmpty(), "a break");
+        assertThat(breaks).hasSize(1);
+        assertThat(breaks.get(0).payload().path("kind").asString()).isEqualTo("resend_rejected");
+        assertThat(breaks.get(0).payload().path("psp_answer").asString()).isEqualTo("debit_failed");
+        long cancels = cancelCalls(attemptId);
+        // Three more lock lengths: no more resends, and no second break.
+        Thread.sleep(6_000);
+        assertThat(cancelCalls(attemptId)).isEqualTo(cancels);
+        assertThat(breakEvents(paymentId)).hasSize(1);
+        assertThat(getPayment(merchant, paymentId).string("state")).isEqualTo("canceling");
+    }
+
+    private long cancelCalls(String attemptId) {
+        return pspCalls.calls(attemptId).stream().filter(c -> c.operation().equals("cancel")).count();
     }
 }

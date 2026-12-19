@@ -31,7 +31,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       {@code NotExecutedRetry} that ran out of time): the call is resent with the same PSP key.
  * </ul>
  *
- * <p>The answer is applied as a request's T3 applies it ({@link PspCalls}). Idempotency records are
+ * <p>The answer is applied as a request's T3 applies it ({@link PspCalls}). An answer a resend can
+ * never change, a rejection the PSP stored (a cancel refused because the debit failed, a capture
+ * of an expired authorization), raises one reconciliation break, and the sweeper stops taking the
+ * payment up while it stays in that state, so it never resends every lock's length forever; a PSP
+ * fact that moves the payment on lets it take the payment up again. A decline stops it the same
+ * way, without a break. Idempotency records are
  * not swept: a client replay builds its response from the payment as the sweeper left it.
  *
  * <p>The sweeper can be paused, like the capture worker, for tests and game days.
@@ -45,6 +50,7 @@ class Sweeper implements SchedulingConfigurer {
     private final Payments payments;
     private final PspCalls pspCalls;
     private final AttemptRisk attemptRisk;
+    private final ReconciliationBreaks breaks;
     private final OrchestratorProperties properties;
 
     /** Held for each run, so runs never overlap and {@link #pause} can wait for one to finish. */
@@ -57,11 +63,13 @@ class Sweeper implements SchedulingConfigurer {
             Payments payments,
             PspCalls pspCalls,
             AttemptRisk attemptRisk,
+            ReconciliationBreaks breaks,
             OrchestratorProperties properties) {
         this.transactions = transactions;
         this.payments = payments;
         this.pspCalls = pspCalls;
         this.attemptRisk = attemptRisk;
+        this.breaks = breaks;
         this.properties = properties;
     }
 
@@ -133,7 +141,37 @@ class Sweeper implements SchedulingConfigurer {
         }
         Payments.Attempt sent = attempt;
         pspCalls.send(payment, sent)
-                .ifPresent(result -> transactions.executeWithoutResult(status -> pspCalls.apply(sent, result)));
+                .ifPresent(
+                        result ->
+                                transactions.executeWithoutResult(
+                                        status -> {
+                                            pspCalls.apply(sent, result);
+                                            stopIfFinal(sent, result);
+                                        }));
+    }
+
+    /**
+     * An answer a resend with the same key would only get again: a rejection (other than too late
+     * to cancel, which {@link PspCalls} applies) raises a reconciliation break, and a decline,
+     * which automatic retries will handle (#103), is logged. Either way the sweeper stops taking
+     * the payment up while it stays in the state the call was sent from.
+     */
+    private void stopIfFinal(Payments.Attempt sent, PspResult result) {
+        boolean rejected =
+                result instanceof PspResult.Rejected r && !PspGateway.TOO_LATE_TO_CANCEL.equals(r.reason());
+        if (!rejected && !(result instanceof PspResult.Declined)) {
+            return;
+        }
+        Payments.Attempt current = payments.lockByAttempt(sent.id()).orElseThrow();
+        if (current.state() != sent.state()) {
+            return;
+        }
+        if (result instanceof PspResult.Rejected r) {
+            breaks.raiseResendRejected(current, r.reason());
+        } else {
+            log.warn("PSP declined the resend for attempt {}; the sweeper leaves it", sent.id());
+        }
+        payments.stopSweeping(current.paymentId(), current.state());
     }
 
     /**

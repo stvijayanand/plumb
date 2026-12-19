@@ -334,7 +334,8 @@ class Payments {
      * Locks the payment that has waited longest on Plumb's next move, unchanged and not swept for
      * longer than {@code stuckFor} on the wall clock, that no one else has locked, and marks it
      * swept now: what the sweeper takes up next. A payment waits on Plumb in <i>created</i> with an
-     * attempt open, in a state whose PSP call is in flight, and in an unknown-outcome state.
+     * attempt open, in a state whose PSP call is in flight, and in an unknown-outcome state;
+     * unless the sweeper stopped taking it up in the state it is in ({@link #stopSweeping}).
      */
     Optional<UUID> lockNextToSweep(Duration stuckFor) {
         Optional<UUID> next =
@@ -346,6 +347,7 @@ class Payments {
                                                   'submitting', 'submit_unknown', 'canceling', 'cancel_unknown')
                                   AND greatest(p.updated_at, coalesce(p.swept_at, p.updated_at))
                                       < now() - make_interval(secs => ?)
+                                  AND p.sweep_stopped_in IS DISTINCT FROM p.state
                                   AND (p.state <> 'created'
                                        OR EXISTS (SELECT 1 FROM attempt a
                                                   WHERE a.payment_id = p.id AND a.state = 'created'))
@@ -358,6 +360,17 @@ class Payments {
                         .optional();
         next.ifPresent(id -> jdbc.sql("UPDATE payment SET swept_at = now() WHERE id = ?").param(id).update());
         return next;
+    }
+
+    /**
+     * The sweeper stops taking the payment up while it stays in {@code state}: resending its call
+     * can't change the PSP's answer. A change to another state lets it take the payment up again.
+     * The caller holds the payment's row lock.
+     */
+    void stopSweeping(UUID paymentId, State state) {
+        jdbc.sql("UPDATE payment SET sweep_stopped_in = ? WHERE id = ?")
+                .params(state.wireName(), paymentId)
+                .update();
     }
 
     /** The merchant's payment created with this idempotency key, which stays its key for good. */

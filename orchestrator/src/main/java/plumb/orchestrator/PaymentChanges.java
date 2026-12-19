@@ -27,7 +27,12 @@ final class PaymentChanges {
      *
      * @param attempt the attempt the fact is about, in the state the fact contradicts
      */
-    record RaisedBreak(UUID breakId, String kind, Payments.Attempt attempt, PspFact fact, Instant raisedAt) {}
+    /**
+     * A reconciliation break raised against the payment: about a PSP fact, or, with no fact, about
+     * the PSP's answer {@code pspAnswer} to a resend.
+     */
+    record RaisedBreak(
+            UUID breakId, String kind, Payments.Attempt attempt, PspFact fact, String pspAnswer, Instant raisedAt) {}
 
     /**
      * One payment's changes: its own, its attempts' in the order they first changed, and the
