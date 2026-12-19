@@ -36,11 +36,14 @@ class WebhookTest extends OrchestratorTestBase {
 
     @Test
     void aWebhookWithABadSignatureIsRejectedAndStoredNowhere() {
-        // A hard decline leaves the payment authorizing, so a forged authorization would apply.
+        // An authorize the PSP never saw, answered with a rejection, leaves the payment
+        // authorizing, so a forged authorization would apply.
         captureWorker.pause();
         Merchant merchant = newMerchant("new");
+        pspCalls.fault(call -> call.operation().equals("authorize"), call -> new PspResult.Rejected("simulated"));
         Http.Response created =
-                createPayment(merchant, UUID.randomUUID().toString(), cardPayment(10_000, "card_hard_decline"));
+                createPayment(merchant, UUID.randomUUID().toString(), cardPayment(10_000, "card_ok"));
+        pspCalls.clearFaults();
         String paymentId = created.string("id");
         String attemptId = created.at("attempts").get(0).path("id").asString();
         String forged = authorizedFact("psp-a", "evt_forged_" + UUID.randomUUID(), attemptId, 10_000);

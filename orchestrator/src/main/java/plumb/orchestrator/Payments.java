@@ -4,6 +4,9 @@ import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -302,13 +305,146 @@ class Payments {
 
     /**
      * Closes the attempt <i>declined</i> without counting it toward the cap, for {@code reason}
-     * ({@code RISK_UNAVAILABLE}): the payment stays in <i>created</i>, where the next attempt opens.
+     * ({@code RISK_UNAVAILABLE}), at {@code at} on the simulated clock: the payment stays in
+     * <i>created</i>, where the next attempt opens.
      */
-    void closeUncounted(Attempt attempt, String reason) {
-        jdbc.sql("UPDATE attempt SET state = ?, uncounted_reason = ? WHERE id = ?")
-                .params(State.DECLINED.wireName(), reason, attempt.id())
+    void closeUncounted(Attempt attempt, String reason, Instant at) {
+        jdbc.sql("UPDATE attempt SET state = ?, uncounted_reason = ?, uncounted_at = ? WHERE id = ?")
+                .params(State.DECLINED.wireName(), reason, at.atOffset(ZoneOffset.UTC), attempt.id())
                 .update();
         changes().attempt(attempt.paymentId(), attempt.id(), attempt.state(), State.DECLINED);
+    }
+
+    /**
+     * The attempt <i>failed</i>, and its payment waits <i>retry scheduled</i> until {@code retryAt}
+     * on the simulated clock, when its next attempt opens.
+     */
+    void scheduleRetry(Attempt attempt, Instant retryAt) {
+        jdbc.sql("UPDATE attempt SET state = ? WHERE id = ?")
+                .params(State.FAILED.wireName(), attempt.id())
+                .update();
+        jdbc.sql("UPDATE payment SET state = ?, retry_at = ? WHERE id = ?")
+                .params(State.RETRY_SCHEDULED.wireName(), retryAt.atOffset(ZoneOffset.UTC), attempt.paymentId())
+                .update();
+        changes().attempt(attempt.paymentId(), attempt.id(), attempt.state(), State.FAILED);
+        changes().payment(attempt.paymentId(), attempt.state(), State.RETRY_SCHEDULED);
+    }
+
+    /**
+     * The scheduled retry falls due: the payment goes back to <i>created</i> and opens its next
+     * attempt, pinned to {@code psp}. The caller holds the payment's row lock.
+     */
+    Attempt openScheduledAttempt(UUID paymentId, String psp) {
+        jdbc.sql("UPDATE payment SET state = ?, retry_at = NULL WHERE id = ?")
+                .params(State.CREATED.wireName(), paymentId)
+                .update();
+        changes().payment(paymentId, State.RETRY_SCHEDULED, State.CREATED);
+        return openAttempt(paymentId, psp);
+    }
+
+    /**
+     * The attempt a scheduled retry opened closed uncounted: the payment goes from <i>created</i>
+     * back to <i>retry scheduled</i>, until {@code retryAt} on the simulated clock. The caller
+     * holds the payment's row lock.
+     */
+    void rescheduleRetry(UUID paymentId, Instant retryAt) {
+        jdbc.sql("UPDATE payment SET state = ?, retry_at = ? WHERE id = ?")
+                .params(State.RETRY_SCHEDULED.wireName(), retryAt.atOffset(ZoneOffset.UTC), paymentId)
+                .update();
+        changes().payment(paymentId, State.CREATED, State.RETRY_SCHEDULED);
+    }
+
+    /** How many of the payment's attempts count toward its cap: never the attempt number. */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    long countedAttempts(UUID paymentId) {
+        return attempts(paymentId).stream().filter(Attempt::counted).count();
+    }
+
+    /**
+     * The earliest time after {@code after} and before {@code before}, on the simulated clock, at
+     * which a due job has work: a scheduled retry falls due, or a payment left in <i>created</i>
+     * after an uncounted attempt has waited {@code abandonedAfter}. A clock advance stops there.
+     */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    Optional<Instant> nextDue(Instant after, Instant before, Duration abandonedAfter) {
+        return jdbc.sql(
+                        """
+                        SELECT min(due) FROM (
+                            SELECT retry_at AS due FROM payment WHERE state = 'retry_scheduled'
+                            UNION ALL
+                            SELECT max(a.uncounted_at) + make_interval(secs => ?) AS due
+                            FROM payment p JOIN attempt a ON a.payment_id = p.id
+                            WHERE p.state = 'created'
+                            GROUP BY p.id
+                            HAVING bool_and(a.state <> 'created')
+                        ) d
+                        WHERE due > ? AND due < ?
+                        """)
+                .params(
+                        abandonedAfter.toMillis() / 1000.0,
+                        after.atOffset(ZoneOffset.UTC),
+                        before.atOffset(ZoneOffset.UTC))
+                .query((row, n) -> Optional.ofNullable(row.getObject(1, OffsetDateTime.class)))
+                .single()
+                .map(OffsetDateTime::toInstant);
+    }
+
+    /**
+     * The payment stops retrying: from <i>retry scheduled</i> to <i>failed</i>, its last attempt
+     * failed already. The caller holds the payment's row lock.
+     */
+    void stopRetrying(UUID paymentId) {
+        jdbc.sql("UPDATE payment SET state = ?, retry_at = NULL WHERE id = ?")
+                .params(State.FAILED.wireName(), paymentId)
+                .update();
+        changes().payment(paymentId, State.RETRY_SCHEDULED, State.FAILED);
+    }
+
+    /** The payments whose scheduled retry is due at {@code now}, on the simulated clock, earliest first. */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    List<UUID> retriesDue(Instant now) {
+        return jdbc.sql(
+                        """
+                        SELECT id FROM payment
+                        WHERE state = 'retry_scheduled' AND retry_at <= ?
+                        ORDER BY retry_at
+                        """)
+                .param(now.atOffset(ZoneOffset.UTC))
+                .query(UUID.class)
+                .list();
+    }
+
+    /**
+     * Locks a payment no one else has locked that waits in <i>created</i> with no attempt open,
+     * its last attempt closed uncounted at or before {@code cutoff} on the simulated clock: one
+     * the client never retried.
+     */
+    Optional<UUID> lockNextAbandoned(Instant cutoff) {
+        return jdbc.sql(
+                        """
+                        SELECT p.id FROM payment p
+                        WHERE p.state = 'created'
+                          AND NOT EXISTS (SELECT 1 FROM attempt a
+                                          WHERE a.payment_id = p.id AND a.state = 'created')
+                          AND (SELECT max(a.uncounted_at) FROM attempt a WHERE a.payment_id = p.id) <= ?
+                        ORDER BY p.created_at
+                        LIMIT 1
+                        FOR UPDATE OF p SKIP LOCKED
+                        """)
+                .param(cutoff.atOffset(ZoneOffset.UTC))
+                .query(UUID.class)
+                .optional();
+    }
+
+    /**
+     * Cancels a payment left in <i>created</i> with no attempt open: only the payment moves, to
+     * <i>canceled</i>. The caller holds the payment's row lock.
+     */
+    void cancelAbandoned(UUID paymentId) {
+        jdbc.sql("UPDATE payment SET state = ? WHERE id = ?")
+                .params(State.CANCELED.wireName(), paymentId)
+                .update();
+        changes().payment(paymentId, State.CREATED, State.CANCELED);
     }
 
     /** Locks the payment's row until commit, and reads it. */

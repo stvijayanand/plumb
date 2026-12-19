@@ -26,6 +26,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param idempotency the API idempotency records' upkeep
  * @param risk the risk call's deadline and circuit breaker, and the fallback policy
  * @param fees the platform and PSP fee schedules
+ * @param retries automatic retries' delays, on the simulated clock
  */
 @ConfigurationProperties("plumb.orchestrator")
 record OrchestratorProperties(
@@ -41,7 +42,8 @@ record OrchestratorProperties(
         @DefaultValue("5m") Duration webhookTolerance,
         @DefaultValue Idempotency idempotency,
         @DefaultValue Risk risk,
-        Fees fees) {
+        Fees fees,
+        @DefaultValue Retries retries) {
 
     OrchestratorProperties {
         Objects.requireNonNull(clockStart, "plumb.orchestrator.clock-start");
@@ -206,6 +208,39 @@ record OrchestratorProperties(
                         case ACH -> request.amount() <= achCap ? RiskDecision.APPROVE : RiskDecision.DECLINE;
                     };
             return Payments.RiskOutcome.fallback(value, version, reason);
+        }
+    }
+
+    /**
+     * Automatic retries (design doc section 6), on the simulated clock. A payment has up to {@value
+     * #MAX_COUNTED_ATTEMPTS} counted attempts.
+     *
+     * @param cardSoftDeclineDelay how many business days after a card soft decline the next attempt
+     *     opens
+     * @param achReinitiationDelay how many business days after an ACH R01 the debit is reinitiated
+     * @param abandonedAfter how long a payment waits in <i>created</i> after an uncounted attempt,
+     *     with no retry, before the sweeper cancels it
+     */
+    record Retries(
+            @DefaultValue("1") int cardSoftDeclineDelay,
+            @DefaultValue("2") int achReinitiationDelay,
+            @DefaultValue("7d") Duration abandonedAfter) {
+
+        /** The cap: 3 counted attempts, which for ACH R01 is the first and Nacha's two reinitiations. */
+        static final int MAX_COUNTED_ATTEMPTS = 3;
+
+        Retries {
+            if (cardSoftDeclineDelay < 0 || achReinitiationDelay < 0) {
+                throw new IllegalArgumentException("plumb.orchestrator.retries delays must not be negative");
+            }
+        }
+
+        /** How many business days after a retryable failure of {@code method} the next attempt opens. */
+        int delay(Method method) {
+            return switch (method) {
+                case CARD -> cardSoftDeclineDelay;
+                case ACH -> achReinitiationDelay;
+            };
         }
     }
 

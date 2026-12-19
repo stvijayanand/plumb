@@ -260,7 +260,7 @@ class AchPaymentTest extends OrchestratorTestBase {
 
     /**
      * R02 (account closed): the debit fails one business day after submit, before it would
-     * succeed, and nothing posts. Retries of R01 come with #103.
+     * succeed, and nothing posts. R01 is reinitiated instead (RetryTest).
      */
     @Test
     void aDebitThatFailsEndsFailedWithNothingPosted() {

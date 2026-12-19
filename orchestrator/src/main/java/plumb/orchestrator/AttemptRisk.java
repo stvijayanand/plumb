@@ -20,23 +20,30 @@ class AttemptRisk {
     private final TransactionTemplate transactions;
     private final Payments payments;
     private final RiskCheck riskCheck;
+    private final RevokedMandates mandates;
+    private final SimulatedClock clock;
     private final OrchestratorProperties properties;
 
     AttemptRisk(
             TransactionTemplate transactions,
             Payments payments,
             RiskCheck riskCheck,
+            RevokedMandates mandates,
+            SimulatedClock clock,
             OrchestratorProperties properties) {
         this.transactions = transactions;
         this.payments = payments;
         this.riskCheck = riskCheck;
+        this.mandates = mandates;
+        this.clock = clock;
         this.properties = properties;
     }
 
     /**
      * The risk call and T2, if no risk outcome is committed yet: the payment and its current
      * attempt as they then stand. If the last attempt closed uncounted, a create request opens the
-     * next one on the same payment first (the sweeper takes up only payments with an attempt open).
+     * next one on the same payment first, if the payment is still in <i>created</i> (the sweeper
+     * takes up only payments with an attempt open, and cancels one abandoned there).
      * The risk call holds no transaction or lock, and a duplicate call for the same attempt gets
      * the decision the risk service already logged.
      */
@@ -48,9 +55,11 @@ class AttemptRisk {
                         ? last
                         : transactions.execute(
                                 status -> {
-                                    payments.lock(paymentId);
+                                    // Only a payment still in created opens one: the sweeper may
+                                    // have canceled it, abandoned, meanwhile.
+                                    Payments.Payment locked = payments.lock(paymentId);
                                     Payments.Attempt current = payments.currentAttempt(paymentId);
-                                    return current.counted()
+                                    return current.counted() || locked.state() != State.CREATED
                                             ? current
                                             : payments.openAttempt(
                                                     paymentId, properties.pspFor(payment.method()));
@@ -68,8 +77,9 @@ class AttemptRisk {
                                 payment.amount()));
 
         // T2: the risk outcome, which never changes after, and the new state. A fallback that
-        // declines closes the attempt uncounted and leaves the payment in created. If another
-        // request committed an outcome meanwhile, that one stands.
+        // declines closes the attempt uncounted and leaves the payment in created. An ACH debit
+        // about to be submitted on a mandate revoked since the payment was created fails instead,
+        // with no PSP call. If another request committed an outcome meanwhile, that one stands.
         Payments.Attempt decided =
                 transactions.execute(
                         status -> {
@@ -80,10 +90,13 @@ class AttemptRisk {
                             }
                             payments.commitRiskOutcome(current, outcome);
                             if (outcome.riskUnavailable()) {
-                                payments.closeUncounted(current, Payments.RISK_UNAVAILABLE);
+                                payments.closeUncounted(current, Payments.RISK_UNAVAILABLE, clock.instant());
                             } else {
-                                payments.transition(
-                                        current, stateAfterRisk(payment.method(), outcome.value()));
+                                State next = stateAfterRisk(payment.method(), outcome.value());
+                                if (next == State.SUBMITTING && mandates.blockSubmit(payment)) {
+                                    next = State.FAILED;
+                                }
+                                payments.transition(current, next);
                             }
                             return payments.attempt(attempt.id()).orElseThrow();
                         });

@@ -31,7 +31,8 @@ import plumb.ledger.Refund;
  * <p>So far the card happy path, step up, review, void and expiry (<i>authorized</i>,
  * <i>authentication failed</i>, <i>captured</i>, <i>voided</i> and <i>expired</i>) and ACH:
  * <i>debit processing</i>, <i>debit succeeded</i>, <i>debit failed</i>, <i>canceled</i> and
- * <i>return</i>, each from its call's unknown-outcome state too; and refunds (#102): <i>refund
+ * <i>return</i>, each from its call's unknown-outcome state too, a <i>debit failed</i> with R01
+ * scheduling a reinitiation within the cap (#103, {@link Retries}); and refunds (#102): <i>refund
  * pending</i>, <i>refund succeeded</i> and <i>refund failed</i>, applied to the refund the fact
  * names, under its payment's row lock. Other fact types, and facts for an attempt or a refund
  * Plumb has no record of, are left unhandled: neither applied nor raised, and logged.
@@ -66,6 +67,9 @@ class PspFacts {
     }
 
     private static final Logger log = LoggerFactory.getLogger(PspFacts.class);
+
+    /** The Nacha return code for insufficient funds: the one a failed debit is reinitiated for. */
+    private static final String R01 = "R01";
 
     /**
      * The states the PSP's <i>authorized</i> and <i>authentication failed</i> facts move a card
@@ -128,6 +132,7 @@ class PspFacts {
     private final Ledger ledger;
     private final Merchants merchants;
     private final Fees fees;
+    private final Retries retries;
     private final OrchestratorProperties properties;
 
     PspFacts(
@@ -138,6 +143,7 @@ class PspFacts {
             Ledger ledger,
             Merchants merchants,
             Fees fees,
+            Retries retries,
             OrchestratorProperties properties) {
         this.payments = payments;
         this.refunds = refunds;
@@ -146,6 +152,7 @@ class PspFacts {
         this.ledger = ledger;
         this.merchants = merchants;
         this.fees = fees;
+        this.retries = retries;
         this.properties = properties;
     }
 
@@ -225,10 +232,11 @@ class PspFacts {
             }
             case PspFact.DEBIT_FAILED -> {
                 if (DEBIT_FAILS_FROM.contains(attempt.state())) {
-                    // Nothing was posted for a debit that never succeeded, so nothing is. Every
-                    // code fails the payment until R01 reinitiation comes with #103.
-                    payments.transition(attempt, State.FAILED);
+                    // Nothing was posted for a debit that never succeeded, so nothing is. R01 is
+                    // reinitiated, within the cap, unless the merchant was canceling it; any
+                    // other code fails the payment.
                     revokeIfUnauthorized(payment, fact);
+                    retries.failed(attempt, reinitiable(attempt, fact), fact.occurredAt());
                     return Outcome.APPLIED;
                 }
                 return ignoreOrRaise(payment, attempt, fact, State.FAILED);
@@ -418,6 +426,16 @@ class PspFacts {
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }
+    }
+
+    /**
+     * Whether a <i>debit failed</i> may be reinitiated: R01 (insufficient funds), Nacha's one code
+     * for it, on a debit the merchant wasn't canceling.
+     */
+    private static boolean reinitiable(Payments.Attempt attempt, PspFact fact) {
+        return R01.equals(fact.pspCode())
+                && attempt.state() != State.CANCELING
+                && attempt.state() != State.CANCEL_UNKNOWN;
     }
 
     /** An unauthorized return code revokes the payer's mandate to the merchant. */

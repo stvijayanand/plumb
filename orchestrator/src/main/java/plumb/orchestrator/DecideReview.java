@@ -20,7 +20,8 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>a card, approved: <i>authorized</i>, and the capture worker captures it. No PSP call.
  *   <li>a card, declined: <i>voiding</i>, then the PSP void, keyed {@code <attempt id>:void}.
  *   <li>an ACH payment, approved: <i>submitting</i>, then the PSP submit, keyed {@code <attempt
- *       id>:submit}.
+ *       id>:submit}; or <i>failed</i>, with no PSP call, if the merchant's mandate for its token
+ *       was revoked while it waited (#103).
  *   <li>an ACH payment, declined: <i>canceled</i>. Nothing reached the PSP, so no PSP call.
  * </ul>
  *
@@ -86,6 +87,7 @@ class DecideReview {
     private final Payments payments;
     private final PspCalls pspCalls;
     private final RequestCommits requestCommits;
+    private final RevokedMandates mandates;
     private final JsonMapper json;
 
     DecideReview(
@@ -94,12 +96,14 @@ class DecideReview {
             Payments payments,
             PspCalls pspCalls,
             RequestCommits requestCommits,
+            RevokedMandates mandates,
             JsonMapper json) {
         this.transactions = transactions;
         this.idempotency = idempotency;
         this.payments = payments;
         this.pspCalls = pspCalls;
         this.requestCommits = requestCommits;
+        this.mandates = mandates;
         this.json = json;
     }
 
@@ -178,9 +182,13 @@ class DecideReview {
                     yield new Start.Answered(new Reply(saved.code(), saved.body()));
                 }
                 State next = next(payment.method(), request.decision());
+                if (next == State.SUBMITTING && mandates.blockSubmit(payment)) {
+                    // Revoked while it waited in review: no debit is submitted on it.
+                    next = State.FAILED;
+                }
                 payments.transition(payments.currentAttempt(payment.id()), next);
                 idempotency.resource(merchantId, request.idempotencyKey(), payment.id().toString());
-                if (next == State.AUTHORIZED || next == State.CANCELED) {
+                if (next == State.AUTHORIZED || next == State.CANCELED || next == State.FAILED) {
                     // No PSP call: the decision is done.
                     yield new Start.Answered(save(merchantId, request, payments.lock(payment.id())));
                 }

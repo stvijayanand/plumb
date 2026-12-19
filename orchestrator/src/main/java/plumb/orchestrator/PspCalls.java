@@ -23,7 +23,8 @@ import org.springframework.transaction.annotation.Transactional;
  * do waits <i>awaiting step up</i>; an answer that doesn't say what happened ({@link
  * PspResult.Unknown}) moves the attempt from its in-flight state to that state's unknown-outcome
  * twin, if the attempt is still in the state the call was sent from; an ACH cancel too late to act
- * on goes back to <i>processing</i>. Each of these leaves an attempt a fact has already moved on
+ * on goes back to <i>processing</i>; a declined authorize schedules a retry if the decline is soft
+ * and the payment has counted attempts left, and otherwise fails it ({@link Retries}). Each of these leaves an attempt a fact has already moved on
  * where the fact put it.
  */
 @Component
@@ -35,6 +36,7 @@ class PspCalls {
     private final Refunds refunds;
     private final PspFacts facts;
     private final PspGateway psps;
+    private final Retries retries;
     private final OrchestratorProperties properties;
 
     PspCalls(
@@ -42,11 +44,13 @@ class PspCalls {
             Refunds refunds,
             PspFacts facts,
             PspGateway psps,
+            Retries retries,
             OrchestratorProperties properties) {
         this.payments = payments;
         this.refunds = refunds;
         this.facts = facts;
         this.psps = psps;
+        this.retries = retries;
         this.properties = properties;
     }
 
@@ -193,6 +197,24 @@ class PspCalls {
                 if (twin.isPresent() && current.state() == sent.state()) {
                     log.warn("PSP call for attempt {} answered {}; its outcome is unknown", sent.id(), unknown);
                     payments.transition(current, twin.get());
+                }
+            }
+            case PspResult.Declined declined -> {
+                // The PSP declined the authorize: a soft decline is tried again on a new attempt,
+                // within the cap; a hard one fails the payment. Nothing was authorized.
+                Payments.Attempt current = lock(sent);
+                if (current.state() == State.AUTHORIZING || current.state() == State.AUTHORIZATION_UNKNOWN) {
+                    log.info(
+                            "PSP declined attempt {} ({}, {})",
+                            sent.id(),
+                            declined.soft() ? "soft" : "hard",
+                            declined.pspCode());
+                    retries.failed(current, declined.soft());
+                } else {
+                    log.warn(
+                            "PSP declined attempt {} in {}; left as it is",
+                            sent.id(),
+                            current.state().wireName());
                 }
             }
             case PspResult.Rejected rejected when PspGateway.TOO_LATE_TO_CANCEL.equals(rejected.reason()) -> {

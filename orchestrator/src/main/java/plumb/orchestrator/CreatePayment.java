@@ -51,9 +51,11 @@ import tools.jackson.databind.json.JsonMapper;
  * timeout, a reset, a 5xx) commits <i>authorization unknown</i> or <i>submit unknown</i> and saves
  * a 202 that shows it, with no status query in the request (#101); a PSP fact or the sweeper
  * resolves it. A {@code NotExecutedRetry} is resent with the same key within the PSP timeout, and
- * past it leaves the payment in flight ({@link PspCalls}). Any other PSP result than an
- * authorization or an accepted debit leaves the payment in flight and saves a 202 that shows it,
- * never a 201.
+ * past it leaves the payment in flight ({@link PspCalls}). A PSP decline (#103) saves a 202 with
+ * the payment <i>retry scheduled</i> if it was soft and the payment has counted attempts left, and
+ * otherwise a 402 {@code payment_failed}; so does an ACH debit whose mandate was revoked after T1,
+ * which fails in T2 with no PSP call. Any other PSP result than an authorization or an accepted
+ * debit leaves the payment in flight and saves a 202 that shows it, never a 201.
  */
 @Component
 class CreatePayment {
@@ -62,14 +64,18 @@ class CreatePayment {
 
     private static final Logger log = LoggerFactory.getLogger(CreatePayment.class);
 
-    /** The states a payment waits in for the PSP call's answer: the response is then a 202. */
+    /**
+     * The states a payment waits in for the PSP call's answer, or for its next attempt: the
+     * response is then a 202.
+     */
     private static final Set<State> IN_FLIGHT =
             EnumSet.of(
                     State.AUTHORIZING,
                     State.AUTHORIZATION_UNKNOWN,
                     State.AWAITING_STEP_UP,
                     State.SUBMITTING,
-                    State.SUBMIT_UNKNOWN);
+                    State.SUBMIT_UNKNOWN,
+                    State.RETRY_SCHEDULED);
 
     /** A valid create request, from an authenticated merchant. */
     record Request(
@@ -160,7 +166,8 @@ class CreatePayment {
             return unavailable();
         }
         Payments.Attempt attempt = ready.attempt();
-        if (attempt.uncountedReason().filter(Payments.RISK_UNAVAILABLE::equals).isPresent()) {
+        if (attempt.uncountedReason().filter(Payments.RISK_UNAVAILABLE::equals).isPresent()
+                && payments.payment(paymentId).orElseThrow().state() == State.CREATED) {
             // A retryable 503 that isn't saved, and the lock released, so a retry with the same
             // key opens the next attempt on the same payment at once.
             release(request, resume.lockedUntil());
@@ -200,12 +207,21 @@ class CreatePayment {
 
     /**
      * The response saved for the payment as it stands: a 402 {@code risk_declined} with the
-     * payment's id once risk declined it, and never why (ADR 0011); a 202 while it waits in flight
-     * for the PSP; else a 201.
+     * payment's id once risk declined it, and never why (ADR 0011); a 402 {@code payment_failed}
+     * with its id once it failed (a hard decline, a mandate revoked since); a 409 {@code
+     * payment_canceled} with its id for a replay of a payment the sweeper canceled, abandoned in
+     * <i>created</i>; a 202 while it waits in flight for the PSP or for a scheduled retry; else a
+     * 201.
      */
     private Reply response(Payments.Payment payment) {
         if (payment.state() == State.DECLINED) {
             return error(402, "risk_declined", payment.id().toString(), false);
+        }
+        if (payment.state() == State.FAILED) {
+            return error(402, "payment_failed", payment.id().toString(), false);
+        }
+        if (payment.state() == State.CANCELED) {
+            return error(409, "payment_canceled", payment.id().toString(), false);
         }
         int code = IN_FLIGHT.contains(payment.state()) ? 202 : 201;
         return new Reply(

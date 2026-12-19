@@ -105,7 +105,7 @@ A weekday, Monday to Friday. Plumb's calendar has no bank holidays. Delays after
 _Avoid_: Banking day, working day
 
 **Simulated clock**:
-Plumb's one source of business time, shared by every part of the system. It stands still until advanced, so a demo or test can jump days ahead. Latency, locks and retry delays are measured in real time instead.
+Plumb's one source of business time, shared by every part of the system. It stands still until advanced, so a demo or test can jump days ahead. Latency, locks and the backoff between resends of a call are measured in real time instead; the delay before an automatic retry is business time.
 _Avoid_: Fake time, demo clock, system time
 
 ### Ledger
@@ -131,6 +131,10 @@ _Avoid_: Fee withdrawal, revenue transfer
 **Attempt**:
 One try at collecting a payment through the PSP. A payment has up to three attempts, each with its own PSP reference.
 _Avoid_: Retry (when meaning the attempt itself), charge
+
+**Automatic retry**:
+A new attempt the platform opens by itself, on the simulated clock, after an attempt failed in a way that may be tried again (a card soft decline, an ACH R01), while the payment has counted attempts left. Meanwhile the payment is *retry scheduled*.
+_Avoid_: Resend (that repeats one PSP call with the same key), reattempt
 
 **Uncounted attempt**:
 An attempt that closed without a PSP call because the platform, not the payer, could not go on: risk unavailable or both PSPs unavailable. It doesn't count toward the payment's three attempts, and the payment stays in *created* for the next one.
@@ -161,7 +165,7 @@ The result of a PSP call whose effect the platform can't know, such as a timeout
 _Avoid_: Failed call, error, indeterminate
 
 **Sweeper**:
-The background worker that resumes a payment stuck waiting on the platform's next move for longer than the idempotency lock (an attempt with no risk outcome, a PSP call in flight, or an unknown outcome), so it resolves without waiting for the client. It asks the risk service again with the same attempt id, or queries the PSP and resends with the same key.
+The background worker that resumes a payment stuck waiting on the platform's next move for longer than the idempotency lock (an attempt with no risk outcome, a PSP call in flight, or an unknown outcome), so it resolves without waiting for the client. It asks the risk service again with the same attempt id, or queries the PSP and resends with the same key. It also cancels a payment left in *created* after an uncounted attempt that the client never retried, 7 days on.
 _Avoid_: Reaper, janitor, retry job (automatic retries open a new attempt; the sweeper never does)
 
 ### Events
