@@ -5,8 +5,8 @@ package plumb.orchestrator;
  * vendor. Each call names the PSP its attempt is pinned to, and an adapter sends it with its PSP
  * idempotency key, {@link PspKey}: {@code <attempt id>:<operation>} (ADR 0007), so a resend for
  * the same attempt executes at most once at the PSP. The
- * operations so far are the card's authorize, capture and void and ACH submit and cancel; refunds
- * and queries come with their tickets.
+ * operations so far are the card's authorize, capture and void, ACH submit and cancel, and the
+ * payment status query; refunds come with their ticket.
  */
 interface PspGateway {
 
@@ -42,6 +42,12 @@ interface PspGateway {
      * #TOO_LATE_TO_CANCEL} once the PSP has locked the debit.
      */
     PspResult cancelAch(String psp, String attemptId);
+
+    /**
+     * The status query, by Plumb's attempt id: {@link PspResult.Found} with the payment's state at
+     * the PSP, {@link PspResult.NoRecord} if the PSP has none, or {@link PspResult.Unknown}.
+     */
+    PspResult queryPayment(String psp, String attemptId);
 
     /** Why the PSP rejects an ACH cancel it can no longer act on. */
     String TOO_LATE_TO_CANCEL = "too_late_to_cancel";

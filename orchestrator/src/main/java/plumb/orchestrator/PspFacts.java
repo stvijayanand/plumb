@@ -19,7 +19,7 @@ import plumb.ledger.PayerAchReturn;
 /**
  * The apply-PSP-fact function (failure-mode rule 1): the only code that changes a payment or
  * attempt in response to a PSP fact, whether the fact came in a PSP call's answer (a request's T3,
- * the capture worker) or by webhook (the {@link InboxWorker}), and later from the sweeper. It locks
+ * the capture worker, the {@link Sweeper}'s resend) or by webhook (the {@link InboxWorker}). It locks
  * the payment's row, which serialises them all, then applies the fact if a transition exists,
  * ignores it if the attempt has already been through the state the fact implies (a duplicate, or
  * out of order), and otherwise raises a reconciliation break and changes nothing. What it applies,
@@ -29,7 +29,7 @@ import plumb.ledger.PayerAchReturn;
  * <p>So far the card happy path, step up, review, void and expiry (<i>authorized</i>,
  * <i>authentication failed</i>, <i>captured</i>, <i>voided</i> and <i>expired</i>) and ACH:
  * <i>debit processing</i>, <i>debit succeeded</i>, <i>debit failed</i>, <i>canceled</i> and
- * <i>return</i>. Other fact types, and facts for an attempt Plumb has no record of, are left unhandled: neither
+ * <i>return</i>, each from its call's unknown-outcome state too. Other fact types, and facts for an attempt Plumb has no record of, are left unhandled: neither
  * applied nor raised, and logged.
  */
 @Component
@@ -60,33 +60,56 @@ class PspFacts {
     /**
      * The states the PSP's <i>authorized</i> and <i>authentication failed</i> facts move a card
      * payment out of: the authorize is in flight, or the PSP waits for the payer's step up. A
-     * step-up's fact can come before the authorize's answer is applied. Authorization unknown joins
-     * them with its ticket (#101).
+     * step-up's fact can come before the authorize's answer is applied. Or the authorize's outcome is
+     * unknown.
      */
     private static final Set<State> AUTHORIZES_FROM =
-            EnumSet.of(State.AUTHORIZING, State.AWAITING_STEP_UP);
+            EnumSet.of(State.AUTHORIZING, State.AWAITING_STEP_UP, State.AUTHORIZATION_UNKNOWN);
+
+    /** The states the PSP's <i>captured</i> fact moves a card payment out of. */
+    private static final Set<State> CAPTURES_FROM = EnumSet.of(State.CAPTURING, State.CAPTURE_UNKNOWN);
+
+    /** The states the PSP's <i>voided</i> fact moves a card payment out of. */
+    private static final Set<State> VOIDS_FROM = EnumSet.of(State.VOIDING, State.VOID_UNKNOWN);
+
+    /** The states the PSP's <i>debit processing</i> fact moves an ACH payment out of. */
+    private static final Set<State> PROCESSES_FROM = EnumSet.of(State.SUBMITTING, State.SUBMIT_UNKNOWN);
+
+    /** The states the PSP's <i>canceled</i> fact moves an ACH payment out of. */
+    private static final Set<State> CANCELS_FROM = EnumSet.of(State.CANCELING, State.CANCEL_UNKNOWN);
 
     /**
      * The states the PSP's <i>expired</i> fact moves a card payment out of: any in which the PSP
-     * still holds the authorization. Capture unknown and void unknown join them when their tickets
-     * add those states.
+     * still holds the authorization, a capture's or void's outcome unknown included.
      */
     private static final Set<State> EXPIRES_FROM =
-            EnumSet.of(State.AUTHORIZED, State.IN_REVIEW, State.CAPTURING, State.VOIDING);
+            EnumSet.of(
+                    State.AUTHORIZED,
+                    State.IN_REVIEW,
+                    State.CAPTURING,
+                    State.CAPTURE_UNKNOWN,
+                    State.VOIDING,
+                    State.VOID_UNKNOWN);
 
     /**
      * The states the PSP's <i>debit succeeded</i> fact moves an ACH payment out of: the debit is
-     * at the bank, and a cancel still in flight lost the race. Submit unknown joins them with its
-     * ticket (#101).
+     * at the bank, and a cancel still in flight, or of unknown outcome, lost the race; or the submit's
+     * outcome is unknown and its <i>debit processing</i> fact was lost.
      */
-    private static final Set<State> DEBIT_SUCCEEDS_FROM = EnumSet.of(State.PROCESSING, State.CANCELING);
+    private static final Set<State> DEBIT_SUCCEEDS_FROM =
+            EnumSet.of(State.PROCESSING, State.CANCELING, State.CANCEL_UNKNOWN, State.SUBMIT_UNKNOWN);
 
     /**
      * The states the PSP's <i>debit failed</i> fact moves an ACH payment out of: any before the
-     * debit succeeded. Submit unknown joins them with its ticket (#101).
+     * debit succeeded, unknown outcomes included.
      */
     private static final Set<State> DEBIT_FAILS_FROM =
-            EnumSet.of(State.SUBMITTING, State.PROCESSING, State.CANCELING);
+            EnumSet.of(
+                    State.SUBMITTING,
+                    State.SUBMIT_UNKNOWN,
+                    State.PROCESSING,
+                    State.CANCELING,
+                    State.CANCEL_UNKNOWN);
 
     private final Payments payments;
     private final RevokedMandates mandates;
@@ -139,14 +162,14 @@ class PspFacts {
                 return ignoreOrRaise(payment, attempt, fact, State.FAILED);
             }
             case PspFact.CAPTURED -> {
-                if (attempt.state() == State.CAPTURING) {
+                if (CAPTURES_FROM.contains(attempt.state())) {
                     captured(payment, attempt, fact);
                     return Outcome.APPLIED;
                 }
                 return ignoreOrRaise(payment, attempt, fact, State.CAPTURED);
             }
             case PspFact.VOIDED -> {
-                if (attempt.state() == State.VOIDING) {
+                if (VOIDS_FROM.contains(attempt.state())) {
                     voided(payment, attempt);
                     return Outcome.APPLIED;
                 }
@@ -162,7 +185,7 @@ class PspFacts {
                 return ignoreOrRaise(payment, attempt, fact, State.EXPIRED);
             }
             case PspFact.DEBIT_PROCESSING -> {
-                if (attempt.state() == State.SUBMITTING) {
+                if (PROCESSES_FROM.contains(attempt.state())) {
                     payments.recordPspReference(attempt, fact.pspReference());
                     payments.transition(attempt, State.PROCESSING);
                     return Outcome.APPLIED;
@@ -177,7 +200,7 @@ class PspFacts {
                 return ignoreOrRaise(payment, attempt, fact, State.SUCCEEDED);
             }
             case PspFact.CANCELED -> {
-                if (attempt.state() == State.CANCELING) {
+                if (CANCELS_FROM.contains(attempt.state())) {
                     // Nothing was posted for a debit that never succeeded, so nothing is.
                     payments.transition(attempt, State.CANCELED);
                     return Outcome.APPLIED;

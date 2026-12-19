@@ -160,6 +160,10 @@ _Avoid_: Mismatch, exception, discrepancy (when meaning the recorded break)
 The result of a PSP call whose effect the platform can't know, such as a timeout. It is resolved only by a PSP fact, a "no record" answer from the PSP, or resending with the same key.
 _Avoid_: Failed call, error, indeterminate
 
+**Sweeper**:
+The background worker that resumes a payment stuck waiting on the platform's next move for longer than the idempotency lock (an attempt with no risk outcome, a PSP call in flight, or an unknown outcome), so it resolves without waiting for the client. It asks the risk service again with the same attempt id, or queries the PSP and resends with the same key.
+_Avoid_: Reaper, janitor, retry job (automatic retries open a new attempt; the sweeper never does)
+
 ### Events
 
 **Event**:

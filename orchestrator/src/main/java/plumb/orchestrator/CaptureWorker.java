@@ -13,8 +13,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * The capture worker (design doc section 3): captures every <i>authorized</i> card payment in full,
  * once. It picks a payment with {@code SKIP LOCKED}, so two workers never take the same one, and
  * commits it to <i>capturing</i> before the PSP call, keyed {@code <attempt id>:capture}, so it is
- * never picked again; the PSP's answer goes through the apply-PSP-fact function. A payment left in
- * <i>capturing</i> (a crash, an answer other than captured) is the sweeper's, which comes later.
+ * never picked again; the PSP's answer is applied through {@link PspCalls}. A capture with no answer
+ * that says what happened leaves the payment <i>capture unknown</i>; that, or a payment left in
+ * <i>capturing</i> by a crash, is the {@link Sweeper}'s to resolve.
  *
  * <p>The worker can be paused, as if it were down (failure-mode row 24): authorized payments then
  * wait for it, and it picks them up when it resumes. Game days and tests use it.
@@ -26,8 +27,7 @@ class CaptureWorker implements SchedulingConfigurer {
 
     private final TransactionTemplate transactions;
     private final Payments payments;
-    private final PspFacts facts;
-    private final PspGateway psps;
+    private final PspCalls pspCalls;
     private final OrchestratorProperties properties;
 
     /** Held for each run, so {@link #pause} can wait for a run in progress to finish. */
@@ -38,13 +38,11 @@ class CaptureWorker implements SchedulingConfigurer {
     CaptureWorker(
             TransactionTemplate transactions,
             Payments payments,
-            PspFacts facts,
-            PspGateway psps,
+            PspCalls pspCalls,
             OrchestratorProperties properties) {
         this.transactions = transactions;
         this.payments = payments;
-        this.facts = facts;
-        this.psps = psps;
+        this.pspCalls = pspCalls;
         this.properties = properties;
     }
 
@@ -96,17 +94,10 @@ class CaptureWorker implements SchedulingConfigurer {
         if (picked.isEmpty()) {
             return false;
         }
-        Payments.Attempt attempt = picked.get();
-        PspResult result =
-                psps.capture(
-                        attempt.psp(),
-                        attempt.id().toString(),
-                        attempt.authorizedAmount());
-        if (result instanceof PspResult.Completed completed) {
-            transactions.executeWithoutResult(status -> facts.apply(completed.fact()));
-        } else {
-            log.warn("Capture of attempt {} answered {}; left capturing", attempt.id(), result);
-        }
+        Payments.Attempt capturing = payments.attempt(picked.get().id()).orElseThrow();
+        Payments.Payment payment = payments.payment(capturing.paymentId()).orElseThrow();
+        pspCalls.send(payment, capturing)
+                .ifPresent(result -> transactions.executeWithoutResult(status -> pspCalls.apply(capturing, result)));
         return true;
     }
 }

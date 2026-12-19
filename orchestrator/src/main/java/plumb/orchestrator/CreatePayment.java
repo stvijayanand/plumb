@@ -21,8 +21,8 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>A request that takes over a key whose lock has run out resumes the payment from its state
  * (ADR 0007's crash recovery): in <i>created</i> it asks the risk service again with the same
- * attempt id; in <i>authorizing</i> or <i>submitting</i> it resends the authorize or the ACH submit
- * with the same PSP key; in any later state it builds the response from the payment and saves it.
+ * attempt id; in <i>authorizing</i> or <i>submitting</i>, or their unknown-outcome twin, it resends
+ * the authorize or the ACH submit with the same PSP key; in any later state it builds the response from the payment and saves it.
  *
  * <p>An ACH payment whose bank account token's mandate the merchant has had revoked is rejected in
  * T1: a 422 {@code mandate_revoked}, saved like any business 4xx (ADR 0007), and no payment is
@@ -30,7 +30,9 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>A Postgres stall before the PSP call (a safety timeout, a lost connection) fails the request
  * with a retryable 503 that isn't saved, and releases the key's lock, best effort, so a replay
- * takes over at once (failure-mode rule 2).
+ * takes over at once (failure-mode rule 2). One in T3 is retried in the request first, and only
+ * then answered the same way, leaving the payment in flight for the replay or the {@link Sweeper}
+ * ({@link RequestCommits}).
  *
  * <p>The risk outcome is the risk service's decision within the deadline, or the fallback ({@link
  * RiskCheck}). Approve authorizes a card or submits an ACH debit; step up authorizes a card with
@@ -44,8 +46,13 @@ import tools.jackson.databind.json.JsonMapper;
  * decision moves either on ({@link DecideReview}).
  *
  * <p>A step-up authorize the PSP answers with payer authentication to do moves the payment to
- * <i>awaiting step up</i>, and saves a 202. Any other PSP result than an authorization or an
- * accepted debit leaves the payment in flight and saves a 202 that shows it, never a 201.
+ * <i>awaiting step up</i>, and saves a 202. A PSP call with no answer that says what happened (a
+ * timeout, a reset, a 5xx) commits <i>authorization unknown</i> or <i>submit unknown</i> and saves
+ * a 202 that shows it, with no status query in the request (#101); a PSP fact or the sweeper
+ * resolves it. A {@code NotExecutedRetry} is resent with the same key within the PSP timeout, and
+ * past it leaves the payment in flight ({@link PspCalls}). Any other PSP result than an
+ * authorization or an accepted debit leaves the payment in flight and saves a 202 that shows it,
+ * never a 201.
  */
 @Component
 class CreatePayment {
@@ -56,7 +63,12 @@ class CreatePayment {
 
     /** The states a payment waits in for the PSP call's answer: the response is then a 202. */
     private static final Set<State> IN_FLIGHT =
-            EnumSet.of(State.AUTHORIZING, State.AWAITING_STEP_UP, State.SUBMITTING);
+            EnumSet.of(
+                    State.AUTHORIZING,
+                    State.AUTHORIZATION_UNKNOWN,
+                    State.AWAITING_STEP_UP,
+                    State.SUBMITTING,
+                    State.SUBMIT_UNKNOWN);
 
     /** A valid create request, from an authenticated merchant. */
     record Request(
@@ -79,9 +91,6 @@ class CreatePayment {
         record Resume(UUID paymentId, OffsetDateTime lockedUntil) implements Start {}
     }
 
-    /** The payment and its current attempt, as they stand before the PSP call. */
-    private record BeforePsp(Payments.Payment payment, Payments.Attempt attempt) {}
-
     /** A Postgres stall before the PSP call. */
     private static final class Stalled extends RuntimeException {
 
@@ -95,10 +104,10 @@ class CreatePayment {
     private final TransactionTemplate transactions;
     private final IdempotencyRecords idempotency;
     private final Payments payments;
-    private final PspFacts facts;
+    private final PspCalls pspCalls;
+    private final RequestCommits requestCommits;
     private final RevokedMandates mandates;
-    private final RiskCheck riskCheck;
-    private final PspGateway psps;
+    private final AttemptRisk attemptRisk;
     private final OrchestratorProperties properties;
     private final JsonMapper json;
 
@@ -106,19 +115,19 @@ class CreatePayment {
             TransactionTemplate transactions,
             IdempotencyRecords idempotency,
             Payments payments,
-            PspFacts facts,
+            PspCalls pspCalls,
+            RequestCommits requestCommits,
             RevokedMandates mandates,
-            RiskCheck riskCheck,
-            PspGateway psps,
+            AttemptRisk attemptRisk,
             OrchestratorProperties properties,
             JsonMapper json) {
         this.transactions = transactions;
         this.idempotency = idempotency;
         this.payments = payments;
-        this.facts = facts;
+        this.pspCalls = pspCalls;
+        this.requestCommits = requestCommits;
         this.mandates = mandates;
-        this.riskCheck = riskCheck;
-        this.psps = psps;
+        this.attemptRisk = attemptRisk;
         this.properties = properties;
         this.json = json;
     }
@@ -141,9 +150,9 @@ class CreatePayment {
         }
         UUID paymentId = resume.paymentId();
 
-        BeforePsp ready;
+        AttemptRisk.BeforePsp ready;
         try {
-            ready = beforePsp(() -> decideRisk(paymentId));
+            ready = beforePsp(() -> attemptRisk.decide(paymentId));
         } catch (Stalled e) {
             log.warn("Postgres stalled before the PSP call for payment {}", paymentId, e);
             release(request, resume.lockedUntil());
@@ -159,7 +168,7 @@ class CreatePayment {
 
         // The PSP call, keyed <attempt id>:authorize or <attempt id>:submit: a resend after a
         // takeover reuses the key.
-        Optional<PspResult> result = pspCall(ready.payment(), attempt);
+        Optional<PspResult> result = pspCalls.send(ready.payment(), attempt);
 
         // T3: apply the PSP's answer and save the response, built from the payment as it stands:
         // 201 once the PSP has authorized it (card) or accepted the debit (ACH), else 202 with the
@@ -167,21 +176,10 @@ class CreatePayment {
         // brought the same fact first has applied it already, and T3 ignores it (row 21). If a
         // request that took the key over saved first, its response is the one saved, and the one
         // answered.
-        return transactions.execute(
+        // A Postgres stall here is retried, then left to a replay or the sweeper (row 22).
+        Optional<Reply> answered = requestCommits.afterPsp(
                 status -> {
-                    result.ifPresent(
-                            r -> {
-                                switch (r) {
-                                    case PspResult.Completed completed -> facts.apply(completed.fact());
-                                    case PspResult.Pending pending -> facts.apply(pending.fact());
-                                    case PspResult.ActionRequired action -> awaitStepUp(paymentId);
-                                    default ->
-                                            log.warn(
-                                                    "PSP call for attempt {} answered {}; not handled yet",
-                                                    attempt.id(),
-                                                    r);
-                                }
-                            });
+                    result.ifPresent(r -> pspCalls.apply(attempt, r));
                     Payments.Payment payment = payments.lock(paymentId);
                     Reply reply = response(payment);
                     IdempotencyRecords.Claim.Completed saved =
@@ -192,19 +190,11 @@ class CreatePayment {
                                     reply.body());
                     return new Reply(saved.code(), saved.body());
                 });
-    }
-
-    /**
-     * The PSP waits for the payer to authenticate: the payment waits <i>awaiting step up</i>, unless
-     * the step-up's fact moved it on already. The payer's outcome, or the PSP giving up, arrives as
-     * a fact.
-     */
-    private void awaitStepUp(UUID paymentId) {
-        payments.lock(paymentId);
-        Payments.Attempt current = payments.currentAttempt(paymentId);
-        if (current.state() == State.AUTHORIZING) {
-            payments.transition(current, State.AWAITING_STEP_UP);
+        if (answered.isEmpty()) {
+            release(request, resume.lockedUntil());
+            return unavailable();
         }
+        return answered.get();
     }
 
     /**
@@ -220,28 +210,6 @@ class CreatePayment {
         return new Reply(
                 code,
                 json.writeValueAsString(PaymentSnapshots.view(payment, payments.attempts(payment.id()))));
-    }
-
-    /**
-     * The PSP call the attempt's state asks for: a card authorize from <i>authorizing</i>, with
-     * payer authentication if the risk outcome is step up; an ACH submit from <i>submitting</i>;
-     * else none (a decline).
-     */
-    private Optional<PspResult> pspCall(Payments.Payment payment, Payments.Attempt attempt) {
-        String attemptId = attempt.id().toString();
-        return switch (attempt.state()) {
-            case AUTHORIZING ->
-                    Optional.of(
-                            psps.authorize(
-                                    attempt.psp(),
-                                    attemptId,
-                                    payment.amount(),
-                                    payment.pspToken(),
-                                    attempt.stepsUp()));
-            case SUBMITTING ->
-                    Optional.of(psps.submitAch(attempt.psp(), attemptId, payment.amount(), payment.pspToken()));
-            default -> Optional.empty();
-        };
     }
 
     /** T1: claims the key and inserts the payment in <i>created</i>, or answers. */
@@ -297,76 +265,6 @@ class CreatePayment {
         };
     }
 
-    /**
-     * The risk call and T2, if no risk outcome is committed yet: the payment and its current
-     * attempt as they then stand. If the last attempt closed uncounted, this request opens the
-     * next one on the same payment first. The risk call holds no transaction or lock, and a
-     * duplicate call for the same attempt gets the decision the risk service already logged.
-     */
-    private BeforePsp decideRisk(UUID paymentId) {
-        Payments.Payment payment = payments.payment(paymentId).orElseThrow();
-        Payments.Attempt last = payments.attempts(paymentId).getLast();
-        Payments.Attempt attempt =
-                last.counted()
-                        ? last
-                        : transactions.execute(
-                                status -> {
-                                    payments.lock(paymentId);
-                                    Payments.Attempt current = payments.currentAttempt(paymentId);
-                                    return current.counted()
-                                            ? current
-                                            : payments.openAttempt(
-                                                    paymentId, properties.pspFor(payment.method()));
-                                });
-        if (attempt.state() != State.CREATED) {
-            return new BeforePsp(payment, attempt);
-        }
-        Payments.RiskOutcome outcome =
-                riskCheck.outcome(
-                        new RiskClient.RiskRequest(
-                                attempt.id(),
-                                paymentId,
-                                payment.merchantId(),
-                                payment.method(),
-                                payment.amount()));
-
-        // T2: the risk outcome, which never changes after, and the new state. A fallback that
-        // declines closes the attempt uncounted and leaves the payment in created. If another
-        // request committed an outcome meanwhile, that one stands.
-        Payments.Attempt decided =
-                transactions.execute(
-                        status -> {
-                            payments.lock(paymentId);
-                            Payments.Attempt current = payments.attempt(attempt.id()).orElseThrow();
-                            if (current.state() != State.CREATED) {
-                                return current;
-                            }
-                            payments.commitRiskOutcome(current, outcome);
-                            if (outcome.riskUnavailable()) {
-                                payments.closeUncounted(current, Payments.RISK_UNAVAILABLE);
-                            } else {
-                                payments.transition(
-                                        current, stateAfterRisk(payment.method(), outcome.value()));
-                            }
-                            return payments.attempt(attempt.id()).orElseThrow();
-                        });
-        return new BeforePsp(payment, decided);
-    }
-
-    /**
-     * The state a new attempt moves to on a risk outcome of this value (design doc section 3's
-     * table): a card authorizes on approve, review and step up (with payer authentication), and
-     * review holds it once authorized; ACH has no step up at the PSP, so step up holds it for
-     * review before submit, like review.
-     */
-    private static State stateAfterRisk(Method method, RiskDecision value) {
-        return switch (value) {
-            case DECLINE -> State.DECLINED;
-            case APPROVE -> method == Method.ACH ? State.SUBMITTING : State.AUTHORIZING;
-            case REVIEW, STEP_UP -> method == Method.ACH ? State.IN_REVIEW : State.AUTHORIZING;
-        };
-    }
-
     /** Runs a step before the PSP call, turning a Postgres stall into {@link Stalled}. */
     private static <T> T beforePsp(Supplier<T> step) {
         try {
@@ -381,18 +279,7 @@ class CreatePayment {
 
     /** Releases this request's lock on its key so a replay takes over at once; best effort. */
     private void release(Request request, OffsetDateTime lockedUntil) {
-        try {
-            transactions.executeWithoutResult(
-                    status ->
-                            idempotency.release(
-                                    request.merchantId(), request.idempotencyKey(), lockedUntil));
-        } catch (RuntimeException e) {
-            log.warn(
-                    "Could not release key {} of {}; its lock runs out by itself",
-                    request.idempotencyKey(),
-                    request.merchantId(),
-                    e);
-        }
+        requestCommits.release(request.merchantId(), request.idempotencyKey(), lockedUntil);
     }
 
     private Reply unavailable() {

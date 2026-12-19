@@ -75,6 +75,16 @@ plumb:
       interval: 1s
     inbox-worker:
       interval: 1s
+    # The sweeper looks this often for payments stuck longer than the
+    # idempotency lock (wall clock), and resumes them.
+    sweeper:
+      interval: 5s
+    # T3, after the PSP call: a Postgres stall there is tried this many times in
+    # the request before a retryable 503 leaves the payment to a replay or the
+    # sweeper. T3 never gives up for being slow.
+    t3:
+      attempts: 3
+      backoff: 200ms
     # A webhook signed further than this from now (wall clock) is rejected as a replay.
     webhook-tolerance: 5m
     idempotency:

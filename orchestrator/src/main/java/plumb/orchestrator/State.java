@@ -1,16 +1,24 @@
 package plumb.orchestrator;
 
+import java.util.Optional;
+
 /**
  * A payment's or an attempt's state (design doc section 6). One set of names for both methods'
  * transition tables, shared where the meaning matches. So far the risk decline, review and step up,
- * the card table's happy path, void and expiry, and the ACH table's submit, success, cancel, failure
- * and return; the rest of both tables comes with the tickets that need it.
+ * the card table's happy path, void and expiry, the ACH table's submit, success, cancel, failure and
+ * return, and every PSP call's unknown-outcome twin (#101); the rest of both tables comes with the
+ * tickets that need it.
+ *
+ * <p>An unknown-outcome state is entered when a PSP call gets no answer that says what happened. It
+ * resolves only by a PSP fact, by a status query answering no record (back to its in-flight state),
+ * or by a resend with the same PSP key: never a new key.
  */
 enum State {
     CREATED(null, null),
     /** A risk decline, before any PSP call: final, and it posts nothing. */
     DECLINED(CREATED, CREATED),
     AUTHORIZING(CREATED, null),
+    AUTHORIZATION_UNKNOWN(AUTHORIZING, null),
     /** The PSP waits for the payer to authenticate (step up): it gives up after 15 minutes. */
     AWAITING_STEP_UP(AUTHORIZING, null),
     AUTHORIZED(AUTHORIZING, null),
@@ -22,17 +30,21 @@ enum State {
      */
     IN_REVIEW(AUTHORIZED, CREATED),
     CAPTURING(AUTHORIZED, null),
+    CAPTURE_UNKNOWN(CAPTURING, null),
     CAPTURED(CAPTURING, null),
     VOIDING(AUTHORIZED, null),
+    VOID_UNKNOWN(VOIDING, null),
     VOIDED(VOIDING, null),
     /** The PSP let the authorization lapse: final, and it posts nothing. */
     EXPIRED(AUTHORIZED, null),
     SUBMITTING(null, CREATED),
+    SUBMIT_UNKNOWN(null, SUBMITTING),
     /** The PSP accepted the debit; the bank is working on it. */
     PROCESSING(null, SUBMITTING),
     /** The debit succeeded. Not final: a payer ACH return can still follow. */
     SUCCEEDED(null, PROCESSING),
     CANCELING(null, PROCESSING),
+    CANCEL_UNKNOWN(null, CANCELING),
     CANCELED(null, CANCELING),
     /**
      * Final, and it posts nothing. A card whose payer failed or abandoned step up; an ACH debit
@@ -52,6 +64,40 @@ enum State {
     State(State previousOnCard, State previousOnAch) {
         this.previousOnCard = previousOnCard;
         this.previousOnAch = previousOnAch;
+    }
+
+    /**
+     * The unknown-outcome twin of this in-flight state, where its PSP call's outcome is unknown; or
+     * empty if this state makes no PSP call.
+     */
+    Optional<State> unknownTwin() {
+        return Optional.ofNullable(
+                switch (this) {
+                    case AUTHORIZING -> AUTHORIZATION_UNKNOWN;
+                    case CAPTURING -> CAPTURE_UNKNOWN;
+                    case VOIDING -> VOID_UNKNOWN;
+                    case SUBMITTING -> SUBMIT_UNKNOWN;
+                    case CANCELING -> CANCEL_UNKNOWN;
+                    default -> null;
+                });
+    }
+
+    /** Whether this is an unknown-outcome state. */
+    boolean isUnknown() {
+        return inFlightTwin().isPresent();
+    }
+
+    /**
+     * The in-flight state this unknown-outcome state goes back to when a status query finds no
+     * record; or empty if this isn't an unknown-outcome state.
+     */
+    Optional<State> inFlightTwin() {
+        for (State state : values()) {
+            if (state.unknownTwin().filter(this::equals).isPresent()) {
+                return Optional.of(state);
+            }
+        }
+        return Optional.empty();
     }
 
     String wireName() {
