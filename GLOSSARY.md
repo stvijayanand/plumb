@@ -153,7 +153,7 @@ A payer's authorization for one merchant to debit its bank account by ACH, named
 _Avoid_: Authorization (that is the card hold), consent
 
 **Reconciliation break**:
-A PSP fact or bank fact that contradicts what the platform knows, so it can be neither applied nor ignored, or a PSP call the sweeper resends that the PSP rejects (an answer every later resend would get too). Nothing changes; it is recorded for a person to investigate.
+A PSP fact or bank fact that contradicts what the platform knows, so it can be neither applied nor ignored, or a PSP call the sweeper resends that the PSP rejects (an answer every later resend would get too). Nothing changes; it is recorded for a person to investigate. Two facts are applied and still raise one, because the money moved in a way the ledger can't undo by itself: a refund that fails after it succeeded, and a payer paid twice (a full refund and a payer ACH return of the same payment).
 _Avoid_: Mismatch, exception, discrepancy (when meaning the recorded break)
 
 **Unknown outcome**:

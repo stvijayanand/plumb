@@ -203,7 +203,7 @@ class DecideReview {
     private Reply save(String merchantId, Request request, Payments.Payment payment) {
         int code = IN_FLIGHT.contains(payment.state()) ? 202 : 200;
         String body =
-                json.writeValueAsString(PaymentSnapshots.view(payment, payments.attempts(payment.id())));
+                json.writeValueAsString(payments.view(payment));
         IdempotencyRecords.Claim.Completed saved =
                 idempotency.complete(merchantId, request.idempotencyKey(), code, body);
         return new Reply(saved.code(), saved.body());

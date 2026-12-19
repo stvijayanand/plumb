@@ -4,9 +4,9 @@ package plumb.orchestrator;
  * Every call to a PSP (ADR 0008): operations shaped by the payment state machine, not by any
  * vendor. Each call names the PSP its attempt is pinned to, and an adapter sends it with its PSP
  * idempotency key, {@link PspKey}: {@code <attempt id>:<operation>} (ADR 0007), so a resend for
- * the same attempt executes at most once at the PSP. The
- * operations so far are the card's authorize, capture and void, ACH submit and cancel, and the
- * payment status query; refunds come with their ticket.
+ * the same attempt executes at most once at the PSP; a refund's is {@code <refund id>:refund}. The
+ * operations so far are the card's authorize, capture and void, ACH submit and cancel, refund (both
+ * methods), and the payment and refund status queries.
  */
 interface PspGateway {
 
@@ -15,6 +15,11 @@ interface PspGateway {
 
         static PspKey of(String attemptId, String operation) {
             return new PspKey(attemptId + ":" + operation);
+        }
+
+        /** A refund's PSP key: {@code <refund id>:refund}. */
+        static PspKey refund(String refundId) {
+            return new PspKey(refundId + ":refund");
         }
     }
 
@@ -42,6 +47,19 @@ interface PspGateway {
      * #TOO_LATE_TO_CANCEL} once the PSP has locked the debit.
      */
     PspResult cancelAch(String psp, String attemptId);
+
+    /**
+     * Refund of {@code amount} of the payment {@code attemptId} captured, keyed {@code <refund
+     * id>:refund}: a card refund is {@link PspResult.Completed} <i>refund succeeded</i>, an ACH
+     * refund {@link PspResult.Pending} <i>refund pending</i>, its success following as a fact.
+     */
+    PspResult refund(String psp, String refundId, String attemptId, long amount);
+
+    /**
+     * The refund status query, by Plumb's refund id: {@link PspResult.Found} with the refund's state
+     * at the PSP, {@link PspResult.NoRecord} if the PSP has none, or {@link PspResult.Unknown}.
+     */
+    PspResult queryRefund(String psp, String refundId);
 
     /**
      * The status query, by Plumb's attempt id: {@link PspResult.Found} with the payment's state at

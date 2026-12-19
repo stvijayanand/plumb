@@ -210,7 +210,7 @@ class CreatePayment {
         int code = IN_FLIGHT.contains(payment.state()) ? 202 : 201;
         return new Reply(
                 code,
-                json.writeValueAsString(PaymentSnapshots.view(payment, payments.attempts(payment.id()))));
+                json.writeValueAsString(payments.view(payment)));
     }
 
     /** T1: claims the key and inserts the payment in <i>created</i>, or answers. */

@@ -87,23 +87,45 @@ class SimulatorPspGateway implements PspGateway {
     }
 
     @Override
+    public PspResult refund(String psp, String refundId, String attemptId, long amount) {
+        return post(
+                psp,
+                "/v1/refunds",
+                PspKey.refund(refundId),
+                Map.of("refundId", refundId, "attemptId", attemptId, "amount", amount, "currency", "USD"));
+    }
+
+    @Override
+    public PspResult queryRefund(String psp, String refundId) {
+        HttpRequest request =
+                HttpRequest.newBuilder(properties.psp(psp).url().resolve("/v1/refunds/" + refundId))
+                        .timeout(properties.pspTimeout())
+                        .GET()
+                        .build();
+        return send(psp, request, response -> found(response, "refund"));
+    }
+
+    @Override
     public PspResult queryPayment(String psp, String attemptId) {
         HttpRequest request =
                 HttpRequest.newBuilder(properties.psp(psp).url().resolve("/v1/payments/" + attemptId))
                         .timeout(properties.pspTimeout())
                         .GET()
                         .build();
-        return send(psp, request, response -> {
-            if (response.statusCode() == 200) {
-                JsonNode body = json.readTree(response.body());
-                String state = body.path("payment").path("state").asString("");
-                if (state.isBlank()) {
-                    throw new IllegalArgumentException("the payment has no state");
-                }
-                return new PspResult.Found(state);
+        return send(psp, request, response -> found(response, "payment"));
+    }
+
+    /** A query's answer: {@link PspResult.Found} with the state of the {@code subject} it found. */
+    private PspResult found(HttpResponse<String> response, String subject) {
+        if (response.statusCode() == 200) {
+            JsonNode body = json.readTree(response.body());
+            String state = body.path(subject).path("state").asString("");
+            if (state.isBlank()) {
+                throw new IllegalArgumentException("the " + subject + " has no state");
             }
-            return result(response);
-        });
+            return new PspResult.Found(state);
+        }
+        return result(response);
     }
 
     private PspResult post(String psp, String path, PspKey key, Map<String, Object> body) {
@@ -190,6 +212,7 @@ class SimulatorPspGateway implements PspGateway {
                 fact.path("amount").asLong(),
                 Instant.parse(fact.path("occurredAt").asString()),
                 fact.path("pspCode").asString(null),
-                fact.path("returnCategory").asString(null));
+                fact.path("returnCategory").asString(null),
+                fact.path("refundId").asString(null));
     }
 }

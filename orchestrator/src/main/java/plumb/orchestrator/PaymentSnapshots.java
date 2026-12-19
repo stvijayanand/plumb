@@ -42,11 +42,12 @@ final class PaymentSnapshots {
 
     record PaymentAmounts(long authorized, long captured, long refunded) {
 
-        static PaymentAmounts of(List<Payments.Attempt> attempts) {
+        /** {@code refunded}: what the payment's succeeded refunds add up to. */
+        static PaymentAmounts of(List<Payments.Attempt> attempts, long refunded) {
             return new PaymentAmounts(
                     attempts.stream().mapToLong(Payments.Attempt::authorizedAmount).sum(),
                     attempts.stream().mapToLong(Payments.Attempt::capturedAmount).sum(),
-                    0);
+                    refunded);
         }
     }
 
@@ -83,13 +84,40 @@ final class PaymentSnapshots {
             List<AttemptView> attempts,
             long version) {}
 
-    /** A {@code break.raised} event's payload: the break, and the fact it was raised for. */
+    /** A {@code refund.updated} event's payload. */
+    record RefundUpdated(
+            UUID refundId,
+            UUID paymentId,
+            String merchantId,
+            UUID attemptId,
+            long amount,
+            String currency,
+            String state,
+            RefundTransitionView transition,
+            String psp,
+            String pspReference,
+            long version) {}
+
+    record RefundTransitionView(String from, String to) {
+
+        static RefundTransitionView of(PaymentChanges.RefundTransition transition) {
+            return new RefundTransitionView(
+                    transition.from() == null ? null : transition.from().wireName(),
+                    transition.to().wireName());
+        }
+    }
+
+    /**
+     * A {@code break.raised} event's payload: the break, the fact it was raised for, and the refund
+     * it is about, if any.
+     */
     record BreakRaised(
             UUID breakId,
             String kind,
             UUID paymentId,
             String merchantId,
             UUID attemptId,
+            UUID refundId,
             String attemptState,
             String psp,
             String pspEventId,
@@ -109,6 +137,7 @@ final class PaymentSnapshots {
                 payment.id(),
                 payment.merchantId(),
                 raised.attempt().id(),
+                raised.refundId(),
                 raised.attempt().state().wireName(),
                 raised.attempt().psp(),
                 fact == null ? null : fact.eventId(),
@@ -117,6 +146,26 @@ final class PaymentSnapshots {
                 fact == null ? null : fact.occurredAt(),
                 raised.pspAnswer(),
                 raised.raisedAt(),
+                version);
+    }
+
+    static RefundUpdated refund(
+            Payments.Payment payment,
+            Refunds.Refund refund,
+            String psp,
+            PaymentChanges.RefundTransition transition,
+            long version) {
+        return new RefundUpdated(
+                refund.id(),
+                payment.id(),
+                payment.merchantId(),
+                refund.attemptId(),
+                refund.amount(),
+                CURRENCY,
+                refund.state().wireName(),
+                RefundTransitionView.of(transition),
+                psp,
+                refund.pspReference().orElse(null),
                 version);
     }
 
@@ -143,6 +192,7 @@ final class PaymentSnapshots {
     static PaymentUpdated payment(
             Payments.Payment payment,
             List<Payments.Attempt> attempts,
+            long refunded,
             PaymentChanges.Transition transition,
             long version) {
         return new PaymentUpdated(
@@ -154,7 +204,7 @@ final class PaymentSnapshots {
                 payment.invoiceReference(),
                 payment.state().wireName(),
                 Transition.of(transition),
-                PaymentAmounts.of(attempts),
+                PaymentAmounts.of(attempts, refunded),
                 attempts.stream().map(AttemptView::of).toList(),
                 version);
     }
@@ -195,7 +245,7 @@ final class PaymentSnapshots {
             PaymentAmounts amounts,
             List<AttemptView> attempts) {}
 
-    static PaymentView view(Payments.Payment payment, List<Payments.Attempt> attempts) {
+    static PaymentView view(Payments.Payment payment, List<Payments.Attempt> attempts, long refunded) {
         return new PaymentView(
                 payment.id(),
                 payment.method().wireName(),
@@ -203,7 +253,16 @@ final class PaymentSnapshots {
                 CURRENCY,
                 payment.invoiceReference(),
                 payment.state().wireName(),
-                PaymentAmounts.of(attempts),
+                PaymentAmounts.of(attempts, refunded),
                 attempts.stream().map(AttemptView::of).toList());
+    }
+
+    /** A refund as {@code GET /payments/{id}/refunds/{refundId}} and the refund's response show it. */
+    record RefundView(UUID id, UUID paymentId, long amount, String currency, String state) {
+
+        static RefundView of(Refunds.Refund refund) {
+            return new RefundView(
+                    refund.id(), refund.paymentId(), refund.amount(), CURRENCY, refund.state().wireName());
+        }
     }
 }

@@ -16,10 +16,13 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Reconciliation breaks (design doc section 6): a PSP fact that contradicts a payment's history
  * can't be rejected, because the money already moved, and can't be applied either. It is recorded
- * here, nothing else changes, and a person investigates. Each break is published as a {@code
+ * here, nothing else changes, and a person investigates; except for the two refund breaks below,
+ * whose facts still apply. Each break is published as a {@code
  * break.raised} event on the payment's {@code payments} stream (spec #91, story 54). A fact raises
  * one break however often it arrives. So does a PSP call the sweeper resends and the PSP rejects
- * (#101), however often it is resent. Classification and ticketing come in Phase 5.
+ * (#101), however often it is resent. A refund that fails after it succeeded, and a payer paid twice
+ * (a full refund and a payer ACH return of the same payment), are breaks too (#102), each raised by
+ * a fact. Classification and ticketing come in Phase 5.
  */
 @Component
 @Transactional(propagation = Propagation.MANDATORY)
@@ -33,6 +36,18 @@ class ReconciliationBreaks {
      * resend with the same key gets too. There is no fact: the break names the PSP's answer.
      */
     static final String RESEND_REJECTED = "resend_rejected";
+
+    /**
+     * The PSP reports that a refund failed after it succeeded (#102): the ledger recorded it when it
+     * succeeded, and nothing is posted to undo that.
+     */
+    static final String REFUND_FAILED_AFTER_SUCCESS = "refund_failed_after_success";
+
+    /**
+     * A payment was both refunded in full and returned by the payer's bank (#102): the payer got the
+     * money back twice. Both posted; raised by whichever of the two came second.
+     */
+    static final String PAYER_PAID_TWICE = "payer_paid_twice";
 
     private static final Logger log = LoggerFactory.getLogger(ReconciliationBreaks.class);
 
@@ -53,6 +68,14 @@ class ReconciliationBreaks {
      * fact has raised one already. The caller holds the payment's row lock.
      */
     void raise(String kind, PspFact fact, Payments.Attempt attempt) {
+        raise(kind, fact, attempt, null);
+    }
+
+    /**
+     * Raises a break for {@code fact} about the refund {@code refundId}, or about no refund if it is
+     * null, unless the fact has raised one already. The caller holds the payment's row lock.
+     */
+    void raise(String kind, PspFact fact, Payments.Attempt attempt, UUID refundId) {
         UUID id =
                 UUID.nameUUIDFromBytes(
                         ("break:" + fact.psp() + ":" + fact.eventId()).getBytes(StandardCharsets.UTF_8));
@@ -61,8 +84,8 @@ class ReconciliationBreaks {
                 jdbc.sql(
                                 """
                                 INSERT INTO reconciliation_break
-                                    (id, kind, payment_id, psp, psp_event_id, fact, raised_at)
-                                VALUES (?, ?, ?, ?, ?, CAST(? AS jsonb), ?)
+                                    (id, kind, payment_id, psp, psp_event_id, fact, refund_id, raised_at)
+                                VALUES (?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?)
                                 ON CONFLICT (psp, psp_event_id) DO NOTHING
                                 """)
                         .params(
@@ -72,6 +95,7 @@ class ReconciliationBreaks {
                                 fact.psp(),
                                 fact.eventId(),
                                 json.writeValueAsString(fact),
+                                refundId,
                                 raisedAt.atOffset(ZoneOffset.UTC))
                         .update();
         if (inserted == 0) {
@@ -88,7 +112,7 @@ class ReconciliationBreaks {
                 attempt.id(),
                 attempt.state());
         payments.breakRaised(
-                attempt.paymentId(), new PaymentChanges.RaisedBreak(id, kind, attempt, fact, null, raisedAt));
+                attempt.paymentId(), new PaymentChanges.RaisedBreak(id, kind, attempt, fact, null, refundId, raisedAt));
     }
 
     /**
@@ -132,6 +156,6 @@ class ReconciliationBreaks {
                 pspAnswer);
         payments.breakRaised(
                 attempt.paymentId(),
-                new PaymentChanges.RaisedBreak(id, RESEND_REJECTED, attempt, null, pspAnswer, raisedAt));
+                new PaymentChanges.RaisedBreak(id, RESEND_REJECTED, attempt, null, pspAnswer, null, raisedAt));
     }
 }

@@ -26,7 +26,7 @@ import plumb.outbox.Outbox;
  * {@code payments} events are appended to the outbox, last (ADR 0009). A change to a payment is
  * made under its row lock ({@link #lock}).
  *
- * <p>Each event is a fat snapshot of the payment, or of one attempt, as it stands at commit, with
+ * <p>Each event is a fat snapshot of the payment, or of one attempt or refund, as it stands at commit, with
  * the transition that led there. Its {@code aggregate_version} is the payment's version, which is
  * raised once per event, and its id is derived from the payment and that version, so a retried
  * transaction produces the same id.
@@ -125,6 +125,14 @@ class Payments {
     }
 
     /**
+     * Gathers a refund's state change, {@code from} null for a refund just requested, to be
+     * published as a {@code refund.updated} event with the payment's other events at commit.
+     */
+    void refundChanged(UUID paymentId, UUID refundId, RefundState from, RefundState to) {
+        changes().refund(paymentId, refundId, from, to);
+    }
+
+    /**
      * Publishes a reconciliation break raised against the payment as a {@code break.raised} event,
      * with the payment's other events at commit. The payment itself doesn't change.
      */
@@ -165,10 +173,12 @@ class Payments {
                     int count =
                             changed.attempts.size()
                                     + (changed.payment == null ? 0 : 1)
+                                    + changed.refunds.size()
                                     + changed.breaks.size();
                     long version = raiseVersion(paymentId, count) - count;
                     Payment payment = payment(paymentId).orElseThrow();
                     List<Attempt> attempts = attempts(paymentId);
+                    long refunded = Refunds.refunded(jdbc, paymentId);
                     for (Map.Entry<UUID, PaymentChanges.Transition> attempt : changed.attempts.entrySet()) {
                         version++;
                         Attempt current =
@@ -190,7 +200,24 @@ class Payments {
                                         paymentId,
                                         version,
                                         "payment.updated",
-                                        PaymentSnapshots.payment(payment, attempts, changed.payment, version)));
+                                        PaymentSnapshots.payment(
+                                                payment, attempts, refunded, changed.payment, version)));
+                    }
+                    for (Map.Entry<UUID, PaymentChanges.RefundTransition> refund : changed.refunds.entrySet()) {
+                        version++;
+                        Refunds.Refund current = Refunds.find(jdbc, refund.getKey()).orElseThrow();
+                        String psp =
+                                attempts.stream()
+                                        .filter(a -> a.id().equals(current.attemptId()))
+                                        .findFirst()
+                                        .orElseThrow()
+                                        .psp();
+                        events.add(
+                                event(
+                                        paymentId,
+                                        version,
+                                        "refund.updated",
+                                        PaymentSnapshots.refund(payment, current, psp, refund.getValue(), version)));
                     }
                     for (PaymentChanges.RaisedBreak raised : changed.breaks) {
                         version++;
@@ -398,6 +425,12 @@ class Payments {
                 .param(paymentId)
                 .query(Payments::attempt)
                 .list();
+    }
+
+    /** The payment as the payment API shows it: its attempts and amounts. */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    PaymentSnapshots.PaymentView view(Payment payment) {
+        return PaymentSnapshots.view(payment, attempts(payment.id()), Refunds.refunded(jdbc, payment.id()));
     }
 
     Attempt currentAttempt(UUID paymentId) {

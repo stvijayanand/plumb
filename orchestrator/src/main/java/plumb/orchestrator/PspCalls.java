@@ -1,6 +1,7 @@
 package plumb.orchestrator;
 
 import java.util.Optional;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -10,7 +11,8 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * The PSP call an attempt's state asks for, and what its answer does to the attempt: one step every
  * path shares, whether a request makes the call (create, void, cancel, a review decision), the
- * capture worker, or the {@link Sweeper}.
+ * capture worker, or the {@link Sweeper}; and the same for a refund's call (#102), keyed {@code
+ * <refund id>:refund}.
  *
  * <p>The call is chosen by the attempt's state alone, in flight or unknown: <i>authorizing</i> and
  * <i>authorization unknown</i> authorize, <i>submitting</i> and <i>submit unknown</i> submit, and so
@@ -30,12 +32,19 @@ class PspCalls {
     private static final Logger log = LoggerFactory.getLogger(PspCalls.class);
 
     private final Payments payments;
+    private final Refunds refunds;
     private final PspFacts facts;
     private final PspGateway psps;
     private final OrchestratorProperties properties;
 
-    PspCalls(Payments payments, PspFacts facts, PspGateway psps, OrchestratorProperties properties) {
+    PspCalls(
+            Payments payments,
+            Refunds refunds,
+            PspFacts facts,
+            PspGateway psps,
+            OrchestratorProperties properties) {
         this.payments = payments;
+        this.refunds = refunds;
         this.facts = facts;
         this.psps = psps;
         this.properties = properties;
@@ -51,12 +60,37 @@ class PspCalls {
      * flight for the sweeper.
      */
     Optional<PspResult> send(Payments.Payment payment, Payments.Attempt attempt) {
+        return withResends("attempt " + attempt.id(), () -> sendOnce(payment, attempt));
+    }
+
+    /**
+     * Sends the refund's PSP call, keyed {@code <refund id>:refund}, if its state asks for one
+     * (<i>requested</i> or <i>refund unknown</i>), resending a {@link PspResult.NotExecutedRetry}
+     * as {@link #send} does. Holds no transaction or lock.
+     */
+    Optional<PspResult> send(Refunds.Refund refund) {
+        if (!refund.state().inFlight()) {
+            return Optional.empty();
+        }
+        Payments.Attempt attempt = payments.attempt(refund.attemptId()).orElseThrow();
+        return withResends(
+                "refund " + refund.id(),
+                () ->
+                        Optional.of(
+                                psps.refund(
+                                        attempt.psp(),
+                                        refund.id().toString(),
+                                        attempt.id().toString(),
+                                        refund.amount())));
+    }
+
+    private Optional<PspResult> withResends(String what, Supplier<Optional<PspResult>> sendOnce) {
         long deadline = System.nanoTime() + properties.pspTimeout().toNanos();
-        Optional<PspResult> result = sendOnce(payment, attempt);
+        Optional<PspResult> result = sendOnce.get();
         while (result.isPresent() && result.get() instanceof PspResult.NotExecutedRetry retry) {
             long resendAt = System.nanoTime() + retry.after().toNanos();
             if (resendAt - deadline > 0) {
-                log.warn("PSP call for attempt {} not executed within the PSP timeout; left in flight", attempt.id());
+                log.warn("PSP call for {} not executed within the PSP timeout; left in flight", what);
                 break;
             }
             try {
@@ -65,7 +99,7 @@ class PspCalls {
                 Thread.currentThread().interrupt();
                 break;
             }
-            result = sendOnce(payment, attempt);
+            result = sendOnce.get();
         }
         return result;
     }
@@ -92,6 +126,48 @@ class PspCalls {
      */
     PspResult query(Payments.Attempt attempt) {
         return psps.queryPayment(attempt.psp(), attempt.id().toString());
+    }
+
+    /**
+     * The refund status query: {@link PspResult.Found}, {@link PspResult.NoRecord} or {@link
+     * PspResult.Unknown}. Holds no transaction or lock.
+     */
+    PspResult query(Refunds.Refund refund) {
+        Payments.Attempt attempt = payments.attempt(refund.attemptId()).orElseThrow();
+        return psps.queryRefund(attempt.psp(), refund.id().toString());
+    }
+
+    /**
+     * Applies the answer to the refund call sent for {@code sent}, the refund as it stood then,
+     * under the payment's row lock. A fact goes through the apply-PSP-fact function. No answer that
+     * says what happened moves it to <i>refund unknown</i>, if it is still in the state the call was
+     * sent from. A rejection or a decline means the PSP refunded nothing: the refund <i>failed</i>,
+     * and nothing posts.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    void apply(Refunds.Refund sent, PspResult result) {
+        switch (result) {
+            case PspResult.Completed completed -> facts.apply(completed.fact());
+            case PspResult.Pending pending -> facts.apply(pending.fact());
+            case PspResult.Unknown unknown -> {
+                Refunds.Refund current = refunds.lock(sent.id()).orElseThrow();
+                if (current.state() == RefundState.REQUESTED && sent.state() == RefundState.REQUESTED) {
+                    log.warn("PSP refund {} answered {}; its outcome is unknown", sent.id(), unknown);
+                    refunds.transition(current, RefundState.REFUND_UNKNOWN);
+                }
+            }
+            case PspResult.Rejected r -> fail(sent, result);
+            case PspResult.Declined d -> fail(sent, result);
+            default -> log.warn("PSP refund {} in {} answered {}; left as it is", sent.id(), sent.state().wireName(), result);
+        }
+    }
+
+    private void fail(Refunds.Refund sent, PspResult result) {
+        Refunds.Refund current = refunds.lock(sent.id()).orElseThrow();
+        if (current.state().inFlight()) {
+            log.warn("PSP refund {} answered {}; it failed, and nothing posts", sent.id(), result);
+            refunds.transition(current, RefundState.FAILED);
+        }
     }
 
     /**

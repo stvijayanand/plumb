@@ -140,6 +140,18 @@ abstract class OrchestratorTestBase {
         return http().post("/payments", merchant.auth(idempotencyKey), body);
     }
 
+    /** Refunds {@code amount} cents of the payment. */
+    Http.Response refund(Merchant merchant, String paymentId, String idempotencyKey, long amount) {
+        return http().post(
+                        "/payments/" + paymentId + "/refunds",
+                        merchant.auth(idempotencyKey),
+                        "{\"amount\":%d}".formatted(amount));
+    }
+
+    Http.Response getRefund(Merchant merchant, String paymentId, String refundId) {
+        return http().get("/payments/" + paymentId + "/refunds/" + refundId, merchant.auth());
+    }
+
     Http.Response getPayment(Merchant merchant, String paymentId) {
         return http().get("/payments/" + paymentId, merchant.auth());
     }
