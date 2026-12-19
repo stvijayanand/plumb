@@ -37,9 +37,9 @@ import tools.jackson.databind.json.JsonMapper;
  * and nothing else changes. Cancel from <i>retry scheduled</i> comes with automatic retries (#103).
  *
  * <p>A request that takes over a key whose lock has run out resumes the payment from its state: in
- * <i>canceling</i> or <i>cancel unknown</i> it resends the cancel with the same PSP key; in any later state it builds the
- * response from the payment and saves it. A Postgres stall in T1 rolls it back and fails the
- * request with a retryable 503 that saves nothing.
+ * <i>canceling</i> or <i>cancel unknown</i> it resends the cancel with the same PSP key; in any
+ * later state it builds the response from the payment and saves it. A Postgres stall in T1 rolls it
+ * back and fails the request with a retryable 503 that saves nothing.
  */
 @Component
 class CancelPayment {

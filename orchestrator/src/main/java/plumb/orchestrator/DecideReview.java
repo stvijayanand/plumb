@@ -35,9 +35,10 @@ import tools.jackson.databind.json.JsonMapper;
  * per merchant like every key, under an endpoint of its own.
  *
  * <p>A request that takes over a key whose lock has run out resumes from the payment's state: in
- * <i>voiding</i>, <i>submitting</i> or either's unknown-outcome twin it resends with the same PSP key; in any other state it builds
- * the response from the payment and saves it. A Postgres stall in T1 rolls it back and fails the
- * request with a retryable 503 that saves nothing; so does one in the lookup before it.
+ * <i>voiding</i>, <i>submitting</i> or either's unknown-outcome twin it resends with the same PSP
+ * key; in any other state it builds the response from the payment and saves it. A Postgres stall in
+ * T1 rolls it back and fails the request with a retryable 503 that saves nothing; so does one in
+ * the lookup before it.
  */
 @Component
 class DecideReview {

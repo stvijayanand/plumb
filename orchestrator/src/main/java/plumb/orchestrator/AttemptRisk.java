@@ -7,8 +7,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * An attempt's risk outcome (design doc section 3): the risk call, which holds no transaction or
  * lock, and T2, which commits the outcome and the state it leads to. Shared by a create request and
- * by the {@link Sweeper}, which resumes a payment stuck in <i>created</i> the way a replay would: it
- * asks the risk service again with the same attempt id, which answers with the decision it logged.
+ * by the {@link Sweeper}, which resumes a payment stuck in <i>created</i> the way a replay would:
+ * it asks the risk service again with the same attempt id, which answers with the decision it
+ * logged.
  */
 @Component
 class AttemptRisk {
@@ -35,8 +36,9 @@ class AttemptRisk {
     /**
      * The risk call and T2, if no risk outcome is committed yet: the payment and its current
      * attempt as they then stand. If the last attempt closed uncounted, a create request opens the
-     * next one on the same payment first (the sweeper takes up only payments with an attempt open). The risk call holds no transaction or lock, and a
-     * duplicate call for the same attempt gets the decision the risk service already logged.
+     * next one on the same payment first (the sweeper takes up only payments with an attempt open).
+     * The risk call holds no transaction or lock, and a duplicate call for the same attempt gets
+     * the decision the risk service already logged.
      */
     BeforePsp decide(UUID paymentId) {
         Payments.Payment payment = payments.payment(paymentId).orElseThrow();

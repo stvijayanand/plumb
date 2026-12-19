@@ -83,7 +83,7 @@ plumb:
     # the request before a retryable 503 leaves the payment to a replay or the
     # sweeper. T3 never gives up for being slow.
     t3:
-      attempts: 3
+      tries: 3
       backoff: 200ms
     # A webhook signed further than this from now (wall clock) is rejected as a replay.
     webhook-tolerance: 5m

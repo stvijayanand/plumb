@@ -124,15 +124,15 @@ record OrchestratorProperties(
     /**
      * T3's retries (failure-mode row 22).
      *
-     * @param attempts how many times a request tries T3 before it answers a retryable 503 and
+     * @param tries how many times a request tries T3 before it answers a retryable 503 and
      *     leaves the payment for a replay or the sweeper
      * @param backoff the wait between two tries
      */
-    record T3(@DefaultValue("3") int attempts, @DefaultValue("200ms") Duration backoff) {
+    record T3(@DefaultValue("3") int tries, @DefaultValue("200ms") Duration backoff) {
 
         T3 {
-            if (attempts < 1) {
-                throw new IllegalArgumentException("plumb.orchestrator.t3.attempts must be at least 1");
+            if (tries < 1) {
+                throw new IllegalArgumentException("plumb.orchestrator.t3.tries must be at least 1");
             }
         }
     }

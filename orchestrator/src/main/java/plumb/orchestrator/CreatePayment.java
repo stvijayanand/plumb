@@ -19,10 +19,11 @@ import tools.jackson.databind.json.JsonMapper;
  * attempt's risk outcome and the new state; the PSP call; T3 applies the PSP result through the
  * apply-PSP-fact function and saves the response.
  *
- * <p>A request that takes over a key whose lock has run out resumes the payment from its state
- * (ADR 0007's crash recovery): in <i>created</i> it asks the risk service again with the same
- * attempt id; in <i>authorizing</i> or <i>submitting</i>, or their unknown-outcome twin, it resends
- * the authorize or the ACH submit with the same PSP key; in any later state it builds the response from the payment and saves it.
+ * <p>A request that takes over a key whose lock has run out resumes the payment from its state (ADR
+ * 0007's crash recovery): in <i>created</i> it asks the risk service again with the same attempt
+ * id; in <i>authorizing</i> or <i>submitting</i>, or their unknown-outcome twin, it resends the
+ * authorize or the ACH submit with the same PSP key; in any later state it builds the response from
+ * the payment and saves it.
  *
  * <p>An ACH payment whose bank account token's mandate the merchant has had revoked is rejected in
  * T1: a 422 {@code mandate_revoked}, saved like any business 4xx (ADR 0007), and no payment is

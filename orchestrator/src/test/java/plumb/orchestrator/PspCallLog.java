@@ -15,8 +15,9 @@ import org.springframework.context.annotation.Primary;
 /**
  * The orchestrator's PSP calls, for tests: every call it sends, with its PSP key, and failures a
  * test injects on the orchestrator's side of the network, where the simulator can't reach: a crash
- * just before a call is sent, or an answer the PSP never gave. Like the risk stub, it injects; it
- * never stands in for reading results back, which tests do through the API.
+ * just before a call is sent, or an answer the PSP never gave. Like the risk stub, which records
+ * the attempt ids it was asked about, it records the PSP keys sent, so a test can show that no path
+ * sends a new one; payment state is still read back through the API.
  *
  * <p>It wraps the real {@link SimulatorPspGateway}: a call with no fault scripted goes to the
  * simulator unchanged.
@@ -33,6 +34,9 @@ final class PspCallLog implements PspGateway {
     /** A fault: for calls matching {@code when}, the answer {@code answer} gives instead. */
     private record Fault(Predicate<Call> when, Function<Call, PspResult> answer) {}
 
+    /** An action run once the PSP has answered a call matching {@code when}. */
+    private record AfterCall(Predicate<Call> when, Consumer<Call> action) {}
+
     /** The test's decorator, the one {@link PspGateway} the orchestrator sees. */
     @TestConfiguration(proxyBeanMethods = false)
     static class Config {
@@ -47,7 +51,7 @@ final class PspCallLog implements PspGateway {
     private final PspGateway delegate;
     private final List<Call> calls = new CopyOnWriteArrayList<>();
     private final List<Fault> faults = new CopyOnWriteArrayList<>();
-    private final List<Fault> afterwards = new CopyOnWriteArrayList<>();
+    private final List<AfterCall> afterwards = new CopyOnWriteArrayList<>();
 
     PspCallLog(PspGateway delegate) {
         this.delegate = delegate;
@@ -77,13 +81,7 @@ final class PspCallLog implements PspGateway {
      * orchestrator sees the answer: to stall Postgres after the PSP call, say.
      */
     void afterCall(Predicate<Call> when, Consumer<Call> action) {
-        afterwards.add(
-                new Fault(
-                        when,
-                        call -> {
-                            action.accept(call);
-                            return null;
-                        }));
+        afterwards.add(new AfterCall(when, action));
     }
 
     void clearFaults() {
@@ -140,7 +138,7 @@ final class PspCallLog implements PspGateway {
         calls.add(call);
         Optional<Fault> fault = faults.stream().filter(f -> f.when().test(call)).findFirst();
         PspResult result = fault.isPresent() ? fault.get().answer().apply(call) : real.get();
-        afterwards.stream().filter(f -> f.when().test(call)).forEach(f -> f.answer().apply(call));
+        afterwards.stream().filter(a -> a.when().test(call)).forEach(a -> a.action().accept(call));
         return result;
     }
 }

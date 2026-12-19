@@ -43,18 +43,18 @@ class RequestCommits {
      */
     <T> Optional<T> afterPsp(TransactionCallback<T> t3) {
         OrchestratorProperties.T3 settings = properties.t3();
-        for (int attempt = 1; ; attempt++) {
+        for (int tried = 1; ; tried++) {
             try {
                 return Optional.ofNullable(transactions.execute(t3));
             } catch (RuntimeException e) {
                 if (!DatabaseStalls.isStall(e)) {
                     throw e;
                 }
-                if (attempt >= settings.attempts()) {
-                    log.warn("T3 stalled {} times; left for a replay or the sweeper", attempt, e);
+                if (tried >= settings.tries()) {
+                    log.warn("T3 stalled {} times; left for a replay or the sweeper", tried, e);
                     return Optional.empty();
                 }
-                log.warn("T3 stalled; trying again ({} of {})", attempt, settings.attempts(), e);
+                log.warn("T3 stalled; trying again ({} of {})", tried, settings.tries(), e);
                 try {
                     Thread.sleep(settings.backoff());
                 } catch (InterruptedException interrupted) {

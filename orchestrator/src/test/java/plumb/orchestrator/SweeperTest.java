@@ -287,4 +287,41 @@ class SweeperTest extends OrchestratorTestBase {
         awaitState(merchant, paymentId, "canceled");
         assertThat(ledgerEvents(merchant.id())).isEmpty();
     }
+
+    /**
+     * A 5xx without effect: the authorize's outcome is unknown, but nothing ran. The sweeper's query
+     * finds no record, moves the payment back to <i>authorizing</i>, and sends the authorize with
+     * the same PSP key, which the PSP now executes for real.
+     */
+    @Test
+    void aStatusQueryThatFindsNoRecordSendsTheCallAgainWithTheSameKey() {
+        dropWebhooks();
+        Merchant merchant = newMerchant("new");
+        Http.Response created =
+                createPayment(
+                        merchant,
+                        UUID.randomUUID().toString(),
+                        cardPayment(24_000, "card_5xx_without_effect_on_authorize"));
+        assertThat(created.status()).as(created.text()).isEqualTo(202);
+        assertThat(created.string("state")).isEqualTo("authorization_unknown");
+        String paymentId = created.string("id");
+        String attemptId = created.at("attempts").get(0).path("id").asString();
+
+        awaitState(merchant, paymentId, "captured");
+
+        assertThat(paymentEvents(paymentId))
+                .filteredOn(e -> e.type().equals("payment.updated"))
+                .extracting(e -> e.payload().path("state").asString())
+                .containsSubsequence("authorization_unknown", "authorizing", "authorized", "captured");
+        assertThat(pspCalls.calls(attemptId))
+                .extracting(PspCallLog.Call::operation)
+                .containsSubsequence("authorize", "query", "authorize");
+        assertThat(pspCalls.calls(attemptId))
+                .filteredOn(c -> c.operation().equals("authorize"))
+                .extracting(PspCallLog.Call::pspKey)
+                .containsOnly(attemptId + ":authorize");
+        assertThat(ledgerEvents(merchant.id()))
+                .extracting(e -> e.payload().path("kind").asString())
+                .containsExactly("AUTHORIZATION", "CAPTURE");
+    }
 }

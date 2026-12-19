@@ -19,8 +19,8 @@ import plumb.ledger.PayerAchReturn;
 /**
  * The apply-PSP-fact function (failure-mode rule 1): the only code that changes a payment or
  * attempt in response to a PSP fact, whether the fact came in a PSP call's answer (a request's T3,
- * the capture worker, the {@link Sweeper}'s resend) or by webhook (the {@link InboxWorker}). It locks
- * the payment's row, which serialises them all, then applies the fact if a transition exists,
+ * the capture worker, the {@link Sweeper}'s resend) or by webhook (the {@link InboxWorker}). It
+ * locks the payment's row, which serialises them all, then applies the fact if a transition exists,
  * ignores it if the attempt has already been through the state the fact implies (a duplicate, or
  * out of order), and otherwise raises a reconciliation break and changes nothing. What it applies,
  * the ledger records in the same transaction, and the payment's events follow (see {@link
@@ -29,8 +29,8 @@ import plumb.ledger.PayerAchReturn;
  * <p>So far the card happy path, step up, review, void and expiry (<i>authorized</i>,
  * <i>authentication failed</i>, <i>captured</i>, <i>voided</i> and <i>expired</i>) and ACH:
  * <i>debit processing</i>, <i>debit succeeded</i>, <i>debit failed</i>, <i>canceled</i> and
- * <i>return</i>, each from its call's unknown-outcome state too. Other fact types, and facts for an attempt Plumb has no record of, are left unhandled: neither
- * applied nor raised, and logged.
+ * <i>return</i>, each from its call's unknown-outcome state too. Other fact types, and facts for an
+ * attempt Plumb has no record of, are left unhandled: neither applied nor raised, and logged.
  */
 @Component
 @Transactional(propagation = Propagation.MANDATORY)
@@ -60,8 +60,8 @@ class PspFacts {
     /**
      * The states the PSP's <i>authorized</i> and <i>authentication failed</i> facts move a card
      * payment out of: the authorize is in flight, or the PSP waits for the payer's step up. A
-     * step-up's fact can come before the authorize's answer is applied. Or the authorize's outcome is
-     * unknown.
+     * step-up's fact can come before the authorize's answer is applied. Or the authorize's outcome
+     * is unknown.
      */
     private static final Set<State> AUTHORIZES_FROM =
             EnumSet.of(State.AUTHORIZING, State.AWAITING_STEP_UP, State.AUTHORIZATION_UNKNOWN);
@@ -92,8 +92,8 @@ class PspFacts {
                     State.VOID_UNKNOWN);
 
     /**
-     * The states the PSP's <i>debit succeeded</i> fact moves an ACH payment out of: the debit is
-     * at the bank, and a cancel still in flight, or of unknown outcome, lost the race; or the submit's
+     * The states the PSP's <i>debit succeeded</i> fact moves an ACH payment out of: the debit is at
+     * the bank, and a cancel still in flight, or of unknown outcome, lost the race; or the submit's
      * outcome is unknown and its <i>debit processing</i> fact was lost.
      */
     private static final Set<State> DEBIT_SUCCEEDS_FROM =

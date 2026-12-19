@@ -20,8 +20,9 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>Applying the answer: a fact goes through the apply-PSP-fact function; payer authentication to
  * do waits <i>awaiting step up</i>; an answer that doesn't say what happened ({@link
  * PspResult.Unknown}) moves the attempt from its in-flight state to that state's unknown-outcome
- * twin; an ACH cancel too late to act on goes back to <i>processing</i>. Each of these leaves an
- * attempt a fact has already moved on where the fact put it.
+ * twin, if the attempt is still in the state the call was sent from; an ACH cancel too late to act
+ * on goes back to <i>processing</i>. Each of these leaves an attempt a fact has already moved on
+ * where the fact put it.
  */
 @Component
 class PspCalls {
@@ -109,9 +110,11 @@ class PspCalls {
                 }
             }
             case PspResult.Unknown unknown -> {
+                // Only the state the call was sent from: a fact may have moved the attempt on to
+                // another call's in-flight state meanwhile (authorized, then capturing).
                 Payments.Attempt current = lock(sent);
-                Optional<State> twin = current.state().unknownTwin();
-                if (twin.isPresent()) {
+                Optional<State> twin = sent.state().unknownTwin();
+                if (twin.isPresent() && current.state() == sent.state()) {
                     log.warn("PSP call for attempt {} answered {}; its outcome is unknown", sent.id(), unknown);
                     payments.transition(current, twin.get());
                 }
