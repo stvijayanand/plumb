@@ -39,6 +39,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * way, without a break. Idempotency records are
  * not swept: a client replay builds its response from the payment as the sweeper left it.
  *
+ * <p>Refunds (#102) are swept the same way: one stuck <i>requested</i> before the PSP answered it
+ * is resent with its PSP key, {@code <refund id>:refund}, and one in <i>refund unknown</i> is
+ * queried first. A refund the PSP rejects has refunded nothing, so it fails, with no break.
+ *
  * <p>The sweeper can be paused, like the capture worker, for tests and game days.
  */
 @Component
@@ -48,6 +52,7 @@ class Sweeper implements SchedulingConfigurer {
 
     private final TransactionTemplate transactions;
     private final Payments payments;
+    private final Refunds refunds;
     private final PspCalls pspCalls;
     private final AttemptRisk attemptRisk;
     private final ReconciliationBreaks breaks;
@@ -61,12 +66,14 @@ class Sweeper implements SchedulingConfigurer {
     Sweeper(
             TransactionTemplate transactions,
             Payments payments,
+            Refunds refunds,
             PspCalls pspCalls,
             AttemptRisk attemptRisk,
             ReconciliationBreaks breaks,
             OrchestratorProperties properties) {
         this.transactions = transactions;
         this.payments = payments;
+        this.refunds = refunds;
         this.pspCalls = pspCalls;
         this.attemptRisk = attemptRisk;
         this.breaks = breaks;
@@ -78,7 +85,7 @@ class Sweeper implements SchedulingConfigurer {
         registrar.addFixedDelayTask(this::sweepAll, properties.sweeper().interval());
     }
 
-    /** Resumes stuck payments until none is left, unless the sweeper is paused. */
+    /** Resumes stuck payments and refunds until none is left, unless the sweeper is paused. */
     void sweepAll() {
         running.lock();
         try {
@@ -103,8 +110,12 @@ class Sweeper implements SchedulingConfigurer {
         paused = false;
     }
 
-    /** Resumes one stuck payment, if there is one: whether there was. */
+    /** Resumes one stuck payment, or else one stuck refund, if there is one: whether there was. */
     boolean sweepNext() {
+        return sweepNextPayment() || sweepNextRefund();
+    }
+
+    private boolean sweepNextPayment() {
         Optional<UUID> picked =
                 transactions.execute(
                         status -> payments.lockNextToSweep(properties.idempotency().lockDuration()));
@@ -148,6 +159,61 @@ class Sweeper implements SchedulingConfigurer {
                                             pspCalls.apply(sent, result);
                                             stopIfFinal(sent, result);
                                         }));
+    }
+
+    private boolean sweepNextRefund() {
+        Optional<UUID> picked =
+                transactions.execute(
+                        status -> refunds.lockNextToSweep(properties.idempotency().lockDuration()));
+        if (picked.isEmpty()) {
+            return false;
+        }
+        try {
+            resumeRefund(picked.get());
+        } catch (RuntimeException e) {
+            log.warn("Sweeper could not resume refund {}; it tries again later", picked.get(), e);
+        }
+        return true;
+    }
+
+    /**
+     * A refund stuck <i>requested</i> before the PSP answered is resent with the same PSP key. One
+     * in <i>refund unknown</i> is queried first: no record sends it back to <i>requested</i>, a
+     * record means the call ran, and either way it is resent, as for a payment.
+     */
+    private void resumeRefund(UUID refundId) {
+        Refunds.Refund refund = refunds.refund(refundId).orElseThrow();
+        if (refund.state() == RefundState.REFUND_UNKNOWN) {
+            PspResult query = pspCalls.query(refund);
+            switch (query) {
+                case PspResult.NoRecord noRecord -> refund = refundBackToRequested(refund);
+                case PspResult.Found found ->
+                        log.info("PSP has refund {} {}; resending it", refund.id(), found.state());
+                default -> {
+                    log.warn("Status query for refund {} answered {}; next sweep", refund.id(), query);
+                    return;
+                }
+            }
+        }
+        Refunds.Refund sent = refund;
+        pspCalls.send(sent)
+                .ifPresent(result -> transactions.executeWithoutResult(status -> pspCalls.apply(sent, result)));
+    }
+
+    /**
+     * The PSP has no record of the refund: back to <i>requested</i>, unless a fact moved it on
+     * meanwhile. The refund as it then stands.
+     */
+    private Refunds.Refund refundBackToRequested(Refunds.Refund unknown) {
+        return transactions.execute(
+                status -> {
+                    Refunds.Refund current = refunds.lock(unknown.id()).orElseThrow();
+                    if (current.state() == RefundState.REFUND_UNKNOWN) {
+                        refunds.transition(current, RefundState.REQUESTED);
+                        return refunds.refund(unknown.id()).orElseThrow();
+                    }
+                    return current;
+                });
     }
 
     /**

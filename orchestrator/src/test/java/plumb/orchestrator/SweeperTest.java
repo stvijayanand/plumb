@@ -360,6 +360,72 @@ class SweeperTest extends OrchestratorTestBase {
         assertThat(getPayment(merchant, paymentId).string("state")).isEqualTo("canceling");
     }
 
+    /**
+     * Failure-mode row 37: a refund whose outcome is unknown is resolved by the sweeper too. It
+     * queries the PSP for the refund, which has it, and resends with the same PSP key, {@code
+     * <refund id>:refund}: the PSP answers with what it did the first time, and the refund posts once.
+     */
+    @Test
+    void theSweeperResolvesARefundUnknownWithOneRefundEntry() {
+        Merchant merchant = newMerchant("new");
+        String paymentId =
+                createPayment(merchant, UUID.randomUUID().toString(), cardPayment(16_000, "card_timeout_after_refund"))
+                        .string("id");
+        awaitState(merchant, paymentId, "captured");
+        dropWebhooks();
+
+        Http.Response unknown = refund(merchant, paymentId, UUID.randomUUID().toString(), 16_000);
+
+        assertThat(unknown.status()).as(unknown.text()).isEqualTo(202);
+        assertThat(unknown.string("state")).isEqualTo("refund_unknown");
+        String refundId = unknown.string("id");
+        await(
+                () -> getRefund(merchant, paymentId, refundId).string("state"),
+                "succeeded"::equals,
+                "the sweeper to resolve refund " + refundId);
+        assertThat(ledgerEvents(merchant.id()))
+                .extracting(e -> e.payload().path("kind").asString())
+                .containsExactly("AUTHORIZATION", "CAPTURE", "REFUND");
+        assertThat(pspCalls.calls(refundId)).extracting(PspCallLog.Call::operation).contains("query refund");
+        String attemptId = getPayment(merchant, paymentId).at("attempts").get(0).path("id").asString();
+        assertThat(pspCalls.calls(attemptId))
+                .filteredOn(c -> c.operation().equals("refund"))
+                .extracting(PspCallLog.Call::pspKey)
+                .hasSizeGreaterThanOrEqualTo(2)
+                .containsOnly(refundId + ":refund");
+    }
+
+    /**
+     * A crash after T1 requested the refund and before its PSP call: the sweeper sends it, with
+     * the same PSP key, and the refund posts once.
+     */
+    @Test
+    void aRefundCrashedBeforeItsPspCallIsSentByTheSweeper() {
+        Merchant merchant = newMerchant("new");
+        String paymentId =
+                createPayment(merchant, UUID.randomUUID().toString(), cardPayment(17_000, "card_ok")).string("id");
+        awaitState(merchant, paymentId, "captured");
+        String attemptId = getPayment(merchant, paymentId).at("attempts").get(0).path("id").asString();
+        pspCalls.crashBefore(call -> call.operation().equals("refund") && call.attemptId().equals(attemptId));
+        String key = UUID.randomUUID().toString();
+
+        Http.Response crashed = refund(merchant, paymentId, key, 17_000);
+
+        assertThat(crashed.status()).as(crashed.text()).isEqualTo(500);
+        await(
+                () -> ledgerEvents(merchant.id()).stream().map(e -> e.payload().path("kind").asString()).toList(),
+                kinds -> kinds.equals(List.of("AUTHORIZATION", "CAPTURE", "REFUND")),
+                "the sweeper to send the refund");
+        // The client's replay finds the refund done, and saves that.
+        Http.Response replay = refund(merchant, paymentId, key, 17_000);
+        assertThat(replay.status()).as(replay.text()).isEqualTo(201);
+        assertThat(replay.string("state")).isEqualTo("succeeded");
+        assertThat(pspCalls.calls(attemptId))
+                .filteredOn(c -> c.operation().equals("refund"))
+                .extracting(PspCallLog.Call::pspKey)
+                .containsOnly(replay.string("id") + ":refund");
+    }
+
     private long cancelCalls(String attemptId) {
         return pspCalls.calls(attemptId).stream().filter(c -> c.operation().equals("cancel")).count();
     }

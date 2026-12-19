@@ -3,6 +3,7 @@ package plumb.orchestrator;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -15,6 +16,7 @@ import plumb.ledger.Authorization;
 import plumb.ledger.Capture;
 import plumb.ledger.Ledger;
 import plumb.ledger.PayerAchReturn;
+import plumb.ledger.Refund;
 
 /**
  * The apply-PSP-fact function (failure-mode rule 1): the only code that changes a payment or
@@ -29,8 +31,16 @@ import plumb.ledger.PayerAchReturn;
  * <p>So far the card happy path, step up, review, void and expiry (<i>authorized</i>,
  * <i>authentication failed</i>, <i>captured</i>, <i>voided</i> and <i>expired</i>) and ACH:
  * <i>debit processing</i>, <i>debit succeeded</i>, <i>debit failed</i>, <i>canceled</i> and
- * <i>return</i>, each from its call's unknown-outcome state too. Other fact types, and facts for an
- * attempt Plumb has no record of, are left unhandled: neither applied nor raised, and logged.
+ * <i>return</i>, each from its call's unknown-outcome state too; and refunds (#102): <i>refund
+ * pending</i>, <i>refund succeeded</i> and <i>refund failed</i>, applied to the refund the fact
+ * names, under its payment's row lock. Other fact types, and facts for an attempt or a refund
+ * Plumb has no record of, are left unhandled: neither applied nor raised, and logged.
+ *
+ * <p>Two refund facts raise a reconciliation break and still apply, since each records what the
+ * money did (design doc section 6): a refund that fails after it succeeded moves to <i>failed</i>
+ * and posts nothing, so the refund the ledger recorded stands; and a payer ACH return of a payment
+ * already refunded in full still posts, as does a full refund's success on a payment already
+ * returned, and whichever came second raises that the payer was paid twice.
  */
 @Component
 @Transactional(propagation = Propagation.MANDATORY)
@@ -112,6 +122,7 @@ class PspFacts {
                     State.CANCEL_UNKNOWN);
 
     private final Payments payments;
+    private final Refunds refunds;
     private final RevokedMandates mandates;
     private final ReconciliationBreaks breaks;
     private final Ledger ledger;
@@ -121,6 +132,7 @@ class PspFacts {
 
     PspFacts(
             Payments payments,
+            Refunds refunds,
             RevokedMandates mandates,
             ReconciliationBreaks breaks,
             Ledger ledger,
@@ -128,6 +140,7 @@ class PspFacts {
             Fees fees,
             OrchestratorProperties properties) {
         this.payments = payments;
+        this.refunds = refunds;
         this.mandates = mandates;
         this.breaks = breaks;
         this.ledger = ledger;
@@ -144,6 +157,9 @@ class PspFacts {
         }
         Payments.Attempt attempt = found.get();
         Payments.Payment payment = payments.payment(attempt.paymentId()).orElseThrow();
+        if (fact.aboutARefund()) {
+            return applyToRefund(payment, attempt, fact);
+        }
         switch (fact.type()) {
             case PspFact.AUTHORIZED -> {
                 if (AUTHORIZES_FROM.contains(attempt.state())) {
@@ -296,6 +312,112 @@ class PspFacts {
         revokeIfUnauthorized(payment, fact);
         PayerAchReturn achReturn = new PayerAchReturn(payment.id().toString(), fact.amount());
         payments.recordAtCommit(() -> ledger.recordPayerAchReturn(achReturn));
+        Payments.Attempt returned = payments.attempt(attempt.id()).orElseThrow();
+        refundedInFull(returned)
+                .ifPresent(refund -> breaks.raise(ReconciliationBreaks.PAYER_PAID_TWICE, fact, returned, refund.id()));
+    }
+
+    /**
+     * A refund fact, applied to the refund it names: <i>refund pending</i> notes the PSP accepted
+     * it; <i>refund succeeded</i> records it through the ledger; <i>refund failed</i> moves it to
+     * <i>failed</i> and posts nothing, and, after it succeeded, raises a break.
+     */
+    private Outcome applyToRefund(Payments.Payment payment, Payments.Attempt attempt, PspFact fact) {
+        Optional<Refunds.Refund> found =
+                refundId(fact).flatMap(refunds::refund).filter(r -> r.paymentId().equals(payment.id()));
+        if (found.isEmpty()) {
+            log.warn("PSP fact {} {} is for a refund Plumb doesn't know: {}", fact.psp(), fact.eventId(), fact.refundId());
+            return Outcome.UNHANDLED;
+        }
+        Refunds.Refund refund = found.get();
+        boolean inFlight = refund.state().inFlight();
+        switch (fact.type()) {
+            case PspFact.REFUND_PENDING -> {
+                if (!inFlight) {
+                    return ignore(fact, refund);
+                }
+                refunds.recordPspReference(refund, fact.pspReference());
+                if (refund.state() == RefundState.REFUND_UNKNOWN) {
+                    refunds.transition(refund, RefundState.REQUESTED);
+                }
+                return Outcome.APPLIED;
+            }
+            case PspFact.REFUND_SUCCEEDED -> {
+                if (inFlight) {
+                    refundSucceeded(payment, attempt, refund, fact);
+                    return Outcome.APPLIED;
+                }
+                if (refund.state() == RefundState.SUCCEEDED || refund.posted()) {
+                    // A duplicate, or out of order after the refund failed having succeeded.
+                    return ignore(fact, refund);
+                }
+                // It failed without ever succeeding: the PSP contradicts itself.
+                breaks.raise(ReconciliationBreaks.CONTRADICTORY_FACT, fact, attempt, refund.id());
+                return Outcome.BREAK;
+            }
+            case PspFact.REFUND_FAILED -> {
+                if (inFlight) {
+                    // Nothing was posted for a refund that never succeeded, so nothing is.
+                    refunds.transition(refund, RefundState.FAILED);
+                    return Outcome.APPLIED;
+                }
+                if (refund.state() == RefundState.SUCCEEDED) {
+                    // The ledger recorded it when it succeeded; nothing posts to undo that, and a
+                    // person investigates.
+                    refunds.transition(refund, RefundState.FAILED);
+                    breaks.raise(ReconciliationBreaks.REFUND_FAILED_AFTER_SUCCESS, fact, attempt, refund.id());
+                    return Outcome.APPLIED;
+                }
+                return ignore(fact, refund);
+            }
+            default -> {
+                log.warn("PSP fact type {} isn't handled yet: {}", fact.type(), fact);
+                return Outcome.UNHANDLED;
+            }
+        }
+    }
+
+    /**
+     * The PSP refunded: the ledger records the refund, waterfall and due from merchant included. A
+     * full refund of a payment the payer's bank has already returned paid the payer twice.
+     */
+    private void refundSucceeded(
+            Payments.Payment payment, Payments.Attempt attempt, Refunds.Refund refund, PspFact fact) {
+        refunds.recordPspReference(refund, fact.pspReference());
+        refunds.transition(refund, RefundState.SUCCEEDED);
+        refunds.posted(refund);
+        Refund recorded = new Refund(refund.id().toString(), payment.id().toString(), fact.amount());
+        payments.recordAtCommit(() -> ledger.recordRefund(recorded));
+        if (attempt.state() == State.RETURNED && refundedInFull(attempt).isPresent()) {
+            breaks.raise(ReconciliationBreaks.PAYER_PAID_TWICE, fact, attempt, refund.id());
+        }
+    }
+
+    /**
+     * The attempt's last succeeded refund, if its succeeded refunds add up to all it captured: the
+     * payer has had the whole payment back. A refund that failed after it succeeded doesn't count:
+     * the PSP took that money back from the payer.
+     */
+    private Optional<Refunds.Refund> refundedInFull(Payments.Attempt attempt) {
+        List<Refunds.Refund> posted =
+                refunds.refunds(attempt.paymentId()).stream()
+                        .filter(r -> r.attemptId().equals(attempt.id()) && r.state() == RefundState.SUCCEEDED)
+                        .toList();
+        long total = posted.stream().mapToLong(Refunds.Refund::amount).sum();
+        return posted.isEmpty() || total < attempt.capturedAmount() ? Optional.empty() : Optional.of(posted.getLast());
+    }
+
+    private Outcome ignore(PspFact fact, Refunds.Refund refund) {
+        log.debug("Ignoring PSP fact {} {}: refund {} is already {}", fact.psp(), fact.eventId(), refund.id(), refund.state());
+        return Outcome.IGNORED;
+    }
+
+    private static Optional<UUID> refundId(PspFact fact) {
+        try {
+            return Optional.ofNullable(fact.refundId()).map(UUID::fromString);
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
     }
 
     /** An unauthorized return code revokes the payer's mandate to the merchant. */

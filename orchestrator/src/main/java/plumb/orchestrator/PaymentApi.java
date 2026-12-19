@@ -34,19 +34,25 @@ class PaymentApi {
     private final CreatePayment createPayment;
     private final VoidPayment voidPayment;
     private final CancelPayment cancelPayment;
+    private final RefundPayment refundPayment;
     private final Payments payments;
+    private final Refunds refunds;
     private final JsonMapper json;
 
     PaymentApi(
             CreatePayment createPayment,
             VoidPayment voidPayment,
             CancelPayment cancelPayment,
+            RefundPayment refundPayment,
             Payments payments,
+            Refunds refunds,
             JsonMapper json) {
         this.createPayment = createPayment;
         this.voidPayment = voidPayment;
         this.cancelPayment = cancelPayment;
+        this.refundPayment = refundPayment;
         this.payments = payments;
+        this.refunds = refunds;
         this.json = json;
     }
 
@@ -117,12 +123,13 @@ class PaymentApi {
                 idempotencyKey,
                 body,
                 (id, request) ->
-                        voidPayment.voidPayment(
-                                new VoidPayment.Request(
-                                        merchantId,
-                                        id,
-                                        idempotencyKey,
-                                        requestHash(VoidPayment.endpoint(id), request))));
+                        answer(
+                                voidPayment.voidPayment(
+                                        new VoidPayment.Request(
+                                                merchantId,
+                                                id,
+                                                idempotencyKey,
+                                                requestHash(VoidPayment.endpoint(id), request)))));
     }
 
     /**
@@ -140,12 +147,57 @@ class PaymentApi {
                 idempotencyKey,
                 body,
                 (id, request) ->
-                        cancelPayment.cancel(
-                                new CancelPayment.Request(
-                                        merchantId,
-                                        id,
-                                        idempotencyKey,
-                                        requestHash(CancelPayment.endpoint(id), request))));
+                        answer(
+                                cancelPayment.cancel(
+                                        new CancelPayment.Request(
+                                                merchantId,
+                                                id,
+                                                idempotencyKey,
+                                                requestHash(CancelPayment.endpoint(id), request)))));
+    }
+
+    /**
+     * Refunds a <i>captured</i> card payment, in part and repeatedly up to the captured amount, or
+     * a <i>succeeded</i> ACH payment, in full and once: {@code amount} (USD cents), with a required
+     * {@code Idempotency-Key}. Another merchant's payment is a 404 and saves nothing.
+     */
+    @PostMapping("/payments/{paymentId}/refunds")
+    ResponseEntity<Object> refund(
+            @RequestAttribute(ApiKeyFilter.MERCHANT_ID) String merchantId,
+            @PathVariable String paymentId,
+            @RequestHeader(name = IDEMPOTENCY_KEY, required = false) String idempotencyKey,
+            @RequestBody(required = false) String body) {
+        return command(
+                paymentId,
+                idempotencyKey,
+                body,
+                (id, request) -> {
+                    JsonNode amount = request.path("amount");
+                    if (!amount.isIntegralNumber() || !amount.canConvertToLong() || amount.asLong() <= 0) {
+                        return ApiError.invalid("amount_must_be_positive_cents");
+                    }
+                    return answer(
+                            refundPayment.refund(
+                                    new RefundPayment.Request(
+                                            merchantId,
+                                            id,
+                                            idempotencyKey,
+                                            requestHash(RefundPayment.endpoint(id), request),
+                                            amount.asLong())));
+                });
+    }
+
+    /** A refund of the payment. Another merchant's payment, or another payment's refund, is a 404. */
+    @GetMapping("/payments/{paymentId}/refunds/{refundId}")
+    ResponseEntity<Object> getRefund(
+            @RequestAttribute(ApiKeyFilter.MERCHANT_ID) String merchantId,
+            @PathVariable String paymentId,
+            @PathVariable String refundId) {
+        Optional<Payments.Payment> payment =
+                uuid(paymentId).flatMap(payments::payment).filter(p -> p.merchantId().equals(merchantId));
+        return payment.flatMap(p -> uuid(refundId).flatMap(refunds::refund).filter(r -> r.paymentId().equals(p.id())))
+                .<ResponseEntity<Object>>map(refund -> ResponseEntity.ok(PaymentSnapshots.RefundView.of(refund)))
+                .orElseGet(() -> ApiError.of(HttpStatus.NOT_FOUND, "not_found", null));
     }
 
     /**
@@ -156,7 +208,7 @@ class PaymentApi {
             String paymentId,
             String idempotencyKey,
             String body,
-            BiFunction<UUID, JsonNode, Reply> run) {
+            BiFunction<UUID, JsonNode, ResponseEntity<Object>> run) {
         Optional<ResponseEntity<Object>> invalid = invalidKey(idempotencyKey);
         if (invalid.isPresent()) {
             return invalid.get();
@@ -174,7 +226,7 @@ class PaymentApi {
         if (id.isEmpty()) {
             return ApiError.of(HttpStatus.NOT_FOUND, "not_found", null);
         }
-        return answer(run.apply(id.get(), request));
+        return run.apply(id.get(), request);
     }
 
     /** Why the {@code Idempotency-Key} is unusable, if it is; shared with the admin API. */
@@ -208,8 +260,7 @@ class PaymentApi {
                 .filter(payment -> payment.merchantId().equals(merchantId))
                 .<ResponseEntity<Object>>map(
                         payment ->
-                                ResponseEntity.ok(
-                                        PaymentSnapshots.view(payment, payments.attempts(payment.id()))))
+                                ResponseEntity.ok(payments.view(payment)))
                 .orElseGet(() -> ApiError.of(HttpStatus.NOT_FOUND, "not_found", null));
     }
 

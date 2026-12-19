@@ -26,8 +26,9 @@ final class PspCallLog implements PspGateway {
 
     /**
      * One call: its operation ({@code authorize}, {@code capture}, {@code void}, {@code submit},
-     * {@code cancel}, {@code query}), its attempt, its amount (0 where it has none) and its PSP key
-     * (null for a query, which has none).
+     * {@code cancel}, {@code refund}, {@code query}, {@code query refund}), its attempt, its amount
+     * (0 where it has none) and its PSP key (null for a query, which has none). A refund call's
+     * attempt is the one the refund is against; a refund query's is the refund id.
      */
     record Call(String operation, String attemptId, long amount, String pspKey) {}
 
@@ -127,6 +128,18 @@ final class PspCallLog implements PspGateway {
         return call(
                 new Call("cancel", attemptId, 0, PspKey.of(attemptId, "cancel").value()),
                 () -> delegate.cancelAch(psp, attemptId));
+    }
+
+    @Override
+    public PspResult refund(String psp, String refundId, String attemptId, long amount) {
+        return call(
+                new Call("refund", attemptId, amount, PspKey.refund(refundId).value()),
+                () -> delegate.refund(psp, refundId, attemptId, amount));
+    }
+
+    @Override
+    public PspResult queryRefund(String psp, String refundId) {
+        return call(new Call("query refund", refundId, 0, null), () -> delegate.queryRefund(psp, refundId));
     }
 
     @Override

@@ -178,7 +178,7 @@ class VoidPayment {
     }
 
     private String view(Payments.Payment payment) {
-        return json.writeValueAsString(PaymentSnapshots.view(payment, payments.attempts(payment.id())));
+        return json.writeValueAsString(payments.view(payment));
     }
 
     private Reply error(int status, String error, String reason, boolean retryable) {
