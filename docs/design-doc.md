@@ -303,8 +303,9 @@ Decided in [Payment state machine for card and ACH](https://github.com/stvijayan
 - **One payment record, two transition tables** (card and ACH), sharing state names where the meaning matches. ACH has no *authorized* state and no pending entry: submit is authorize and capture in one ([ACH research](https://github.com/stvijayanand/plumb/blob/research/ach-returns/docs/research/ach-returns.md)).
 - **Commands vs PSP facts.** Commands (from Plumb, the risk service, an analyst or the payer) are **rejected** when illegal and nothing changes. PSP facts can't be rejected, because the money already moved. A fact is **applied** if a transition exists, **ignored** if the attempt has already been through the state it implies (duplicates, out-of-order webhooks), and otherwise raised as a **reconciliation break**: nothing changes and a person investigates.
 - **Every PSP call has an unknown-outcome twin**, entered on timeout. It resolves only through a PSP fact, a "no record" answer (back to the in-flight state), or a resend with the **same** PSP idempotency key. A new key is always rejected.
-- **Attempts.** A retry is a new attempt on the same payment, up to 3. Each attempt is scored afresh and gets its own PSP keys. Card soft declines are tried again, hard declines fail. ACH R01 gets Nacha's two reinitiations; R02 and unauthorized codes fail, and a revoked mandate blocks another attempt.
-- **Uncounted attempts.** An attempt ended `RISK_UNAVAILABLE` (the fallback rejected it) or `PSP_UNAVAILABLE` (both PSP circuits open) made no PSP call. It closes *declined* as uncounted, doesn't count toward the cap, and the payment stays in *created*. The reply is a retryable 503 (`risk_unavailable` or `psp_unavailable`, with the payment id) that isn't saved, and the idempotency lock is released. A retry with the same key takes the key over and opens the next attempt on the same payment, scored afresh. A payment left in *created* this way with no retry for 7 days is canceled by the sweeper. The sweeper resumes only payments with an open attempt.
+- **Attempts.** A retry is a new attempt on the same payment, up to 3 counted attempts (an uncounted attempt takes the next attempt number but never counts). Each attempt is scored afresh and gets its own PSP keys. Card soft declines are tried again, hard declines fail. ACH R01 gets Nacha's two reinitiations; R02 and unauthorized codes fail, and a revoked mandate blocks another attempt: it is checked before every submit, so an ACH payment whose mandate was revoked after it was created fails with no PSP call. A retryable failure moves the payment to *retry scheduled* (its attempt ends *failed*), out of attempts fails it, and nothing posts either way ([#103](https://github.com/stvijayanand/plumb/issues/103)).
+- **Retry delays,** on the simulated clock and configurable: a card soft decline opens the next attempt **1 business day** later, and an R01 is reinitiated **2 business days** after the *debit failed* fact, Plumb's own job opening the attempt with no payer action. An R01 on a debit the merchant was canceling isn't reinitiated. `POST /payments/{id}/cancel` from *retry scheduled* moves the payment to *failed*, for either method. A create whose attempt is soft-declined answers 202 with *retry scheduled*; one that fails answers 402 `payment_failed` with the payment id. If an automatic retry's attempt closes uncounted, no client is there to retry it, so the retry is scheduled again after the same delay. A clock advance stops at each retry's due time, so it runs on time ([#103](https://github.com/stvijayanand/plumb/issues/103)).
+- **Uncounted attempts.** An attempt ended `RISK_UNAVAILABLE` (the fallback rejected it) or `PSP_UNAVAILABLE` (both PSP circuits open) made no PSP call. It closes *declined* as uncounted, doesn't count toward the cap, and the payment stays in *created*. The reply is a retryable 503 (`risk_unavailable` or `psp_unavailable`, with the payment id) that isn't saved, and the idempotency lock is released. A retry with the same key takes the key over and opens the next attempt on the same payment, scored afresh. A payment left in *created* this way with no retry for 7 days on the simulated clock is canceled by the sweeper: the payment moves to *canceled*, its attempts stay as they closed, and a later replay of its create key answers 409 `payment_canceled` with the payment id. The sweeper resumes only payments with an open attempt.
 - **Refunds are separate records** (requested → succeeded or failed; a succeeded refund can still fail later), allowed from *captured* or *succeeded*. Card refunds may be partial and repeated up to the captured amount; ACH refunds are full and once only. What counts against that is every refund except one that failed before it posted. Anything else is a command the state machine rejects (409 `payment_not_refundable`). A refund's PSP call is keyed `<refund id>:refund` and has its own unknown-outcome state, *refund unknown*, resolved like any other ([#102](https://github.com/stvijayanand/plumb/issues/102)). A refund posts when the PSP confirms it (*refund succeeded*), waterfall and due from merchant included; refunds change the payment's refunded amount, not its state. The ledger posts the amount the PSP's *refund succeeded* fact reports, as it does for a capture. A PSP rejection of a refund, in the request or on a sweeper resend, means the PSP refunded nothing (a resend gets the PSP's first answer back), so the refund fails with no break, unlike a payment's rejected resend (`resend_rejected`). Likewise, a payer ACH return is of the whole debit and happens at most once per payment.
 - **Two refund breaks apply the fact and still raise a reconciliation break,** because the money moved in a way the ledger can't undo by itself ([#102](https://github.com/stvijayanand/plumb/issues/102)):
   - **A refund that fails after it succeeded** moves to *failed* and posts nothing: the refund entry recorded on success stands, it still counts against what can be refunded, and a `refund_failed_after_success` break names the refund. A refund that fails before it succeeded posted nothing, so it just fails.
@@ -331,7 +332,7 @@ stateDiagram-v2
   authorizing --> retry_scheduled: soft decline
   authorizing --> failed: hard decline or out of attempts
   retry_scheduled --> created: new attempt
-  retry_scheduled --> failed: stop
+  retry_scheduled --> failed: cancel
   in_review --> authorized: analyst approve
   in_review --> voiding: analyst decline, void or SLA expired
   authorized --> capturing: capture worker, up to authorized, once
@@ -376,7 +377,7 @@ stateDiagram-v2
   processing --> retry_scheduled: R01, reinitiations left
   processing --> failed: R02, unauthorized or out of attempts
   retry_scheduled --> created: reinitiate, new attempt
-  retry_scheduled --> failed: stop
+  retry_scheduled --> failed: cancel
   succeeded --> returned: return (e.g. R29)
 ```
 
@@ -706,7 +707,6 @@ Nothing here blocks Phase 2's ledger and core work, except where marked. Each is
 ### Elsewhere
 
 - **Hot-account fix:** sharded sub-accounts vs batched postings, chosen from load-test data.
-- **Failed-payment retry timing:** delays between attempts for card soft declines and ACH R01 reinitiations, and whether autopay or the payer triggers them.
 - **Build setup (Phase 1):** monorepo layout and tooling (Gradle or Maven, Python packaging, CI).
 
 ## 16. Decision index

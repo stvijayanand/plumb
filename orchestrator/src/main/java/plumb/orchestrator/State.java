@@ -4,10 +4,9 @@ import java.util.Optional;
 
 /**
  * A payment's or an attempt's state (design doc section 6). One set of names for both methods'
- * transition tables, shared where the meaning matches. So far the risk decline, review and step up,
- * the card table's happy path, void and expiry, the ACH table's submit, success, cancel, failure and
- * return, and every PSP call's unknown-outcome twin (#101); the rest of both tables comes with the
- * tickets that need it.
+ * transition tables, shared where the meaning matches: the risk decline, review and step up, the
+ * card table's happy path, void and expiry, the ACH table's submit, success, cancel, failure and
+ * return, every PSP call's unknown-outcome twin (#101), and automatic retries (#103).
  *
  * <p>An unknown-outcome state is entered when a PSP call gets no answer that says what happened. It
  * resolves only by a PSP fact, by a status query answering no record (back to its in-flight state),
@@ -45,13 +44,25 @@ enum State {
     SUCCEEDED(null, PROCESSING),
     CANCELING(null, PROCESSING),
     CANCEL_UNKNOWN(null, CANCELING),
+    /**
+     * Final, and it posts nothing. An ACH debit canceled; or a payment of either method left in
+     * <i>created</i> after an uncounted attempt, with no retry, which the sweeper cancels (#103):
+     * only the payment moves, its attempts stay as they closed.
+     */
     CANCELED(null, CANCELING),
     /**
-     * Final, and it posts nothing. A card whose payer failed or abandoned step up; an ACH debit
-     * that failed (any return code until automatic retries come, #103), which the PSP had accepted,
-     * so a failed ACH attempt has been through <i>processing</i>.
+     * Final, and it posts nothing. A card whose payer failed or abandoned step up, or that the PSP
+     * declined; an ACH debit that failed, which the PSP had accepted, so a failed ACH attempt has
+     * been through <i>processing</i>. An attempt that failed with a retry to come ends here too,
+     * while its payment waits <i>retry scheduled</i>.
      */
     FAILED(AWAITING_STEP_UP, PROCESSING),
+    /**
+     * A payment's state only, never an attempt's: its last attempt failed (a card soft decline, an
+     * ACH R01) with counted attempts left, and the next one opens when the retry falls due, or the
+     * merchant's cancel moves it to <i>failed</i>.
+     */
+    RETRY_SCHEDULED(AUTHORIZING, PROCESSING),
     /** The payer's bank returned the succeeded debit: final. */
     RETURNED(null, SUCCEEDED);
 

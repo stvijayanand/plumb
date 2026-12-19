@@ -96,18 +96,24 @@ class CardPaymentTest extends OrchestratorTestBase {
                 .contains("CREDIT PLATFORM_FEE_REVENUE platform 494", "DEBIT PSP_FEE_EXPENSE platform 370");
     }
 
+    /** A hard decline fails the payment at once, with no retry, and is never answered as created. */
     @Test
-    void anAuthorizeThatEndsInAnythingButAnAuthorizationIsNeverAnsweredAsCreated() {
-        // PSP declines come with #103; until then the payment stays in flight.
+    void aHardDeclinedCardFailsWithNothingPosted() {
         Merchant merchant = newMerchant("new");
         String key = UUID.randomUUID().toString();
         String body = cardPayment(5_000, "card_hard_decline");
 
         Http.Response created = createPayment(merchant, key, body);
 
-        assertThat(created.status()).isEqualTo(202);
-        assertThat(created.string("state")).isEqualTo("authorizing");
-        assertThat(createPayment(merchant, key, body).status()).isEqualTo(202);
+        assertThat(created.status()).as(created.text()).isEqualTo(402);
+        assertThat(created.string("error")).isEqualTo("payment_failed");
+        String paymentId = created.string("paymentId");
+        Http.Response failed = getPayment(merchant, paymentId);
+        assertThat(failed.string("state")).isEqualTo("failed");
+        assertThat(failed.at("attempts").size()).isEqualTo(1);
+        assertThat(failed.at("attempts").get(0).path("state").asString()).isEqualTo("failed");
+        assertThat(ledgerEvents(merchant.id())).isEmpty();
+        assertThat(createPayment(merchant, key, body).text()).isEqualTo(created.text());
     }
 
 }

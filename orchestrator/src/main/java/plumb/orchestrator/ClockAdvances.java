@@ -1,6 +1,5 @@
 package plumb.orchestrator;
 
-import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -18,7 +17,8 @@ import org.springframework.stereotype.Component;
 /**
  * Moves the simulated clock (ADR 0015), forward only, one advance at a time, and drives both PSP
  * simulators with it. An advance moves in steps, stopping at every business-day boundary on the
- * way (midnight UTC before a weekday) and at its target. Each step moves the clock's row, pushes
+ * way (midnight UTC before a weekday), wherever a due job has work (a scheduled retry falling due,
+ * say), and at its target. Each step moves the clock's row, pushes
  * the new time to the simulators ({@link ClockPushes}), waits until every PSP fact they report
  * emitting is in the inbox and applies them, and only then runs the jobs due at that instant
  * ({@link DueJobs}). So a fact the PSP emitted on day 2 is applied before day 3's jobs run.
@@ -94,8 +94,18 @@ class ClockAdvances {
         }
     }
 
+    /**
+     * Steps to {@code to}: at each business-day boundary, and also wherever a due job has work
+     * before the next stop (a retry falling due at 15:00, say), so it runs at its time and not at
+     * the next boundary. Those times are looked up afresh after each step, since a step's facts and
+     * jobs can schedule new ones.
+     */
     private void moveTo(Instant to) {
         for (Instant step : steps(clock.instant(), to)) {
+            Optional<Instant> due;
+            while ((due = dueJobs.nextDue(clock.instant(), step)).isPresent()) {
+                step(due.get());
+            }
             step(step);
         }
     }
@@ -147,16 +157,11 @@ class ClockAdvances {
         for (LocalDate day = LocalDate.ofInstant(from, ZoneOffset.UTC).plusDays(1);
                 day.atStartOfDay(ZoneOffset.UTC).toInstant().isBefore(to);
                 day = day.plusDays(1)) {
-            if (isBusinessDay(day)) {
+            if (BusinessDays.isBusinessDay(day)) {
                 steps.add(day.atStartOfDay(ZoneOffset.UTC).toInstant());
             }
         }
         steps.add(to);
         return steps;
-    }
-
-    /** Plumb's business days: Monday to Friday, with no holidays (ADR 0013). */
-    private static boolean isBusinessDay(LocalDate day) {
-        return day.getDayOfWeek() != DayOfWeek.SATURDAY && day.getDayOfWeek() != DayOfWeek.SUNDAY;
     }
 }

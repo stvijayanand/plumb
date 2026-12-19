@@ -1,5 +1,6 @@
 package plumb.orchestrator;
 
+import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
@@ -42,6 +43,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>Refunds (#102) are swept the same way: one stuck <i>requested</i> before the PSP answered it
  * is resent with its PSP key, {@code <refund id>:refund}, and one in <i>refund unknown</i> is
  * queried first. A refund the PSP rejects has refunded nothing, so it fails, with no break.
+ *
+ * <p>A payment left in <i>created</i> after an uncounted attempt, with no retry from the client
+ * for {@code plumb.orchestrator.retries.abandoned-after} (7 days) on the simulated clock, is
+ * canceled (#103): only the payment moves, to <i>canceled</i>, and nothing posts. Since that time
+ * passes only when the clock moves, this runs as one of the {@link DueJobs}, at each clock step.
  *
  * <p>The sweeper can be paused, like the capture worker, for tests and game days.
  */
@@ -113,6 +119,28 @@ class Sweeper implements SchedulingConfigurer {
     /** Resumes one stuck payment, or else one stuck refund, if there is one: whether there was. */
     boolean sweepNext() {
         return sweepNextPayment() || sweepNextRefund();
+    }
+
+    /**
+     * Cancels every payment that has waited in <i>created</i> with no attempt open since an
+     * uncounted attempt closed, for longer than {@code abandoned-after} before {@code now} on the
+     * simulated clock. Safe to run again at the same time.
+     */
+    void cancelAbandoned(Instant now) {
+        Instant cutoff = now.minus(properties.retries().abandonedAfter());
+        while (Boolean.TRUE.equals(
+                transactions.execute(
+                        status ->
+                                payments.lockNextAbandoned(cutoff)
+                                        .map(
+                                                paymentId -> {
+                                                    log.info("Payment {} abandoned in created; canceled", paymentId);
+                                                    payments.cancelAbandoned(paymentId);
+                                                    return true;
+                                                })
+                                        .orElse(false)))) {
+            // Next one.
+        }
     }
 
     private boolean sweepNextPayment() {
@@ -218,9 +246,10 @@ class Sweeper implements SchedulingConfigurer {
 
     /**
      * An answer a resend with the same key would only get again: a rejection (other than too late
-     * to cancel, which {@link PspCalls} applies) raises a reconciliation break, and a decline,
-     * which automatic retries will handle (#103), is logged. Either way the sweeper stops taking
-     * the payment up while it stays in the state the call was sent from.
+     * to cancel, which {@link PspCalls} applies) raises a reconciliation break, and a decline is logged.
+     * A declined authorize has already moved the payment on ({@link PspCalls}: <i>retry
+     * scheduled</i> or <i>failed</i>), so only a decline that left it where it was gets here. Either way the sweeper stops taking the payment up while it stays in the
+     * state the call was sent from.
      */
     private void stopIfFinal(Payments.Attempt sent, PspResult result) {
         boolean rejected =

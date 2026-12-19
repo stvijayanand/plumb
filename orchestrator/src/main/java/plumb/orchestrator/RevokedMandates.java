@@ -40,6 +40,14 @@ class RevokedMandates {
                 .update();
     }
 
+    /**
+     * Whether the payment may not have a debit submitted: an ACH payment whose merchant's mandate
+     * for its token is revoked. Checked before each attempt's submit (#103).
+     */
+    boolean blockSubmit(Payments.Payment payment) {
+        return payment.method() == Method.ACH && isRevoked(payment.merchantId(), payment.pspToken());
+    }
+
     /** Whether the merchant's mandate for this token is revoked. */
     boolean isRevoked(String merchantId, String pspToken) {
         return jdbc.sql("SELECT count(*) FROM revoked_mandate WHERE merchant_id = ? AND psp_token = ?")

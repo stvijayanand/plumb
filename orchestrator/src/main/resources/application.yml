@@ -105,6 +105,15 @@ plumb:
         version: fallback-v1
         # $5,000, in cents.
         ach-cap: 500000
+    # Automatic retries (design doc section 6), on the simulated clock: a card
+    # soft decline opens the next attempt this many business days later, an ACH
+    # R01 is reinitiated this many, within the cap of 3 counted attempts. A
+    # payment left in created after an uncounted attempt, with no retry, is
+    # canceled by the sweeper after abandoned-after.
+    retries:
+      card-soft-decline-delay: 1
+      ach-reinitiation-delay: 2
+      abandoned-after: 7d
     # Percentages of the captured amount, rounded half up to the cent. A method
     # or PSP not listed gets the design doc's worked example: 4% and 3%.
     fees:

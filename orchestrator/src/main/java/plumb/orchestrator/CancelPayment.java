@@ -13,7 +13,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Canceling an ACH payment (#98): a merchant stops a debit the bank is still processing. T1 claims
+ * Canceling a payment: a merchant stops a scheduled retry (#103), or an ACH debit the bank is still
+ * processing (#98). A payment of either method in <i>retry scheduled</i> moves to <i>failed</i> in
+ * T1, with no PSP call, and the response is 200 with the payment. For an ACH debit, T1 claims
  * the idempotency key, locks the payment's row and, if it is a <i>processing</i> ACH payment,
  * commits it to <i>canceling</i>; the PSP cancel, keyed {@code <attempt id>:cancel}; T3 applies the
  * PSP's answer and saves the response:
@@ -34,7 +36,7 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>A cancel from any other state is a command the state machine rejects (design doc section 6):
  * a 409 {@code payment_not_cancelable} naming the state, saved like any business 4xx (ADR 0007),
- * and nothing else changes. Cancel from <i>retry scheduled</i> comes with automatic retries (#103).
+ * and nothing else changes.
  *
  * <p>A request that takes over a key whose lock has run out resumes the payment from its state: in
  * <i>canceling</i> or <i>cancel unknown</i> it resends the cancel with the same PSP key; in any
@@ -149,7 +151,7 @@ class CancelPayment {
 
     /**
      * T1: claims the key and, under the payment's row lock, moves a <i>processing</i> ACH payment
-     * to <i>canceling</i>, or answers.
+     * to <i>canceling</i>, or answers: a payment in <i>retry scheduled</i> has failed.
      */
     private Start begin(Request request, TransactionStatus status) {
         IdempotencyRecords.Claim claim =
@@ -176,17 +178,17 @@ class CancelPayment {
                     yield new Start.Answered(error(404, "not_found", null, false));
                 }
                 Payments.Payment payment = found.get();
+                if (payment.state() == State.RETRY_SCHEDULED) {
+                    // Either method: the retry stops and the payment fails. No PSP call.
+                    payments.stopRetrying(payment.id());
+                    idempotency.resource(
+                            request.merchantId(), request.idempotencyKey(), payment.id().toString());
+                    yield new Start.Answered(save(request, new Reply(200, view(payments.lock(payment.id())))));
+                }
                 if (payment.method() != Method.ACH || payment.state() != State.PROCESSING) {
                     // A command the state machine rejects: saved, and nothing else changes.
-                    Reply rejected =
-                            error(409, "payment_not_cancelable", payment.state().wireName(), false);
-                    IdempotencyRecords.Claim.Completed saved =
-                            idempotency.complete(
-                                    request.merchantId(),
-                                    request.idempotencyKey(),
-                                    rejected.status(),
-                                    rejected.body());
-                    yield new Start.Answered(new Reply(saved.code(), saved.body()));
+                    yield new Start.Answered(
+                            save(request, error(409, "payment_not_cancelable", payment.state().wireName(), false)));
                 }
                 payments.transition(payments.currentAttempt(payment.id()), State.CANCELING);
                 idempotency.resource(
@@ -194,6 +196,13 @@ class CancelPayment {
                 yield new Start.Resume(claimed.lockedUntil());
             }
         };
+    }
+
+    /** Saves the reply as the key's response: the response saved, which is the one answered. */
+    private Reply save(Request request, Reply reply) {
+        IdempotencyRecords.Claim.Completed saved =
+                idempotency.complete(request.merchantId(), request.idempotencyKey(), reply.status(), reply.body());
+        return new Reply(saved.code(), saved.body());
     }
 
     private String view(Payments.Payment payment) {
