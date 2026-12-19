@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.util.UUID;
 import plumb.testsupport.PlumbPostgres;
 
 /**
@@ -27,6 +28,13 @@ final class DatabaseStall {
     /** Locks the payment's row: any change to the payment waits. */
     static DatabaseStall onPayment(Object paymentId) {
         return lock("SELECT 1 FROM plumb.payment WHERE id = ? FOR UPDATE", paymentId);
+    }
+
+    /** Locks the row of the payment the attempt belongs to: any change to the payment waits. */
+    static DatabaseStall onPaymentOfAttempt(String attemptId) {
+        return lock(
+                "SELECT 1 FROM plumb.payment WHERE id = (SELECT payment_id FROM plumb.attempt WHERE id = ?) FOR UPDATE",
+                UUID.fromString(attemptId));
     }
 
     private static DatabaseStall lock(String sql, Object id) {

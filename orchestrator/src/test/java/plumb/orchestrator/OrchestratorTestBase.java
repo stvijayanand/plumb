@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -39,7 +40,9 @@ import tools.jackson.databind.JsonNode;
  *
  * <p>Failures are injected from outside the API, never read back through it: the risk stub is
  * scripted per merchant ({@link RiskStub}), which records only scripted merchants' requests; a
- * Postgres stall is a row lock held on a connection of the test's own ({@link DatabaseStall}); the
+ * Postgres stall is a row lock held on a connection of the test's own ({@link DatabaseStall}); a
+ * crash just before a PSP call, or an answer the PSP never gave, is scripted on the orchestrator's
+ * side of the network ({@link PspCallLog}), which also records each call's PSP key; the
  * idempotency record purge runs at a time the test gives, and the capture worker can be paused, as
  * if it were down (failure-mode row 24), so a payment stays <i>authorized</i>; a race test runs one
  * of its passes against a request. Only one application context runs a capture worker at a time: a
@@ -48,7 +51,7 @@ import tools.jackson.databind.JsonNode;
  * need the real 100 ms have contexts of their own.
  */
 @SpringBootTest(
-        classes = OrchestratorApplication.class,
+        classes = {OrchestratorApplication.class, PspCallLog.Config.class},
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
             "plumb.orchestrator.capture-worker.interval=50ms",
@@ -81,6 +84,12 @@ abstract class OrchestratorTestBase {
     @Autowired Outbox outbox;
     @Autowired TransactionTemplate transactions;
     @Autowired RiskStub risk;
+    @Autowired PspCallLog pspCalls;
+
+    @AfterEach
+    void clearPspFaults() {
+        pspCalls.clearFaults();
+    }
 
     Http http() {
         return new Http(URI.create("http://localhost:" + port));

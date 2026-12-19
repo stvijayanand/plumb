@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -85,6 +86,26 @@ class SimulatorPspGateway implements PspGateway {
         return post(psp, "/v1/ach/cancel", PspKey.of(attemptId, "cancel"), Map.of("attemptId", attemptId));
     }
 
+    @Override
+    public PspResult queryPayment(String psp, String attemptId) {
+        HttpRequest request =
+                HttpRequest.newBuilder(properties.psp(psp).url().resolve("/v1/payments/" + attemptId))
+                        .timeout(properties.pspTimeout())
+                        .GET()
+                        .build();
+        return send(psp, request, response -> {
+            if (response.statusCode() == 200) {
+                JsonNode body = json.readTree(response.body());
+                String state = body.path("payment").path("state").asString("");
+                if (state.isBlank()) {
+                    throw new IllegalArgumentException("the payment has no state");
+                }
+                return new PspResult.Found(state);
+            }
+            return result(response);
+        });
+    }
+
     private PspResult post(String psp, String path, PspKey key, Map<String, Object> body) {
         HttpRequest request =
                 HttpRequest.newBuilder(properties.psp(psp).url().resolve(path))
@@ -93,6 +114,12 @@ class SimulatorPspGateway implements PspGateway {
                         .header("Idempotency-Key", key.value())
                         .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)))
                         .build();
+        return send(psp, request, this::result);
+    }
+
+    private PspResult send(
+            String psp, HttpRequest request, Function<HttpResponse<String>, PspResult> read) {
+        String path = request.uri().getPath();
         HttpResponse<String> response;
         try {
             response = http.send(request, HttpResponse.BodyHandlers.ofString());
@@ -105,7 +132,7 @@ class SimulatorPspGateway implements PspGateway {
             return new PspResult.Unknown("interrupted");
         }
         try {
-            return result(response);
+            return read.apply(response);
         } catch (JacksonException | IllegalArgumentException | DateTimeException | NullPointerException e) {
             log.warn("Unreadable answer from {} {}: {} {}", psp, path, response.statusCode(), response.body());
             return new PspResult.Unknown("unreadable answer: " + e);

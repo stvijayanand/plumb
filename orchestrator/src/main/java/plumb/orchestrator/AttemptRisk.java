@@ -1,0 +1,106 @@
+package plumb.orchestrator;
+
+import java.util.UUID;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * An attempt's risk outcome (design doc section 3): the risk call, which holds no transaction or
+ * lock, and T2, which commits the outcome and the state it leads to. Shared by a create request and
+ * by the {@link Sweeper}, which resumes a payment stuck in <i>created</i> the way a replay would:
+ * it asks the risk service again with the same attempt id, which answers with the decision it
+ * logged.
+ */
+@Component
+class AttemptRisk {
+
+    /** The payment and its current attempt, as they stand before the PSP call. */
+    record BeforePsp(Payments.Payment payment, Payments.Attempt attempt) {}
+
+    private final TransactionTemplate transactions;
+    private final Payments payments;
+    private final RiskCheck riskCheck;
+    private final OrchestratorProperties properties;
+
+    AttemptRisk(
+            TransactionTemplate transactions,
+            Payments payments,
+            RiskCheck riskCheck,
+            OrchestratorProperties properties) {
+        this.transactions = transactions;
+        this.payments = payments;
+        this.riskCheck = riskCheck;
+        this.properties = properties;
+    }
+
+    /**
+     * The risk call and T2, if no risk outcome is committed yet: the payment and its current
+     * attempt as they then stand. If the last attempt closed uncounted, a create request opens the
+     * next one on the same payment first (the sweeper takes up only payments with an attempt open).
+     * The risk call holds no transaction or lock, and a duplicate call for the same attempt gets
+     * the decision the risk service already logged.
+     */
+    BeforePsp decide(UUID paymentId) {
+        Payments.Payment payment = payments.payment(paymentId).orElseThrow();
+        Payments.Attempt last = payments.attempts(paymentId).getLast();
+        Payments.Attempt attempt =
+                last.counted()
+                        ? last
+                        : transactions.execute(
+                                status -> {
+                                    payments.lock(paymentId);
+                                    Payments.Attempt current = payments.currentAttempt(paymentId);
+                                    return current.counted()
+                                            ? current
+                                            : payments.openAttempt(
+                                                    paymentId, properties.pspFor(payment.method()));
+                                });
+        if (attempt.state() != State.CREATED) {
+            return new BeforePsp(payment, attempt);
+        }
+        Payments.RiskOutcome outcome =
+                riskCheck.outcome(
+                        new RiskClient.RiskRequest(
+                                attempt.id(),
+                                paymentId,
+                                payment.merchantId(),
+                                payment.method(),
+                                payment.amount()));
+
+        // T2: the risk outcome, which never changes after, and the new state. A fallback that
+        // declines closes the attempt uncounted and leaves the payment in created. If another
+        // request committed an outcome meanwhile, that one stands.
+        Payments.Attempt decided =
+                transactions.execute(
+                        status -> {
+                            payments.lock(paymentId);
+                            Payments.Attempt current = payments.attempt(attempt.id()).orElseThrow();
+                            if (current.state() != State.CREATED) {
+                                return current;
+                            }
+                            payments.commitRiskOutcome(current, outcome);
+                            if (outcome.riskUnavailable()) {
+                                payments.closeUncounted(current, Payments.RISK_UNAVAILABLE);
+                            } else {
+                                payments.transition(
+                                        current, stateAfterRisk(payment.method(), outcome.value()));
+                            }
+                            return payments.attempt(attempt.id()).orElseThrow();
+                        });
+        return new BeforePsp(payment, decided);
+    }
+
+    /**
+     * The state a new attempt moves to on a risk outcome of this value (design doc section 3's
+     * table): a card authorizes on approve, review and step up (with payer authentication), and
+     * review holds it once authorized; ACH has no step up at the PSP, so step up holds it for
+     * review before submit, like review.
+     */
+    private static State stateAfterRisk(Method method, RiskDecision value) {
+        return switch (value) {
+            case DECLINE -> State.DECLINED;
+            case APPROVE -> method == Method.ACH ? State.SUBMITTING : State.AUTHORIZING;
+            case REVIEW, STEP_UP -> method == Method.ACH ? State.IN_REVIEW : State.AUTHORIZING;
+        };
+    }
+}

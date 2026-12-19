@@ -1,6 +1,9 @@
 package plumb.orchestrator;
 
+import java.time.OffsetDateTime;
+import java.util.EnumSet;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,8 +25,9 @@ import tools.jackson.databind.json.JsonMapper;
  * </ul>
  *
  * <p>T3 applies the PSP's answer through the apply-PSP-fact function and saves the response: 200
- * with the payment, or 202 while it waits in <i>voiding</i> or <i>submitting</i>. There is no review
- * SLA timer (Phase 4).
+ * with the payment, or 202 while it waits in <i>voiding</i> or <i>submitting</i>, or in their
+ * unknown-outcome twin if the PSP gave no answer that says what happened (#101), which a PSP fact
+ * or the {@link Sweeper} resolves. There is no review SLA timer (Phase 4).
  *
  * <p>A decision on a payment not in review is a command the state machine rejects: a 409 {@code
  * payment_not_in_review} naming the state, saved like any business 4xx (ADR 0007), and nothing else
@@ -31,15 +35,19 @@ import tools.jackson.databind.json.JsonMapper;
  * per merchant like every key, under an endpoint of its own.
  *
  * <p>A request that takes over a key whose lock has run out resumes from the payment's state: in
- * <i>voiding</i> or <i>submitting</i> it resends with the same PSP key; in any other state it builds
- * the response from the payment and saves it. A Postgres stall in T1 rolls it back and fails the
- * request with a retryable 503 that saves nothing; so does one in the lookup before it. Unknown outcomes (#101) come with their ticket;
- * until then any other PSP answer leaves the payment where it is.
+ * <i>voiding</i>, <i>submitting</i> or either's unknown-outcome twin it resends with the same PSP
+ * key; in any other state it builds the response from the payment and saves it. A Postgres stall in
+ * T1 rolls it back and fails the request with a retryable 503 that saves nothing; so does one in
+ * the lookup before it.
  */
 @Component
 class DecideReview {
 
     private static final Logger log = LoggerFactory.getLogger(DecideReview.class);
+
+    /** The states a decision waits in for the PSP: the response is then a 202. */
+    private static final Set<State> IN_FLIGHT =
+            EnumSet.of(State.VOIDING, State.VOID_UNKNOWN, State.SUBMITTING, State.SUBMIT_UNKNOWN);
 
     /** An analyst's decision. */
     enum Decision {
@@ -69,28 +77,29 @@ class DecideReview {
 
         record Answered(Reply reply) implements Start {}
 
-        record Resume() implements Start {}
+        /** The request goes on with the key, locked until {@code lockedUntil}. */
+        record Resume(OffsetDateTime lockedUntil) implements Start {}
     }
 
     private final TransactionTemplate transactions;
     private final IdempotencyRecords idempotency;
     private final Payments payments;
-    private final PspFacts facts;
-    private final PspGateway psps;
+    private final PspCalls pspCalls;
+    private final RequestCommits requestCommits;
     private final JsonMapper json;
 
     DecideReview(
             TransactionTemplate transactions,
             IdempotencyRecords idempotency,
             Payments payments,
-            PspFacts facts,
-            PspGateway psps,
+            PspCalls pspCalls,
+            RequestCommits requestCommits,
             JsonMapper json) {
         this.transactions = transactions;
         this.idempotency = idempotency;
         this.payments = payments;
-        this.facts = facts;
-        this.psps = psps;
+        this.pspCalls = pspCalls;
+        this.requestCommits = requestCommits;
         this.json = json;
     }
 
@@ -112,43 +121,34 @@ class DecideReview {
             log.warn("Postgres stalled deciding on payment {}", request.paymentId(), e);
             return new Reply(503, json.writeValueAsString(ApiError.SERVICE_UNAVAILABLE), true);
         }
-        if (start instanceof Start.Answered answered) {
-            return answered.reply();
+        Start.Resume resume;
+        switch (start) {
+            case Start.Answered answered -> {
+                return answered.reply();
+            }
+            case Start.Resume r -> resume = r;
         }
 
         // The PSP call the decision asks for: a resend after a takeover reuses the key.
         Payments.Payment before = payments.payment(request.paymentId()).orElseThrow();
         Payments.Attempt attempt = payments.attempts(request.paymentId()).getLast();
-        String attemptId = attempt.id().toString();
         Optional<PspResult> result =
-                switch (attempt.state()) {
-                    case VOIDING -> Optional.of(psps.voidAuthorization(attempt.psp(), attemptId));
-                    case SUBMITTING ->
-                            Optional.of(
-                                    psps.submitAch(
-                                            attempt.psp(), attemptId, before.amount(), before.pspToken()));
-                    default -> Optional.empty();
-                };
+                IN_FLIGHT.contains(attempt.state()) ? pspCalls.send(before, attempt) : Optional.empty();
 
         // T3: apply the PSP's answer and save the response built from the payment as it stands.
-        return transactions.execute(
-                status -> {
-                    result.ifPresent(
-                            r -> {
-                                switch (r) {
-                                    case PspResult.Completed completed -> facts.apply(completed.fact());
-                                    case PspResult.Pending pending -> facts.apply(pending.fact());
-                                    default ->
-                                            log.warn(
-                                                    "PSP call for attempt {} after review answered {}; left {}",
-                                                    attemptId,
-                                                    r,
-                                                    attempt.state().wireName());
-                                }
-                            });
-                    Payments.Payment payment = payments.lock(request.paymentId());
-                    return save(merchantId.get(), request, payment);
-                });
+        // A Postgres stall here is retried, then left to a replay or the sweeper (row 22).
+        Optional<Reply> answered =
+                requestCommits.afterPsp(
+                        status -> {
+                            result.ifPresent(r -> pspCalls.apply(attempt, r));
+                            Payments.Payment payment = payments.lock(request.paymentId());
+                            return save(merchantId.get(), request, payment);
+                        });
+        if (answered.isEmpty()) {
+            requestCommits.release(merchantId.get(), request.idempotencyKey(), resume.lockedUntil());
+            return new Reply(503, json.writeValueAsString(ApiError.SERVICE_UNAVAILABLE), true);
+        }
+        return answered.get();
     }
 
     /** T1: claims the key and, under the payment's row lock, applies the decision, or answers. */
@@ -166,7 +166,7 @@ class DecideReview {
                     new Start.Answered(error(409, "request_in_progress", null, true));
             case IdempotencyRecords.Claim.Reused reused ->
                     new Start.Answered(error(422, "idempotency_key_reused", null));
-            case IdempotencyRecords.Claim.TakenOver takenOver -> new Start.Resume();
+            case IdempotencyRecords.Claim.TakenOver takenOver -> new Start.Resume(takenOver.lockedUntil());
             case IdempotencyRecords.Claim.Claimed claimed -> {
                 Payments.Payment payment = payments.lock(request.paymentId());
                 if (payment.state() != State.IN_REVIEW) {
@@ -184,7 +184,7 @@ class DecideReview {
                     // No PSP call: the decision is done.
                     yield new Start.Answered(save(merchantId, request, payments.lock(payment.id())));
                 }
-                yield new Start.Resume();
+                yield new Start.Resume(claimed.lockedUntil());
             }
         };
     }
@@ -198,11 +198,10 @@ class DecideReview {
     }
 
     /**
-     * Saves the response for the payment as it stands: 202 while it waits for the PSP in
-     * <i>voiding</i> or <i>submitting</i>, else 200.
+     * Saves the response for the payment as it stands: 202 while it waits for the PSP, else 200.
      */
     private Reply save(String merchantId, Request request, Payments.Payment payment) {
-        int code = payment.state() == State.VOIDING || payment.state() == State.SUBMITTING ? 202 : 200;
+        int code = IN_FLIGHT.contains(payment.state()) ? 202 : 200;
         String body =
                 json.writeValueAsString(PaymentSnapshots.view(payment, payments.attempts(payment.id())));
         IdempotencyRecords.Claim.Completed saved =

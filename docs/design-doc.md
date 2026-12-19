@@ -366,6 +366,9 @@ stateDiagram-v2
   processing --> canceling: cancel
   canceling --> canceled: PSP canceled
   canceling --> processing: too late to cancel
+  canceling --> cancel_unknown: call timed out
+  cancel_unknown --> canceling: PSP no record or resend same key
+  cancel_unknown --> canceled: PSP canceled
   canceling --> succeeded: PSP succeeded
   processing --> retry_scheduled: R01, reinitiations left
   processing --> failed: R02, unauthorized or out of attempts
@@ -374,7 +377,7 @@ stateDiagram-v2
   succeeded --> returned: return (e.g. R29)
 ```
 
-Not drawn: *debit failed* can arrive in *submitting*, *submit unknown* and *canceling*, and *succeeded* in *submit unknown*.
+Not drawn: *debit failed* can arrive in *submitting*, *submit unknown*, *canceling* and *cancel unknown*, and *succeeded* in *submit unknown* and *cancel unknown*; *cancel unknown* also goes back to *processing* when a resend finds it too late to cancel.
 
 ### Idempotency
 
@@ -526,7 +529,7 @@ Decided in [Auth-path failure-mode table](https://github.com/stvijayanand/plumb/
 6. **Redis down** is a risk-service error, so the fallback applies. The risk service never decides on rules without velocity features.
 7. **Abandoned step-up** is ended by the PSP after 15 simulated minutes; the payment fails and the attempt counts.
 8. **Webhook intake** acks 2xx only after the inbox commit.
-9. **The sweeper resumes every stuck payment**, *created* included, re-asking the risk service with the same attempt id where no outcome is committed.
+9. **The sweeper resumes every stuck payment**, *created* included, re-asking the risk service with the same attempt id where no outcome is committed. A payment is stuck once it has waited on Plumb (an open attempt in *created*, a PSP call in flight, an unknown outcome) longer than the 30 s lock, on the wall clock; one it can't resolve waits another 30 s. For an unknown outcome it queries the PSP: `NoRecord` moves it back to the in-flight state and sends the call with the same key; a record means the call ran, so it resends with the same key and applies the fact in the PSP's replayed answer, which carries the original event id and `occurred_at` (the status query itself answers a state, not a fact). A call in flight is resent with the same key. No path ever uses a new PSP key. A resend the PSP rejects (a cancel refused because the debit failed, a capture of an expired authorization) would get the same stored answer forever, so it raises one reconciliation break (`resend_rejected`, naming the PSP's answer) and the sweeper stops taking the payment up until a PSP fact moves it to another state; a decline stops it the same way without a break, for automatic retries to handle.
 
 Steps of create payment: **T1** claim key + insert payment *created* → **risk call** → **T2** commit risk outcome + state → **PSP authorize/submit** → **T3** apply PSP result → reply.
 

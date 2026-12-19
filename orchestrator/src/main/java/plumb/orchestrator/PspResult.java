@@ -31,4 +31,7 @@ sealed interface PspResult {
 
     /** A query found no record of the attempt. */
     record NoRecord() implements PspResult {}
+
+    /** A query found the attempt's payment, in {@code state} at the PSP. */
+    record Found(String state) implements PspResult {}
 }

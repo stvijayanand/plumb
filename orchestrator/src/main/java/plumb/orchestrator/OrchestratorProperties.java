@@ -19,6 +19,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param pspTimeout how long a PSP call waits for its answer before its outcome is unknown
  * @param captureWorker the capture worker's polling
  * @param inboxWorker the inbox worker's polling
+ * @param sweeper the sweeper's polling
+ * @param t3 how a request retries T3, after its PSP call, when Postgres stalls
  * @param webhookTolerance how far a webhook signature's timestamp may be from now, either way, on
  *     the wall clock: an older signature is a replay and is rejected
  * @param idempotency the API idempotency records' upkeep
@@ -34,6 +36,8 @@ record OrchestratorProperties(
         @DefaultValue("10s") Duration pspTimeout,
         CaptureWorker captureWorker,
         @DefaultValue InboxWorker inboxWorker,
+        @DefaultValue Sweeper sweeper,
+        @DefaultValue T3 t3,
         @DefaultValue("5m") Duration webhookTolerance,
         @DefaultValue Idempotency idempotency,
         @DefaultValue Risk risk,
@@ -108,6 +112,30 @@ record OrchestratorProperties(
     record CaptureWorker(@DefaultValue("1s") Duration interval) {}
 
     record InboxWorker(@DefaultValue("1s") Duration interval) {}
+
+    /**
+     * The sweeper. A payment is stuck once it has waited on Plumb longer than the idempotency lock,
+     * {@link Idempotency#lockDuration}, so it never takes a payment over from a live request.
+     *
+     * @param interval how often it looks for stuck payments
+     */
+    record Sweeper(@DefaultValue("5s") Duration interval) {}
+
+    /**
+     * T3's retries (failure-mode row 22).
+     *
+     * @param tries how many times a request tries T3 before it answers a retryable 503 and
+     *     leaves the payment for a replay or the sweeper
+     * @param backoff the wait between two tries
+     */
+    record T3(@DefaultValue("3") int tries, @DefaultValue("200ms") Duration backoff) {
+
+        T3 {
+            if (tries < 1) {
+                throw new IllegalArgumentException("plumb.orchestrator.t3.tries must be at least 1");
+            }
+        }
+    }
 
     /**
      * API idempotency records (ADR 0007).

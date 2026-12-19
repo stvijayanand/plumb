@@ -94,13 +94,15 @@ final class PaymentSnapshots {
             String psp,
             String pspEventId,
             String factType,
-            long factAmount,
+            Long factAmount,
             Instant factOccurredAt,
+            String pspAnswer,
             Instant raisedAt,
             long version) {}
 
     static BreakRaised breakRaised(
             Payments.Payment payment, PaymentChanges.RaisedBreak raised, long version) {
+        PspFact fact = raised.fact();
         return new BreakRaised(
                 raised.breakId(),
                 raised.kind(),
@@ -108,11 +110,12 @@ final class PaymentSnapshots {
                 payment.merchantId(),
                 raised.attempt().id(),
                 raised.attempt().state().wireName(),
-                raised.fact().psp(),
-                raised.fact().eventId(),
-                raised.fact().type(),
-                raised.fact().amount(),
-                raised.fact().occurredAt(),
+                raised.attempt().psp(),
+                fact == null ? null : fact.eventId(),
+                fact == null ? null : fact.type(),
+                fact == null ? null : fact.amount(),
+                fact == null ? null : fact.occurredAt(),
+                raised.pspAnswer(),
                 raised.raisedAt(),
                 version);
     }

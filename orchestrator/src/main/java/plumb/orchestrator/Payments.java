@@ -3,6 +3,7 @@ package plumb.orchestrator;
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -329,6 +330,49 @@ class Payments {
                 .map(this::currentAttempt);
     }
 
+    /**
+     * Locks the payment that has waited longest on Plumb's next move, unchanged and not swept for
+     * longer than {@code stuckFor} on the wall clock, that no one else has locked, and marks it
+     * swept now: what the sweeper takes up next. A payment waits on Plumb in <i>created</i> with an
+     * attempt open, in a state whose PSP call is in flight, and in an unknown-outcome state;
+     * unless the sweeper stopped taking it up in the state it is in ({@link #stopSweeping}).
+     */
+    Optional<UUID> lockNextToSweep(Duration stuckFor) {
+        Optional<UUID> next =
+                jdbc.sql(
+                                """
+                                SELECT p.id FROM payment p
+                                WHERE p.state IN ('created', 'authorizing', 'authorization_unknown',
+                                                  'capturing', 'capture_unknown', 'voiding', 'void_unknown',
+                                                  'submitting', 'submit_unknown', 'canceling', 'cancel_unknown')
+                                  AND greatest(p.updated_at, coalesce(p.swept_at, p.updated_at))
+                                      < now() - make_interval(secs => ?)
+                                  AND p.sweep_stopped_in IS DISTINCT FROM p.state
+                                  AND (p.state <> 'created'
+                                       OR EXISTS (SELECT 1 FROM attempt a
+                                                  WHERE a.payment_id = p.id AND a.state = 'created'))
+                                ORDER BY p.updated_at
+                                LIMIT 1
+                                FOR UPDATE OF p SKIP LOCKED
+                                """)
+                        .param(stuckFor.toMillis() / 1000.0)
+                        .query(UUID.class)
+                        .optional();
+        next.ifPresent(id -> jdbc.sql("UPDATE payment SET swept_at = now() WHERE id = ?").param(id).update());
+        return next;
+    }
+
+    /**
+     * The sweeper stops taking the payment up while it stays in {@code state}: resending its call
+     * can't change the PSP's answer. A change to another state lets it take the payment up again.
+     * The caller holds the payment's row lock.
+     */
+    void stopSweeping(UUID paymentId, State state) {
+        jdbc.sql("UPDATE payment SET sweep_stopped_in = ? WHERE id = ?")
+                .params(state.wireName(), paymentId)
+                .update();
+    }
+
     /** The merchant's payment created with this idempotency key, which stays its key for good. */
     @Transactional(propagation = Propagation.SUPPORTS)
     Optional<UUID> paymentIdByKey(String merchantId, String idempotencyKey) {
@@ -415,9 +459,10 @@ class Payments {
                 .update();
     }
 
-    /** Raises the payment's version by {@code by}: the new version. */
+    /** Raises the payment's version by {@code by}, and marks it changed now: the new version. */
     private long raiseVersion(UUID paymentId, int by) {
-        return jdbc.sql("UPDATE payment SET version = version + ? WHERE id = ? RETURNING version")
+        return jdbc.sql(
+                        "UPDATE payment SET version = version + ?, updated_at = now() WHERE id = ? RETURNING version")
                 .params(by, paymentId)
                 .query(Long.class)
                 .single();
