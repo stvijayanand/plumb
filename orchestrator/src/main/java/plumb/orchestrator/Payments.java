@@ -112,11 +112,13 @@ class Payments {
 
     private final JdbcClient jdbc;
     private final Outbox outbox;
+    private final WebhookWaits waits;
     private final Object changesKey = new Object();
 
-    Payments(JdbcClient jdbc, Outbox outbox) {
+    Payments(JdbcClient jdbc, Outbox outbox, WebhookWaits waits) {
         this.jdbc = jdbc;
         this.outbox = outbox;
+        this.waits = waits;
     }
 
     /**
@@ -362,8 +364,9 @@ class Payments {
 
     /**
      * The earliest time after {@code after} and before {@code before}, on the simulated clock, at
-     * which a due job has work: a scheduled retry falls due, or a payment left in <i>created</i>
-     * after an uncounted attempt has waited {@code abandonedAfter}. A clock advance stops there.
+     * which a due job has work: a scheduled retry falls due, a payment left in <i>created</i>
+     * after an uncounted attempt has waited {@code abandonedAfter}, or a payment that waits on a
+     * webhook-only PSP fact is to be queried. A clock advance stops there.
      */
     @Transactional(propagation = Propagation.SUPPORTS)
     Optional<Instant> nextDue(Instant after, Instant before, Duration abandonedAfter) {
@@ -377,9 +380,12 @@ class Payments {
                             WHERE p.state = 'created'
                             GROUP BY p.id
                             HAVING bool_and(a.state <> 'created')
+                            UNION ALL
+                            SELECT query_due_at AS due FROM payment WHERE state IN (%s)
                         ) d
                         WHERE due > ? AND due < ?
-                        """)
+                        """
+                                .formatted(WAITING_STATES))
                 .params(
                         abandonedAfter.toMillis() / 1000.0,
                         after.atOffset(ZoneOffset.UTC),
@@ -388,6 +394,38 @@ class Payments {
                 .single()
                 .map(OffsetDateTime::toInstant);
     }
+
+    /**
+     * The payments that have waited on a webhook-only PSP fact until {@code
+     * now} or longer, on the simulated clock ({@link WebhookWaits}), earliest first.
+     */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    List<UUID> queriesDue(Instant now) {
+        return jdbc.sql(
+                        """
+                        SELECT id FROM payment
+                        WHERE state IN (%s) AND query_due_at <= ?
+                        ORDER BY query_due_at
+                        """
+                                .formatted(WAITING_STATES))
+                .param(now.atOffset(ZoneOffset.UTC))
+                .query(UUID.class)
+                .list();
+    }
+
+    /**
+     * The query at {@code now} found the payment still waiting: it is queried again at {@code at},
+     * or never if empty; unless it is no longer due at {@code now}, having entered its state anew
+     * since it was found due. The caller holds the payment's row lock.
+     */
+    void queryAgain(UUID paymentId, Instant now, Optional<Instant> at) {
+        jdbc.sql("UPDATE payment SET query_due_at = ? WHERE id = ? AND query_due_at <= ?")
+                .params(at.map(i -> i.atOffset(ZoneOffset.UTC)).orElse(null), paymentId, now.atOffset(ZoneOffset.UTC))
+                .update();
+    }
+
+    private static final String WAITING_STATES =
+            String.join(", ", WebhookWaits.WAITING.stream().map(s -> "'" + s.wireName() + "'").toList());
 
     /**
      * The payment stops retrying: from <i>retry scheduled</i> to <i>failed</i>, its last attempt
@@ -573,14 +611,21 @@ class Payments {
         return attempts(paymentId).getLast();
     }
 
-    /** Moves the payment and its attempt from the attempt's state to {@code to}. */
+    /**
+     * Moves the payment and its attempt from the attempt's state to {@code to}, and sets when the
+     * payment is to be queried if {@code to} waits on a webhook-only PSP fact ({@link WebhookWaits}).
+     */
     void transition(Attempt attempt, State to) {
         State from = attempt.state();
         jdbc.sql("UPDATE attempt SET state = ? WHERE id = ?")
                 .params(to.wireName(), attempt.id())
                 .update();
-        jdbc.sql("UPDATE payment SET state = ? WHERE id = ?")
-                .params(to.wireName(), attempt.paymentId())
+        Optional<Instant> queryDueAt =
+                WebhookWaits.WAITING.contains(to)
+                        ? waits.paymentEnters(to, payment(attempt.paymentId()).orElseThrow().method(), attempt.psp())
+                        : Optional.empty();
+        jdbc.sql("UPDATE payment SET state = ?, query_due_at = ? WHERE id = ?")
+                .params(to.wireName(), queryDueAt.map(at -> at.atOffset(ZoneOffset.UTC)).orElse(null), attempt.paymentId())
                 .update();
         changes().attempt(attempt.paymentId(), attempt.id(), from, to);
         changes().payment(attempt.paymentId(), from, to);

@@ -57,13 +57,15 @@ interface PspGateway {
 
     /**
      * The refund status query, by Plumb's refund id: {@link PspResult.Found} with the refund's state
-     * at the PSP, {@link PspResult.NoRecord} if the PSP has none, or {@link PspResult.Unknown}.
+     * at the PSP and its facts so far, {@link PspResult.NoRecord} if the PSP has none, or {@link
+     * PspResult.Unknown}.
      */
     PspResult queryRefund(String psp, String refundId);
 
     /**
      * The status query, by Plumb's attempt id: {@link PspResult.Found} with the payment's state at
-     * the PSP, {@link PspResult.NoRecord} if the PSP has none, or {@link PspResult.Unknown}.
+     * the PSP and its facts so far (its refunds' left out), {@link PspResult.NoRecord} if the PSP
+     * has none, or {@link PspResult.Unknown}.
      */
     PspResult queryPayment(String psp, String attemptId);
 

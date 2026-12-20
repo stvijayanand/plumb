@@ -79,6 +79,15 @@ final class Psp {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record RefundAnswer(String psp, RefundView refund, Fact fact) {}
 
+    /**
+     * A query's answer (#119): the payment and every fact the PSP has emitted about it so far, in
+     * order, its refunds' facts left out, whatever happened to their webhooks.
+     */
+    record PaymentQueryAnswer(String psp, PaymentView payment, List<Fact> facts) {}
+
+    /** A refund query's answer: the refund and every fact emitted about it so far, in order. */
+    record RefundQueryAnswer(String psp, RefundView refund, List<Fact> facts) {}
+
     /** {@code partialCapture} is null where it doesn't apply (ACH). */
     record Capabilities(
             String psp, String method, Boolean partialCapture, boolean partialRefund, String cancelWindow) {}
@@ -126,6 +135,8 @@ final class Psp {
         /** ACH: the end of the submit business day. */
         Instant cancelDeadline;
         int factsEmitted;
+        /** Every fact emitted about the payment itself, in order: what a query answers. */
+        final List<Fact> facts = new ArrayList<>();
         /** A fact held back (out-of-order scenario or chaos) until the next fact or clock move. */
         Webhooks.Entry heldFact;
 
@@ -148,6 +159,8 @@ final class Psp {
         RefundState state;
         /** When the refund's next scheduled change falls due, or null. */
         Instant dueAt;
+        /** Every fact emitted about the refund, in order: what a query answers. */
+        final List<Fact> facts = new ArrayList<>();
 
         Refund(String refundId, String pspReference, Payment payment, long amount, long seq) {
             this.refundId = refundId;
@@ -424,7 +437,9 @@ final class Psp {
         lock.lock();
         try {
             Payment p = payments.get(attemptId);
-            return p == null ? Reply.noRecord(psp) : paymentAnswer(200, p, null);
+            return p == null
+                    ? Reply.noRecord(psp)
+                    : Reply.of(200, new PaymentQueryAnswer(psp, view(p), List.copyOf(p.facts)));
         } finally {
             lock.unlock();
         }
@@ -438,7 +453,9 @@ final class Psp {
         lock.lock();
         try {
             Refund refund = refunds.get(refundId);
-            return refund == null ? Reply.noRecord(psp) : refundAnswer(200, refund, null);
+            return refund == null
+                    ? Reply.noRecord(psp)
+                    : Reply.of(200, new RefundQueryAnswer(psp, refundView(refund), List.copyOf(refund.facts)));
         } finally {
             lock.unlock();
         }
@@ -823,6 +840,7 @@ final class Psp {
                         code == null ? null : code.category.wireName(),
                         USD,
                         clock.instant());
+        (refund == null ? p.facts : refund.facts).add(fact);
         Chaos.WebhookFault fault = chaos.nextFact();
         switch (p.scenario.behaviour()) {
             case DUPLICATE_WEBHOOKS -> fault = Chaos.WebhookFault.DUPLICATE;
@@ -871,15 +889,12 @@ final class Psp {
     }
 
     private Reply refundAnswer(int status, Refund refund, Fact fact) {
-        RefundView view =
-                new RefundView(
-                        refund.refundId,
-                        refund.payment.attemptId,
-                        refund.pspReference,
-                        refund.state.wireName(),
-                        refund.amount,
-                        USD);
-        return Reply.of(status, new RefundAnswer(psp, view, fact));
+        return Reply.of(status, new RefundAnswer(psp, refundView(refund), fact));
+    }
+
+    private RefundView refundView(Refund refund) {
+        return new RefundView(
+                refund.refundId, refund.payment.attemptId, refund.pspReference, refund.state.wireName(), refund.amount, USD);
     }
 
     // ---- Validation. ----

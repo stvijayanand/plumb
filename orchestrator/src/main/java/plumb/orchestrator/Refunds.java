@@ -3,6 +3,9 @@ package plumb.orchestrator;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -41,10 +44,12 @@ class Refunds {
 
     private final JdbcClient jdbc;
     private final Payments payments;
+    private final WebhookWaits waits;
 
-    Refunds(JdbcClient jdbc, Payments payments) {
+    Refunds(JdbcClient jdbc, Payments payments, WebhookWaits waits) {
         this.jdbc = jdbc;
         this.payments = payments;
+        this.waits = waits;
     }
 
     /**
@@ -70,18 +75,75 @@ class Refunds {
         return refund(id).orElseThrow();
     }
 
-    /** Moves the refund to {@code to}. The caller holds the payment's row lock. */
+    /**
+     * Moves the refund to {@code to}, and sets when it is to be queried if {@code to} waits on a
+     * webhook-only PSP fact ({@link WebhookWaits}). The caller holds the payment's row lock.
+     */
     void transition(Refund refund, RefundState to) {
-        jdbc.sql("UPDATE refund SET state = ?, updated_at = now() WHERE id = ?")
-                .params(to.wireName(), refund.id())
+        jdbc.sql("UPDATE refund SET state = ?, query_due_at = ?, updated_at = now() WHERE id = ?")
+                .params(to.wireName(), queryDueAt(refund, to), refund.id())
                 .update();
         payments.refundChanged(refund.paymentId(), refund.id(), refund.state(), to);
     }
 
-    /** The PSP's reference for the refund, from the fact that first gave it. */
+    /**
+     * The PSP's reference for the refund, from the fact that first gave it: the PSP has accepted
+     * it, so an ACH refund in flight now waits on its success, which comes only by webhook.
+     */
     void recordPspReference(Refund refund, String pspReference) {
-        jdbc.sql("UPDATE refund SET psp_reference = coalesce(psp_reference, ?) WHERE id = ?")
-                .params(pspReference, refund.id())
+        RefundState waitsIn = refund.state().inFlight() ? RefundState.REQUESTED : refund.state();
+        jdbc.sql("UPDATE refund SET psp_reference = coalesce(psp_reference, ?), query_due_at = ? WHERE id = ?")
+                .params(pspReference, queryDueAt(refund, waitsIn), refund.id())
+                .update();
+    }
+
+    private OffsetDateTime queryDueAt(Refund refund, RefundState state) {
+        Method method = payments.payment(refund.paymentId()).orElseThrow().method();
+        return waits.refundWaits(state, method).map(at -> at.atOffset(ZoneOffset.UTC)).orElse(null);
+    }
+
+    /**
+     * The refunds that have waited on a webhook-only PSP fact
+     * until {@code now} or longer, on the simulated clock: <i>requested</i> with the PSP's
+     * reference, or <i>succeeded</i>. Earliest first.
+     */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    List<UUID> queriesDue(Instant now) {
+        return jdbc.sql(
+                        """
+                        SELECT id FROM refund
+                        WHERE ((state = 'requested' AND psp_reference IS NOT NULL) OR state = 'succeeded')
+                          AND query_due_at <= ?
+                        ORDER BY query_due_at
+                        """)
+                .param(now.atOffset(ZoneOffset.UTC))
+                .query(UUID.class)
+                .list();
+    }
+
+    /** The earliest query due after {@code after} and before {@code before}, on the simulated clock. */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    Optional<Instant> nextQueryDue(Instant after, Instant before) {
+        return jdbc.sql(
+                        """
+                        SELECT min(query_due_at) FROM refund
+                        WHERE ((state = 'requested' AND psp_reference IS NOT NULL) OR state = 'succeeded')
+                          AND query_due_at > ? AND query_due_at < ?
+                        """)
+                .params(after.atOffset(ZoneOffset.UTC), before.atOffset(ZoneOffset.UTC))
+                .query((row, n) -> Optional.ofNullable(row.getObject(1, OffsetDateTime.class)))
+                .single()
+                .map(OffsetDateTime::toInstant);
+    }
+
+    /**
+     * The query at {@code now} found the refund still waiting: it is queried again at {@code at},
+     * or never if empty; unless it is no longer due at {@code now}, having entered its state anew
+     * since it was found due. The caller holds the payment's row lock.
+     */
+    void queryAgain(Refund refund, Instant now, Optional<Instant> at) {
+        jdbc.sql("UPDATE refund SET query_due_at = ? WHERE id = ? AND query_due_at <= ?")
+                .params(at.map(i -> i.atOffset(ZoneOffset.UTC)).orElse(null), refund.id(), now.atOffset(ZoneOffset.UTC))
                 .update();
     }
 

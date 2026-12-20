@@ -120,8 +120,38 @@ record OrchestratorProperties(
      * {@link Idempotency#lockDuration}, so it never takes a payment over from a live request.
      *
      * @param interval how often it looks for stuck payments
+     * @param webhookWaits how long a payment or refund waits on a webhook-only PSP fact before the
+     *     sweeper queries the PSP for it (#119)
      */
-    record Sweeper(@DefaultValue("5s") Duration interval) {}
+    record Sweeper(@DefaultValue("5s") Duration interval, @DefaultValue WebhookWaits webhookWaits) {}
+
+    /**
+     * How long a payment or refund waits on a PSP fact that comes only by webhook, on the simulated
+     * clock, before the sweeper queries the PSP and applies the facts it answers (#119): a lost
+     * webhook would otherwise leave it waiting for good.
+     *
+     * @param stepUp a card <i>awaiting step up</i>: the PSP gives up after 15 minutes
+     * @param authorizationGrace a card <i>authorized</i> or <i>in review</i>: past its PSP's
+     *     authorization expiry by this much
+     * @param achBusinessDays an ACH debit <i>processing</i> (it succeeds or fails within 2 business
+     *     days) or <i>succeeded</i> (a return follows within 2), and an ACH refund <i>requested</i>
+     *     once the PSP accepted it, or <i>succeeded</i> (a failure follows within 2)
+     * @param recheck a payment or refund still waiting after the query, the PSP not yet done, is
+     *     queried again this much later; one <i>succeeded</i> is queried only once
+     */
+    record WebhookWaits(
+            @DefaultValue("30m") Duration stepUp,
+            @DefaultValue("1h") Duration authorizationGrace,
+            @DefaultValue("3") int achBusinessDays,
+            @DefaultValue("1d") Duration recheck) {
+
+        WebhookWaits {
+            if (stepUp.isNegative() || authorizationGrace.isNegative() || achBusinessDays < 0 || !recheck.isPositive()) {
+                throw new IllegalArgumentException(
+                        "plumb.orchestrator.sweeper.webhook-waits must not be negative, and recheck must be positive");
+            }
+        }
+    }
 
     /**
      * T3's retries (failure-mode row 22).

@@ -362,8 +362,9 @@ class SweeperTest extends OrchestratorTestBase {
 
     /**
      * Failure-mode row 37: a refund whose outcome is unknown is resolved by the sweeper too. It
-     * queries the PSP for the refund, which has it, and resends with the same PSP key, {@code
-     * <refund id>:refund}: the PSP answers with what it did the first time, and the refund posts once.
+     * queries the PSP for the refund, which has it, and applies the facts the query answers (#119):
+     * the refund's success, whose webhook was lost. It is never sent with a new PSP key, and the
+     * refund posts once.
      */
     @Test
     void theSweeperResolvesARefundUnknownWithOneRefundEntry() {
@@ -391,7 +392,6 @@ class SweeperTest extends OrchestratorTestBase {
         assertThat(pspCalls.calls(attemptId))
                 .filteredOn(c -> c.operation().equals("refund"))
                 .extracting(PspCallLog.Call::pspKey)
-                .hasSizeGreaterThanOrEqualTo(2)
                 .containsOnly(refundId + ":refund");
     }
 

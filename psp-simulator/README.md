@@ -55,7 +55,7 @@ Amounts are integer cents, and the only currency is `USD`: anything else is a 40
 | `GET /v1/refunds/{refundId}` | | 200 with the refund |
 | `GET /v1/capabilities/{card\|ach}` | | 200 with the method's capabilities |
 
-A success answers `{psp, payment, fact}` (or `{psp, refund, fact}`). `payment` holds `attemptId`, `pspReference`, `method`, `state`, `amount`, `capturedAmount`, `refundedAmount` and `currency`. `fact` is the PSP fact the call caused, the same one its webhook carries. Queries answer without a fact.
+A success answers `{psp, payment, fact}` (or `{psp, refund, fact}`). `payment` holds `attemptId`, `pspReference`, `method`, `state`, `amount`, `capturedAmount`, `refundedAmount` and `currency`. `fact` is the PSP fact the call caused, the same one its webhook carries. Queries answer `{psp, payment, facts}` (or `{psp, refund, facts}`) instead: `facts` is every fact emitted about the payment so far, its refunds' left out (or about the refund), in order, whatever happened to their webhooks, so a client can recover a fact whose webhook was dropped.
 
 Every other answer is `{psp, error, ...}`, and each maps onto exactly one of ADR 0008's results:
 

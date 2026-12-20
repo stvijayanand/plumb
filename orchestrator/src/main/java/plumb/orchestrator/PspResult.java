@@ -1,6 +1,7 @@
 package plumb.orchestrator;
 
 import java.time.Duration;
+import java.util.List;
 
 /**
  * What a PSP call returned (ADR 0008). Calls never throw for PSP behaviour: every answer, a
@@ -32,6 +33,15 @@ sealed interface PspResult {
     /** A query found no record of the attempt. */
     record NoRecord() implements PspResult {}
 
-    /** A query found the attempt's payment, in {@code state} at the PSP. */
-    record Found(String state) implements PspResult {}
+    /**
+     * A query found the payment (or the refund), in {@code state} at the PSP, with every fact the
+     * PSP has given about it so far, in order (#119): the same facts, event ids and times its
+     * calls' answers and webhooks carry. A payment's facts leave out its refunds'.
+     */
+    record Found(String state, List<PspFact> facts) implements PspResult {
+
+        public Found {
+            facts = List.copyOf(facts);
+        }
+    }
 }
