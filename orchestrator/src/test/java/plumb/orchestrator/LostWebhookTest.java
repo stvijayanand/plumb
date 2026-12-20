@@ -242,6 +242,31 @@ class LostWebhookTest extends OrchestratorTestBase {
         assertThat(ledgerKinds(merchant)).containsExactly("AUTHORIZATION", "VOID");
     }
 
+    /**
+     * Found by the property test: an ACH debit fails at the PSP, its webhook lost, and the merchant
+     * cancels it before the processing wait is up. The PSP rejects the cancel, the debit having
+     * failed; the sweeper's resend gets the same answer, so it queries the PSP and applies the
+     * <i>debit failed</i> fact instead of raising a break.
+     */
+    @Test
+    void aCancelRejectedBecauseTheDebitFailedItsWebhookLostEndsFailedWithoutABreak() {
+        clockToAMonday();
+        dropWebhooks();
+        Merchant merchant = newMerchant("established");
+        Payment payment = create(merchant, achPayment(20_000, "bank_debit_failed_r02"));
+        advanceClock("P1D");
+        assertThat(state(merchant, payment)).as("failed at the PSP on Tuesday, its webhook lost")
+                .isEqualTo("processing");
+
+        Http.Response canceled = http().post(
+                "/payments/" + payment.id() + "/cancel", merchant.auth(UUID.randomUUID().toString()), "{}");
+        assertThat(canceled.string("state")).as(canceled.text()).isEqualTo("canceling");
+
+        awaitState(merchant, payment.id(), "failed");
+        assertThat(breakEvents(payment.id())).isEmpty();
+        assertThat(ledgerKinds(merchant)).isEmpty();
+    }
+
     /** A payment as created: its id, its first attempt's id and its state. */
     record Payment(String id, String attemptId, String state) {}
 

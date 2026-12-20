@@ -301,14 +301,25 @@ class Sweeper implements SchedulingConfigurer {
             }
         }
         Payments.Attempt sent = attempt;
-        pspCalls.send(payment, sent)
-                .ifPresent(
-                        result ->
-                                transactions.executeWithoutResult(
-                                        status -> {
-                                            pspCalls.apply(sent, result);
-                                            stopIfFinal(sent, result);
-                                        }));
+        pspCalls.send(payment, sent).ifPresent(result -> {
+            if (rejectedForGood(result)) {
+                // The PSP holds the payment elsewhere: a fact whose webhook was lost may say where
+                // (a debit that failed before the cancel), and applying it ends the wait for good.
+                if (pspCalls.query(sent) instanceof PspResult.Found found) {
+                    applyFound(sent, found);
+                }
+            }
+            transactions.executeWithoutResult(
+                    status -> {
+                        pspCalls.apply(sent, result);
+                        stopIfFinal(sent, result);
+                    });
+        });
+    }
+
+    /** A rejection a resend with the same key would only get again; too late to cancel aside. */
+    private static boolean rejectedForGood(PspResult result) {
+        return result instanceof PspResult.Rejected r && !PspGateway.TOO_LATE_TO_CANCEL.equals(r.reason());
     }
 
     private boolean sweepNextRefund() {
@@ -392,15 +403,14 @@ class Sweeper implements SchedulingConfigurer {
 
     /**
      * An answer a resend with the same key would only get again: a rejection (other than too late
-     * to cancel, which {@link PspCalls} applies) raises a reconciliation break, and a decline is logged.
+     * to cancel, which {@link PspCalls} applies) that the facts the PSP then answered didn't explain
+     * raises a reconciliation break, and a decline is logged.
      * A declined authorize has already moved the payment on ({@link PspCalls}: <i>retry
      * scheduled</i> or <i>failed</i>), so only a decline that left it where it was gets here. Either way the sweeper stops taking the payment up while it stays in the
      * state the call was sent from.
      */
     private void stopIfFinal(Payments.Attempt sent, PspResult result) {
-        boolean rejected =
-                result instanceof PspResult.Rejected r && !PspGateway.TOO_LATE_TO_CANCEL.equals(r.reason());
-        if (!rejected && !(result instanceof PspResult.Declined)) {
+        if (!rejectedForGood(result) && !(result instanceof PspResult.Declined)) {
             return;
         }
         Payments.Attempt current = payments.lockByAttempt(sent.id()).orElseThrow();
