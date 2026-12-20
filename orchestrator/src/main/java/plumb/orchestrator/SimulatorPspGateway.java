@@ -8,7 +8,9 @@ import java.net.http.HttpTimeoutException;
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import org.slf4j.Logger;
@@ -115,7 +117,10 @@ class SimulatorPspGateway implements PspGateway {
         return send(psp, request, response -> found(response, "payment"));
     }
 
-    /** A query's answer: {@link PspResult.Found} with the state of the {@code subject} it found. */
+    /**
+     * A query's answer: {@link PspResult.Found} with the state of the {@code subject} it found and
+     * its facts so far.
+     */
     private PspResult found(HttpResponse<String> response, String subject) {
         if (response.statusCode() == 200) {
             JsonNode body = json.readTree(response.body());
@@ -123,7 +128,11 @@ class SimulatorPspGateway implements PspGateway {
             if (state.isBlank()) {
                 throw new IllegalArgumentException("the " + subject + " has no state");
             }
-            return new PspResult.Found(state);
+            List<PspFact> facts = new ArrayList<>();
+            for (JsonNode fact : body.path("facts")) {
+                facts.add(fact(fact));
+            }
+            return new PspResult.Found(state, facts);
         }
         return result(response);
     }

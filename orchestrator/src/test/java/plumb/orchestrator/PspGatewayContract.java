@@ -490,6 +490,37 @@ abstract class PspGatewayContract {
                 PspResult.Found.class, found -> assertThat(found.state()).isNotBlank());
     }
 
+    /**
+     * #119: a query also answers every fact the PSP has given about the payment so far, in order,
+     * equal to the facts the calls' answers carried, so a fact whose webhook was lost can be
+     * recovered with its own event id and time. A refund's facts are its refund query's.
+     */
+    @Test
+    void aPaymentQueryAnswersThePaymentsFactsSoFarAsTheCallsGaveThem() {
+        PspUnderTest psp = psp();
+        String attempt = newId();
+        PspResult authorized = psp.gateway().authorize(psp.name(), attempt, AMOUNT, psp.card(), false);
+        PspResult captured = psp.gateway().capture(psp.name(), attempt, AMOUNT);
+        psp.gateway().refund(psp.name(), newId(), attempt, 1_000);
+
+        assertThat(psp.gateway().queryPayment(psp.name(), attempt)).isInstanceOfSatisfying(
+                PspResult.Found.class,
+                found -> assertThat(found.facts()).containsExactly(
+                        ((PspResult.Completed) authorized).fact(), ((PspResult.Completed) captured).fact()));
+    }
+
+    @Test
+    void aRefundQueryAnswersTheRefundsFactsSoFar() {
+        PspUnderTest psp = psp();
+        String attempt = captured(psp, psp.card());
+        String refund = newId();
+        PspResult refunded = psp.gateway().refund(psp.name(), refund, attempt, AMOUNT);
+
+        assertThat(psp.gateway().queryRefund(psp.name(), refund)).isInstanceOfSatisfying(
+                PspResult.Found.class,
+                found -> assertThat(found.facts()).containsExactly(((PspResult.Completed) refunded).fact()));
+    }
+
     @Test
     void aPaymentQueryForAnAttemptThePspHasNeverSeenIsNoRecord() {
         PspUnderTest psp = psp();

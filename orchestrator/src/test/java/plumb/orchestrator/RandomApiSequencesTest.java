@@ -62,23 +62,25 @@ import tools.jackson.databind.JsonNode;
  *
  * <p><b>Chaos.</b> Each try sets a chaos profile of its own on PSP A (psp-simulator/README.md,
  * Chaos): timeouts after success and 5xx answers with and without effect on any call, and dropped,
- * duplicated and held (so out of order) webhooks. Scenario tokens add webhooks duplicated and out
- * of order for a payment's whole life, declines, failed and returned debits and an ACH refund that
- * fails after it succeeded. Webhooks are dropped, duplicated and held only while a merchant or
- * analyst request runs: every fact emitted then also comes back in a PSP call's answer, which a
- * timeout or 5xx loses but the sweeper's resend with the same key gets again. The facts a clock
- * move emits (an ACH debit's success, failure or return, an authorization's expiry, the PSP giving
- * up on step-up) and a step-up outcome's <i>authorized</i> come only by webhook, and nothing
- * queries the PSP for them yet: design doc section 11, row 30, has the sweeper do it, but it
- * queries only unknown outcomes. Dropping them would leave the payment where it was for good.
+ * duplicated and held (so out of order) webhooks, for the whole try: requests, clock advances and
+ * step-up outcomes alike. Scenario tokens add webhooks duplicated and out of order for a payment's
+ * whole life, declines, failed and returned debits and an ACH refund that fails after it succeeded.
+ * A fact a request causes also comes back in its PSP call's answer, which a timeout or 5xx loses
+ * but the sweeper's resend with the same key gets again. The facts a clock move emits (an ACH
+ * debit's success, failure or return, an authorization's expiry, the PSP giving up on step-up, an
+ * ACH refund's success or failure) and a step-up outcome's <i>authorized</i> come only by webhook:
+ * one dropped is recovered by the sweeper's status query once the payment or refund has waited on
+ * it too long (#119, design doc section 11, rows 30 and 32). A clock step waits only briefly for
+ * the facts the PSP reports emitting, since some are dropped.
  *
  * <p><b>Statistics.</b> Each try collects the states every card and ACH payment went through
  * (from its {@code payment.updated} events: the transition tables are the payment record's, and
  * an attempt's own state, such as <i>failed</i> under a payment waiting to retry, doesn't count
  * toward them; attempts' states are collected too, to read, unchecked) and the chaos faults that
  * fired: a PSP call that timed
- * out (an unknown outcome after the PSP timeout), a webhook PSP A dropped or held, and a webhook
- * the orchestrator received twice or after a later fact of the same attempt. The run fails if any
+ * out (an unknown outcome after the PSP timeout), a webhook PSP A dropped or held, a webhook-only
+ * fact whose webhook PSP A dropped, and a webhook the orchestrator received twice or after a later
+ * fact of the same attempt. The run fails if any
  * state of either transition table, or any of those faults, was never reached.
  *
  * <p>A broken apply-PSP-fact fails it: one that applies a duplicate fact again, instead of ignoring
@@ -102,6 +104,8 @@ import tools.jackson.databind.JsonNode;
             "plumb.orchestrator.idempotency.lock-duration=2s",
             "plumb.orchestrator.psp-timeout=1s",
             "plumb.orchestrator.sweeper.interval=100ms",
+            // A step waits this long for the facts PSP A emitted; some are dropped, and never come.
+            "plumb.orchestrator.clock.fact-patience=200ms",
             // A risk decision that never comes is part of the plan: it must not open the breaker.
             "plumb.orchestrator.risk.circuit-breaker.failure-threshold=1000000"
         })
@@ -147,7 +151,16 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
                     "returned");
 
     static final Set<String> CHAOS_FAULTS =
-            Set.of("timeout after success", "dropped", "duplicated", "held", "out of order");
+            Set.of("timeout after success", "dropped", "duplicated", "held", "out of order", "webhook-only fact dropped");
+
+    /**
+     * The PSP facts that come only by webhook, never in a call's answer, which only the sweeper's
+     * query can recover once dropped (#119). A step-up's <i>authorized</i> is one too, but looks
+     * like an authorize's.
+     */
+    static final Set<String> WEBHOOK_ONLY_FACTS =
+            Set.of("debit_succeeded", "debit_failed", "return", "expired", "authentication_failed",
+                    "refund_succeeded", "refund_failed");
 
     /** Each in-flight state's unknown-outcome twin. */
     static final Map<String, String> UNKNOWN_TWINS =
@@ -325,10 +338,7 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
      */
     record Step(Kind kind, int a, int b, int c, int d) {}
 
-    /**
-     * A try's chaos on PSP A: call faults all along, and webhook faults only while a merchant's or
-     * analyst's request runs (see the class comment).
-     */
+    /** A try's chaos on PSP A: call faults and webhook faults, all along (see the class comment). */
     record ChaosProfile(
             long seed,
             double timeoutAfterSuccessRate,
@@ -338,19 +348,19 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
             double duplicateWebhookRate,
             double outOfOrderWebhookRate) {
 
-        String json(long settingSeed, boolean webhookFaults) {
+        String json() {
             return """
                     {"seed":%d,"timeoutAfterSuccessRate":%s,"errorWithEffectRate":%s,\
                     "errorWithoutEffectRate":%s,"dropWebhookRate":%s,"duplicateWebhookRate":%s,\
                     "outOfOrderWebhookRate":%s}"""
                     .formatted(
-                            settingSeed,
+                            seed,
                             timeoutAfterSuccessRate,
                             errorWithEffectRate,
                             errorWithoutEffectRate,
-                            webhookFaults ? dropWebhookRate : 0,
-                            webhookFaults ? duplicateWebhookRate : 0,
-                            webhookFaults ? outOfOrderWebhookRate : 0);
+                            dropWebhookRate,
+                            duplicateWebhookRate,
+                            outOfOrderWebhookRate);
         }
     }
 
@@ -399,9 +409,6 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
         /** Every webhook delivery state PSP A was seen to give the try's facts. */
         final Set<String> deliveryStates = new HashSet<>();
         final ChaosProfile chaos;
-        Boolean webhookFaults;
-        /** How many times the try has set PSP A's chaos: each setting gets a seed of its own. */
-        long chaosSettings;
         /** How many payments the try has asked to create: it makes each amount unique. */
         int creates;
 
@@ -412,6 +419,7 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
                 risk.script(merchant.id(), this::decide);
                 merchants.add(merchant);
             }
+            Simulators.PSP_A.admin().chaos(chaos.json());
         }
 
         Optional<RiskDecision> decide(RiskClient.RiskRequest request) {
@@ -463,7 +471,6 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
             } else if (leftToExpire) {
                 token = "card_ok";
             }
-            webhookFaults(true);
             Merchant merchant = pick(merchants, step.a());
             // Unique in the try, so the risk stub can tell the payment by it.
             long amount = dollars * 100L + ++creates % 100;
@@ -501,7 +508,6 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
             if (refundable.isEmpty()) {
                 return;
             }
-            webhookFaults(true);
             Payment payment = pick(refundable, step.a());
             JsonNode current = getPayment(payment.merchant, payment.id).body();
             long left = current.path("amounts").path("captured").asLong() - current.path("amounts").path("refunded").asLong();
@@ -527,7 +533,6 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
             if (targets.isEmpty()) {
                 return;
             }
-            webhookFaults(true);
             Payment payment = pick(targets, step.a());
             sendCommand(payment, command);
         }
@@ -537,7 +542,6 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
             if (inReview.isEmpty()) {
                 return;
             }
-            webhookFaults(true);
             decideReview(pick(inReview, step.a()), step.b() % 2 == 0 ? "approve" : "decline");
         }
 
@@ -560,7 +564,6 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
             if (waiting.isEmpty()) {
                 return;
             }
-            webhookFaults(false);
             Simulators.PSP_A.admin().stepUp(pick(waiting, step.a()), step.b() % 3 == 0 ? "failed" : "passed");
         }
 
@@ -568,7 +571,6 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
             if (sent.isEmpty()) {
                 return;
             }
-            webhookFaults(true);
             int index = step.a() % sent.size();
             Sent original = sent.get(index);
             Http.Response again = http().post(original.path(), original.headers(), original.body());
@@ -583,7 +585,6 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
 
         private void followUp(Payment payment) {
             String state = getPayment(payment.merchant, payment.id).string("state");
-            webhookFaults(true);
             switch (payment.followUp) {
                 case APPROVE, DECLINE -> {
                     if (state.equals("in_review")) {
@@ -604,7 +605,8 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
         }
 
         private void advance(String by) {
-            webhookFaults(false);
+            // The clock move releases every fact PSP A holds back: note them first.
+            noteHeldWebhooks();
             Http.Response advanced = advanceClock(by);
             assertThat(advanced.status()).as(advanced.text()).isEqualTo(200);
         }
@@ -624,7 +626,6 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
             Map<String, String> previous = Map.of();
             while (true) {
                 for (Payment payment : candidates(p -> inState(p, "in_review"))) {
-                    webhookFaults(true);
                     decideReview(payment, payment.followUp == FollowUp.DECLINE ? "decline" : "approve");
                 }
                 awaitNoPspCallOutstanding();
@@ -967,16 +968,23 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
         }
 
         private void collectChaos(String attemptId) {
+            Map<String, String> deliveries = Simulators.PSP_A.admin().deliveries(attemptId);
+            for (JsonNode fact : Simulators.PSP_A.admin().facts(attemptId)) {
+                if (WEBHOOK_ONLY_FACTS.contains(fact.path("type").asString())
+                        && "dropped".equals(deliveries.get(fact.path("eventId").asString()))) {
+                    Statistics.label("chaos faults").collect("webhook-only fact dropped");
+                    Statistics.label("webhook-only facts dropped").collect(fact.path("type").asString());
+                }
+            }
             for (PspCallLog.Answered answered : pspCalls.answers(attemptId)) {
                 if (answered.result() instanceof PspResult.Unknown
                         && answered.took().compareTo(Duration.ofMillis(900)) >= 0) {
                     Statistics.label("chaos faults").collect("timeout after success");
                 }
             }
-            List<OrchestratorRelay.Delivery> deliveries = OrchestratorRelay.INSTANCE.deliveries(attemptId);
             Set<String> seen = new HashSet<>();
             long latest = -1;
-            for (OrchestratorRelay.Delivery delivery : deliveries) {
+            for (OrchestratorRelay.Delivery delivery : OrchestratorRelay.INSTANCE.deliveries(attemptId)) {
                 if (!seen.add(delivery.eventId())) {
                     Statistics.label("chaos faults").collect("duplicated");
                 }
@@ -989,17 +997,6 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
         }
 
         // ---- Helpers. ----
-
-        /** Sets PSP A's chaos with or without webhook faults, unless it is set so already. */
-        private void webhookFaults(boolean on) {
-            if (webhookFaults == null || webhookFaults != on) {
-                if (Boolean.TRUE.equals(webhookFaults)) {
-                    noteHeldWebhooks();
-                }
-                Simulators.PSP_A.admin().chaos(chaos.json(chaos.seed() + chaosSettings++, on));
-                webhookFaults = on;
-            }
-        }
 
         /** Notes the try's facts PSP A holds back now: held ones are released by the next fact or clock move. */
         private void noteHeldWebhooks() {

@@ -3,6 +3,9 @@ package plumb.orchestrator;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -39,12 +42,20 @@ class Refunds {
         }
     }
 
+    /**
+     * A refund waiting on a webhook-only PSP fact: <i>requested</i> once the PSP accepted it, or
+     * <i>succeeded</i>. Whether it is an ACH refund, the one kind that does, is in its query_due_at.
+     */
+    private static final String WAITING = "((state = 'requested' AND psp_reference IS NOT NULL) OR state = 'succeeded')";
+
     private final JdbcClient jdbc;
     private final Payments payments;
+    private final WebhookWaits waits;
 
-    Refunds(JdbcClient jdbc, Payments payments) {
+    Refunds(JdbcClient jdbc, Payments payments, WebhookWaits waits) {
         this.jdbc = jdbc;
         this.payments = payments;
+        this.waits = waits;
     }
 
     /**
@@ -70,18 +81,103 @@ class Refunds {
         return refund(id).orElseThrow();
     }
 
-    /** Moves the refund to {@code to}. The caller holds the payment's row lock. */
+    /**
+     * Moves the refund to {@code to}, and sets when it is to be queried if {@code to} waits on a
+     * webhook-only PSP fact ({@link WebhookWaits}). The caller holds the payment's row lock.
+     */
     void transition(Refund refund, RefundState to) {
-        jdbc.sql("UPDATE refund SET state = ?, updated_at = now() WHERE id = ?")
-                .params(to.wireName(), refund.id())
+        Optional<WebhookWaits.Wait> wait = waitIn(refund, to);
+        jdbc.sql("UPDATE refund SET state = ?, query_due_at = ?, query_until = ?, updated_at = now() WHERE id = ?")
+                .params(to.wireName(), dueAt(wait), until(wait), refund.id())
                 .update();
         payments.refundChanged(refund.paymentId(), refund.id(), refund.state(), to);
     }
 
-    /** The PSP's reference for the refund, from the fact that first gave it. */
+    /**
+     * The PSP's reference for the refund, from the fact that first gave it: the PSP has accepted
+     * it, so an ACH refund in flight now waits on its success, which comes only by webhook. A fact
+     * that gives it again (a duplicate, or one a status query answers) changes nothing, so a
+     * recheck stays where the query put it.
+     */
     void recordPspReference(Refund refund, String pspReference) {
-        jdbc.sql("UPDATE refund SET psp_reference = coalesce(psp_reference, ?) WHERE id = ?")
-                .params(pspReference, refund.id())
+        RefundState waitingIn = refund.state().inFlight() ? RefundState.REQUESTED : refund.state();
+        Optional<WebhookWaits.Wait> wait = waitIn(refund, waitingIn);
+        jdbc.sql(
+                        """
+                        UPDATE refund
+                        SET psp_reference = ?,
+                            query_due_at = ?,
+                            query_until = ?
+                        WHERE id = ? AND psp_reference IS NULL
+                        """)
+                .params(pspReference, dueAt(wait), until(wait), refund.id())
+                .update();
+    }
+
+    private Optional<WebhookWaits.Wait> waitIn(Refund refund, RefundState state) {
+        Method method = payments.payment(refund.paymentId()).orElseThrow().method();
+        return waits.refundWaiting(state, method);
+    }
+
+    private static OffsetDateTime dueAt(Optional<WebhookWaits.Wait> wait) {
+        return wait.map(w -> w.dueAt().atOffset(ZoneOffset.UTC)).orElse(null);
+    }
+
+    private static OffsetDateTime until(Optional<WebhookWaits.Wait> wait) {
+        return wait.flatMap(WebhookWaits.Wait::until).map(at -> at.atOffset(ZoneOffset.UTC)).orElse(null);
+    }
+
+    /**
+     * The refunds that have waited on a webhook-only PSP fact
+     * until {@code now} or longer, on the simulated clock: <i>requested</i> with the PSP's
+     * reference, or <i>succeeded</i>. Earliest first.
+     */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    List<UUID> queriesDue(Instant now) {
+        return jdbc.sql(
+                        """
+                        SELECT id FROM refund
+                        WHERE %s
+                          AND query_due_at <= ?
+                        ORDER BY query_due_at
+                        """
+                                .formatted(WAITING))
+                .param(now.atOffset(ZoneOffset.UTC))
+                .query(UUID.class)
+                .list();
+    }
+
+    /** The earliest query due after {@code after} and before {@code before}, on the simulated clock. */
+    @Transactional(propagation = Propagation.SUPPORTS)
+    Optional<Instant> nextQueryDue(Instant after, Instant before) {
+        return jdbc.sql(
+                        """
+                        SELECT min(query_due_at) FROM refund
+                        WHERE %s
+                          AND query_due_at > ? AND query_due_at < ?
+                        """
+                                .formatted(WAITING))
+                .params(after.atOffset(ZoneOffset.UTC), before.atOffset(ZoneOffset.UTC))
+                .query((row, n) -> Optional.ofNullable(row.getObject(1, OffsetDateTime.class)))
+                .single()
+                .map(OffsetDateTime::toInstant);
+    }
+
+    /**
+     * The query at {@code now} found the refund still waiting: it is queried again at {@code at},
+     * or never if that is past its rechecks' end; unless it is no longer due at {@code now}, having
+     * entered its state anew since it was found due. The caller holds the payment's row lock.
+     */
+    void queryAgain(Refund refund, Instant now, Instant at) {
+        jdbc.sql(
+                        """
+                        UPDATE refund
+                        SET query_due_at = CASE WHEN query_until < :at THEN NULL ELSE :at END
+                        WHERE id = :id AND query_due_at <= :now
+                        """)
+                .param("at", at.atOffset(ZoneOffset.UTC))
+                .param("id", refund.id())
+                .param("now", now.atOffset(ZoneOffset.UTC))
                 .update();
     }
 

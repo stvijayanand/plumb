@@ -55,7 +55,9 @@ plumb:
       # the PSP facts the simulators report emitting, before going on without.
       push-retry: 1s
       push-patience: 30s
-      fact-patience: 30s
+      # A webhook the PSP dropped never comes, and the sweeper's status query
+      # recovers its fact (#119), so a step needn't wait long for it.
+      fact-patience: 5s
     psps:
       psp-a:
         url: ${PSP_A_URL:http://localhost:8081}
@@ -79,6 +81,22 @@ plumb:
     # idempotency lock (wall clock), and resumes them.
     sweeper:
       interval: 5s
+      # A payment or refund waiting on a PSP fact that comes only by webhook is
+      # queried at the PSP once it has waited this long on the simulated clock,
+      # and the facts the PSP answers are applied (#119): a card awaiting step
+      # up (the PSP gives up after 15 min), a card authorized or in review past
+      # its PSP's authorization-expiry plus a grace (from the authorization),
+      # an ACH debit processing (from the PSP's acceptance) or succeeded and an
+      # ACH refund requested or succeeded (business days: longer than the PSP
+      # takes, 2 for the simulators, or the first query only finds it still
+      # waiting). Still waiting after a query, it is asked again recheck later,
+      # at a day boundary; once succeeded, only until ach-return-window closes.
+      webhook-waits:
+        step-up: 30m
+        authorization-grace: 1h
+        ach-business-days: 3
+        recheck: 1d
+        ach-return-window: 60d
     # T3, after the PSP call: a Postgres stall there is tried this many times in
     # the request before a retryable 503 leaves the payment to a replay or the
     # sweeper. T3 never gives up for being slow.
