@@ -3,6 +3,7 @@ package plumb.orchestrator;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -34,6 +35,7 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestContextManager;
 import org.springframework.test.context.TestPropertySource;
 import plumb.ledger.LedgerInvariants;
+import plumb.ledger.LedgerProperties;
 import plumb.outbox.OutboxEvent;
 import tools.jackson.databind.JsonNode;
 
@@ -70,8 +72,11 @@ import tools.jackson.databind.JsonNode;
  * queries the PSP for them yet: design doc section 11, row 30, has the sweeper do it, but it
  * queries only unknown outcomes. Dropping them would leave the payment where it was for good.
  *
- * <p><b>Statistics.</b> Each try collects the states every card and ACH attempt and payment went
- * through (from its {@code payments} events) and the chaos faults that fired: a PSP call that timed
+ * <p><b>Statistics.</b> Each try collects the states every card and ACH payment went through
+ * (from its {@code payment.updated} events: the transition tables are the payment record's, and
+ * an attempt's own state, such as <i>failed</i> under a payment waiting to retry, doesn't count
+ * toward them; attempts' states are collected too, to read, unchecked) and the chaos faults that
+ * fired: a PSP call that timed
  * out (an unknown outcome after the PSP timeout), a webhook PSP A dropped or held, and a webhook
  * the orchestrator received twice or after a later fact of the same attempt. The run fails if any
  * state of either transition table, or any of those faults, was never reached.
@@ -200,6 +205,8 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
                     Tuple.of(2, "P8D"));
 
     @Autowired JdbcClient jdbc;
+    @Autowired OrchestratorProperties properties;
+    @Autowired LedgerProperties ledgerProperties;
 
     @BeforeContainer
     static void startTheClass() throws Exception {
@@ -805,9 +812,9 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
          * and a refund for each refund the PSP said succeeded, even one that failed after.
          *
          * <p>A capture or void applied only after the clock passed the authorization's expiry and
-         * grace period (its outcome was unknown, and the sweeper resolved it after an advance) finds
-         * the pending entry already closed by the expiry job: the capture posts as a late capture,
-         * closing nothing, and the void posts nothing.
+         * grace period (its outcome was unknown, and the sweeper resolved it after an advance) may
+         * find the pending entry already closed by the expiry job: the capture posts as a late
+         * capture, closing nothing, and the void posts nothing. One applied before can't.
          */
         void assertEachPaymentHasTheLedgerEntriesItsStateImplies() {
             for (Merchant merchant : merchants) {
@@ -820,7 +827,7 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
                 List<String> expected = new ArrayList<>();
                 for (Payment payment : payments) {
                     if (payment.merchant.equals(merchant)) {
-                        expected.addAll(expectedEntries(payment, posted));
+                        expected.addAll(expectedEntries(payment, posted, keys));
                     }
                 }
                 assertThat(keys).as("merchant %s's ledger entries", merchant.id()).doesNotHaveDuplicates();
@@ -828,34 +835,29 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
             }
         }
 
-        private List<String> expectedEntries(Payment payment, Map<String, JsonNode> posted) {
-            String state = getPayment(payment.merchant, payment.id).string("state");
+        /**
+         * The entries the payment's state implies. Whether a card's capture or void came too late to
+         * close its authorization's pending entry is decided from two clocks, not from what was
+         * posted: when PSP A authorized it, plus the authorization expiry and the ledger's grace
+         * period, against when the attempt reached its state. The clock only moves on, so one that
+         * got there before that deadline closed the pending entry, with no expiry; only one that got
+         * there after it may find the expiry job was first, and then the expiry entry comes first.
+         */
+        private List<String> expectedEntries(Payment payment, Map<String, JsonNode> posted, List<String> order) {
+            JsonNode current = getPayment(payment.merchant, payment.id).body();
+            String state = current.path("state").asString();
             String key = "payment:" + payment.id + ":";
-            boolean lateCapture =
-                    payment.method.equals("card")
-                            && Optional.ofNullable(posted.get(key + "capture"))
-                                    .map(capture -> capture.path("closed_pending_entry").isNull())
-                                    .orElse(false);
-            if (lateCapture) {
-                Statistics.label("cases").collect("late capture");
-            }
-            String voidOrExpiry = posted.containsKey(key + "void") ? key + "void" : key + "expiry";
             List<String> entries =
                     new ArrayList<>(
                             switch (state) {
-                                case "captured" ->
-                                        lateCapture
-                                                ? List.of(key + "authorization", key + "expiry", key + "capture")
-                                                : List.of(key + "authorization", key + "capture");
-                                case "voided" -> List.of(key + "authorization", voidOrExpiry);
+                                case "captured", "voided" -> closedAuthorization(payment, current, key, posted, order);
                                 case "expired" -> List.of(key + "authorization", key + "expiry");
                                 case "succeeded" -> List.of(key + "capture");
                                 case "returned" -> List.of(key + "capture", key + "ach-return");
                                 default -> List.<String>of();
                             });
             Set<String> succeeded = new HashSet<>();
-            JsonNode attempts = getPayment(payment.merchant, payment.id).at("attempts");
-            for (JsonNode attempt : attempts) {
+            for (JsonNode attempt : current.path("attempts")) {
                 for (JsonNode fact : Simulators.PSP_A.admin().facts(attempt.path("id").asString())) {
                     if (fact.path("type").asString().equals("refund_succeeded")) {
                         succeeded.add(fact.path("refundId").asString());
@@ -864,6 +866,62 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
             }
             succeeded.forEach(refundId -> entries.add("refund:" + refundId));
             return entries;
+        }
+
+        /** A captured or voided card's entries: its authorization, closed by its capture or void in time, or by the expiry job. */
+        private List<String> closedAuthorization(
+                Payment payment, JsonNode current, String key, Map<String, JsonNode> posted, List<String> order) {
+            String state = current.path("state").asString();
+            String closer = key + (state.equals("captured") ? "capture" : "void");
+            JsonNode attempt = null;
+            for (JsonNode candidate : current.path("attempts")) {
+                if (candidate.path("state").asString().equals(state)) {
+                    attempt = candidate;
+                }
+            }
+            assertThat(attempt).as("payment %s's %s attempt", payment.id, state).isNotNull();
+            String attemptId = attempt.path("id").asString();
+            Instant authorizedAt =
+                    Simulators.PSP_A.admin().facts(attemptId).stream()
+                            .filter(f -> f.path("type").asString().equals("authorized"))
+                            .map(f -> Instant.parse(f.path("occurredAt").asString()))
+                            .findFirst()
+                            .orElseThrow(() -> new AssertionError("PSP A never authorized attempt " + attemptId));
+            Instant deadline =
+                    authorizedAt
+                            .plus(properties.psp(attempt.path("psp").asString()).authorizationExpiry())
+                            .plus(ledgerProperties.authorizationGracePeriod());
+            Instant reached =
+                    paymentEvents(payment.id).stream()
+                            .filter(e -> e.type().equals("attempt.updated"))
+                            .filter(e -> e.payload().path("attempt_id").asString().equals(attemptId))
+                            .filter(e -> e.payload().path("state").asString().equals(state))
+                            .map(OutboxEvent::occurredAt)
+                            .findFirst()
+                            .orElseThrow(() -> new AssertionError("no event for attempt " + attemptId + " reaching " + state));
+            boolean late = !reached.isBefore(deadline) && posted.containsKey(key + "expiry");
+            if (!late) {
+                // In time, so the capture or void closed the pending entry itself.
+                if (state.equals("captured")) {
+                    assertThat(posted.get(closer)).as("payment %s's capture", payment.id).isNotNull();
+                    assertThat(posted.get(closer).path("closed_pending_entry").isNull())
+                            .as("payment %s's capture, at %s before its authorization lapsed at %s, closes it", payment.id, reached, deadline)
+                            .isFalse();
+                }
+                return List.of(key + "authorization", closer);
+            }
+            Statistics.label("cases").collect(state.equals("captured") ? "late capture" : "late void");
+            assertThat(order.indexOf(key + "expiry"))
+                    .as("payment %s's expiry comes before its late %s", payment.id, state)
+                    .isLessThan(state.equals("captured") ? order.indexOf(closer) : Integer.MAX_VALUE);
+            if (state.equals("captured")) {
+                assertThat(posted.get(closer).path("closed_pending_entry").isNull())
+                        .as("payment %s's late capture closes nothing", payment.id)
+                        .isTrue();
+                return List.of(key + "authorization", key + "expiry", closer);
+            }
+            // A late void closes nothing, so posts nothing.
+            return List.of(key + "authorization", key + "expiry");
         }
 
         /** Every request whose response was saved gets it again: the same status and body. */
@@ -887,12 +945,17 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
         void collectStatistics() {
             for (Payment payment : payments) {
                 Set<String> reached = new LinkedHashSet<>();
+                Set<String> attemptsReached = new LinkedHashSet<>();
                 for (OutboxEvent event : paymentEvents(payment.id)) {
-                    if (event.type().equals("payment.updated") || event.type().equals("attempt.updated")) {
-                        reached.add(event.payload().path("state").asString());
+                    String state = event.payload().path("state").asString();
+                    switch (event.type()) {
+                        case "payment.updated" -> reached.add(state);
+                        case "attempt.updated" -> attemptsReached.add(state);
+                        default -> {}
                     }
                 }
                 reached.forEach(state -> Statistics.label(payment.method + " states").collect(state));
+                attemptsReached.forEach(state -> Statistics.label(payment.method + " attempt states").collect(state));
                 for (JsonNode attempt : getPayment(payment.merchant, payment.id).at("attempts")) {
                     collectChaos(attempt.path("id").asString());
                 }
