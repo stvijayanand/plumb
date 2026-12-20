@@ -109,7 +109,7 @@ record OrchestratorProperties(
     record ClockSteps(
             @DefaultValue("1s") Duration pushRetry,
             @DefaultValue("30s") Duration pushPatience,
-            @DefaultValue("30s") Duration factPatience) {}
+            @DefaultValue("5s") Duration factPatience) {}
 
     record CaptureWorker(@DefaultValue("1s") Duration interval) {}
 
@@ -137,16 +137,21 @@ record OrchestratorProperties(
      *     days) or <i>succeeded</i> (a return follows within 2), and an ACH refund <i>requested</i>
      *     once the PSP accepted it, or <i>succeeded</i> (a failure follows within 2)
      * @param recheck a payment or refund still waiting after the query, the PSP not yet done, is
-     *     queried again this much later; one <i>succeeded</i> is queried only once
+     *     queried again about this much later, at a day boundary
+     * @param achReturnWindow how long after it succeeded an ACH debit or refund is still rechecked,
+     *     for a return or a failure whose webhook was lost: Nacha's longest return window, 60 days
+     *     for an unauthorized debit
      */
     record WebhookWaits(
             @DefaultValue("30m") Duration stepUp,
             @DefaultValue("1h") Duration authorizationGrace,
             @DefaultValue("3") int achBusinessDays,
-            @DefaultValue("1d") Duration recheck) {
+            @DefaultValue("1d") Duration recheck,
+            @DefaultValue("60d") Duration achReturnWindow) {
 
         WebhookWaits {
-            if (stepUp.isNegative() || authorizationGrace.isNegative() || achBusinessDays < 0 || !recheck.isPositive()) {
+            if (stepUp.isNegative() || authorizationGrace.isNegative() || achBusinessDays < 0
+                    || achReturnWindow.isNegative() || !recheck.isPositive()) {
                 throw new IllegalArgumentException(
                         "plumb.orchestrator.sweeper.webhook-waits must not be negative, and recheck must be positive");
             }

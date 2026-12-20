@@ -1,6 +1,7 @@
 package plumb.orchestrator;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.EnumSet;
 import java.util.Optional;
 import java.util.Set;
@@ -16,15 +17,17 @@ import org.springframework.stereotype.Component;
  *   <li>a card <i>awaiting step up</i>: <i>authorized</i> once the payer passes, <i>authentication
  *       failed</i> once they fail or the PSP gives up after 15 minutes;
  *   <li>a card <i>authorized</i> or <i>in review</i>: <i>expired</i>, past its PSP's authorization
- *       expiry plus a grace;
- *   <li>an ACH debit <i>processing</i>: its success or failure; and <i>succeeded</i>: a return;
+ *       expiry plus a grace, counted from the PSP's authorization, however often the payment
+ *       entered the state since (approved out of review, say);
+ *   <li>an ACH debit <i>processing</i>: its success or failure, counted from the PSP's acceptance,
+ *       so a cancel that came too late doesn't restart it; and <i>succeeded</i>: a return;
  *   <li>an ACH refund <i>requested</i>, the PSP having accepted it: its success; and
  *       <i>succeeded</i>: a later failure.
  * </ul>
  *
- * <p>Each counts from when the payment or refund entered the state. One still waiting after the
- * query, the PSP not yet done, is queried again a recheck later, except in <i>succeeded</i>, which
- * is queried once: a return or a refund's failure that comes later still comes by webhook.
+ * <p>One still waiting after the query, the PSP not yet done, is queried again each recheck, at
+ * the day boundary, where a clock advance stops anyway. One <i>succeeded</i> is rechecked only
+ * until the return window closes: a return or a refund's failure after that relies on its webhook.
  */
 @Component
 class WebhookWaits {
@@ -32,6 +35,20 @@ class WebhookWaits {
     /** The payment states that wait on a webhook-only fact, for the method that has them. */
     static final Set<State> WAITING = EnumSet.of(
             State.AWAITING_STEP_UP, State.AUTHORIZED, State.IN_REVIEW, State.PROCESSING, State.SUCCEEDED);
+
+    /**
+     * A wait: the first query at {@code dueAt}, and rechecks until {@code until}, or for as long as
+     * it waits if empty.
+     */
+    record Wait(Instant dueAt, Optional<Instant> until) {}
+
+    /**
+     * The PSP's times for an attempt, on the simulated clock, that its waits count from.
+     *
+     * @param authorizedAt when the PSP authorized the card
+     * @param submittedAt when the PSP accepted the ACH debit
+     */
+    record PspTimes(Optional<Instant> authorizedAt, Optional<Instant> submittedAt) {}
 
     private final SimulatedClock clock;
     private final OrchestratorProperties properties;
@@ -42,43 +59,62 @@ class WebhookWaits {
     }
 
     /**
-     * When a payment of {@code method}, pinned to {@code psp}, that enters {@code state} now is to
-     * be queried, if that state waits on a webhook-only fact.
+     * The wait of a payment of {@code method}, pinned to {@code psp}, that enters {@code state}
+     * now, if that state waits on a webhook-only fact. A PSP time not recorded counts as now.
      */
-    Optional<Instant> queryDueOnEntering(State state, Method method, String psp) {
+    Optional<Wait> paymentEntering(State state, Method method, String psp, PspTimes times) {
         OrchestratorProperties.WebhookWaits waits = waits();
+        Instant now = now();
         return switch (method) {
             case CARD -> switch (state) {
-                case AWAITING_STEP_UP -> Optional.of(now().plus(waits.stepUp()));
-                case AUTHORIZED, IN_REVIEW ->
-                        Optional.of(now().plus(properties.psp(psp).authorizationExpiry()).plus(waits.authorizationGrace()));
+                case AWAITING_STEP_UP -> Optional.of(new Wait(now.plus(waits.stepUp()), Optional.empty()));
+                case AUTHORIZED, IN_REVIEW -> {
+                    Instant authorizedAt = times.authorizedAt().orElse(now);
+                    Instant dueAt = authorizedAt.plus(properties.psp(psp).authorizationExpiry()).plus(waits.authorizationGrace());
+                    yield Optional.of(new Wait(dueAt, Optional.empty()));
+                }
                 default -> Optional.empty();
             };
-            case ACH -> state == State.PROCESSING || state == State.SUCCEEDED ? Optional.of(achBusinessDaysFromNow()) : Optional.empty();
+            case ACH -> switch (state) {
+                case PROCESSING -> Optional.of(new Wait(achWaitFrom(times.submittedAt().orElse(now)), Optional.empty()));
+                case SUCCEEDED -> Optional.of(succeeded(now));
+                default -> Optional.empty();
+            };
         };
     }
 
     /**
-     * When a refund of a {@code method} payment is to be queried, as it now waits in {@code
-     * state}, the PSP having accepted it: only an ACH refund waits on a webhook-only fact.
+     * The wait of a refund of a {@code method} payment that now waits in {@code state}, the PSP
+     * having accepted it: only an ACH refund waits on a webhook-only fact.
      */
-    Optional<Instant> refundQueryDue(RefundState state, Method method) {
-        boolean waiting = state == RefundState.REQUESTED || state == RefundState.SUCCEEDED;
-        return method == Method.ACH && waiting ? Optional.of(achBusinessDaysFromNow()) : Optional.empty();
+    Optional<Wait> refundWaiting(RefundState state, Method method) {
+        if (method != Method.ACH) {
+            return Optional.empty();
+        }
+        return switch (state) {
+            case REQUESTED -> Optional.of(new Wait(achWaitFrom(now()), Optional.empty()));
+            case SUCCEEDED -> Optional.of(succeeded(now()));
+            default -> Optional.empty();
+        };
     }
 
-    /** When a payment the query found still waiting in {@code state} is queried again, if at all. */
-    Optional<Instant> paymentQueryAgain(State state) {
-        return state == State.SUCCEEDED ? Optional.empty() : Optional.of(now().plus(waits().recheck()));
+    /**
+     * When a payment or refund the query found still waiting is asked again: the day boundary a
+     * recheck from now falls on, or the next one if that is no later than now.
+     */
+    Instant recheckAt() {
+        Instant now = now();
+        Instant at = now.plus(waits().recheck()).truncatedTo(ChronoUnit.DAYS);
+        return at.isAfter(now) ? at : at.plus(1, ChronoUnit.DAYS);
     }
 
-    /** When a refund the query found still waiting in {@code state} is queried again, if at all. */
-    Optional<Instant> refundQueryAgain(RefundState state) {
-        return state == RefundState.SUCCEEDED ? Optional.empty() : Optional.of(now().plus(waits().recheck()));
+    /** Succeeded now: first queried after the ACH wait, then rechecked until the return window closes. */
+    private Wait succeeded(Instant now) {
+        return new Wait(achWaitFrom(now), Optional.of(now.plus(waits().achReturnWindow())));
     }
 
-    private Instant achBusinessDaysFromNow() {
-        return BusinessDays.plus(now(), waits().achBusinessDays());
+    private Instant achWaitFrom(Instant from) {
+        return BusinessDays.plus(from, waits().achBusinessDays());
     }
 
     private Instant now() {

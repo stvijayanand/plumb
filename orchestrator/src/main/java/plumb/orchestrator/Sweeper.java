@@ -218,7 +218,7 @@ class Sweeper implements SchedulingConfigurer {
                     }
                     Payments.Attempt current = payments.lockByAttempt(waiting.id()).orElseThrow();
                     if (current.state() == waiting.state()) {
-                        payments.queryAgain(paymentId, now, waits.paymentQueryAgain(current.state()));
+                        payments.queryAgain(paymentId, now, waits.recheckAt());
                     }
                 });
     }
@@ -240,7 +240,7 @@ class Sweeper implements SchedulingConfigurer {
                     }
                     Refunds.Refund current = refunds.lock(refundId).orElseThrow();
                     if (current.state() == waiting.state()) {
-                        refunds.queryAgain(current, now, waits.refundQueryAgain(current.state()));
+                        refunds.queryAgain(current, now, waits.recheckAt());
                     }
                 });
     }

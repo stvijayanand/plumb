@@ -221,7 +221,7 @@ class PspFacts {
             }
             case PspFact.DEBIT_PROCESSING -> {
                 if (PROCESSES_FROM.contains(attempt.state())) {
-                    payments.recordPspReference(attempt, fact.pspReference());
+                    payments.submitted(attempt, fact.pspReference(), fact.occurredAt());
                     payments.transition(attempt, State.PROCESSING);
                     return Outcome.APPLIED;
                 }
@@ -278,7 +278,7 @@ class PspFacts {
 
     /** The PSP authorized {@code fact.amount()}, and the authorization lapses at {@code expiresAt}. */
     private void authorized(Payments.Payment payment, Payments.Attempt attempt, PspFact fact, Instant expiresAt) {
-        payments.authorized(attempt, fact.pspReference(), fact.amount());
+        payments.authorized(attempt, fact.pspReference(), fact.amount(), fact.occurredAt());
         payments.transition(attempt, attempt.goesToReview() ? State.IN_REVIEW : State.AUTHORIZED);
         Authorization authorization =
                 new Authorization(payment.id().toString(), payment.merchantId(), attempt.psp(), fact.amount(), expiresAt);

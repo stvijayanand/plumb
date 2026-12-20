@@ -86,8 +86,9 @@ class Refunds {
      * webhook-only PSP fact ({@link WebhookWaits}). The caller holds the payment's row lock.
      */
     void transition(Refund refund, RefundState to) {
-        jdbc.sql("UPDATE refund SET state = ?, query_due_at = ?, updated_at = now() WHERE id = ?")
-                .params(to.wireName(), queryDueAt(refund, to), refund.id())
+        Optional<WebhookWaits.Wait> wait = waitIn(refund, to);
+        jdbc.sql("UPDATE refund SET state = ?, query_due_at = ?, query_until = ?, updated_at = now() WHERE id = ?")
+                .params(to.wireName(), dueAt(wait), until(wait), refund.id())
                 .update();
         payments.refundChanged(refund.paymentId(), refund.id(), refund.state(), to);
     }
@@ -98,14 +99,27 @@ class Refunds {
      */
     void recordPspReference(Refund refund, String pspReference) {
         RefundState waitingIn = refund.state().inFlight() ? RefundState.REQUESTED : refund.state();
-        jdbc.sql("UPDATE refund SET psp_reference = coalesce(psp_reference, ?), query_due_at = ? WHERE id = ?")
-                .params(pspReference, queryDueAt(refund, waitingIn), refund.id())
+        Optional<WebhookWaits.Wait> wait = waitIn(refund, waitingIn);
+        jdbc.sql(
+                        """
+                        UPDATE refund SET psp_reference = coalesce(psp_reference, ?), query_due_at = ?, query_until = ?
+                        WHERE id = ?
+                        """)
+                .params(pspReference, dueAt(wait), until(wait), refund.id())
                 .update();
     }
 
-    private OffsetDateTime queryDueAt(Refund refund, RefundState state) {
+    private Optional<WebhookWaits.Wait> waitIn(Refund refund, RefundState state) {
         Method method = payments.payment(refund.paymentId()).orElseThrow().method();
-        return waits.refundQueryDue(state, method).map(at -> at.atOffset(ZoneOffset.UTC)).orElse(null);
+        return waits.refundWaiting(state, method);
+    }
+
+    private static OffsetDateTime dueAt(Optional<WebhookWaits.Wait> wait) {
+        return wait.map(w -> w.dueAt().atOffset(ZoneOffset.UTC)).orElse(null);
+    }
+
+    private static OffsetDateTime until(Optional<WebhookWaits.Wait> wait) {
+        return wait.flatMap(WebhookWaits.Wait::until).map(at -> at.atOffset(ZoneOffset.UTC)).orElse(null);
     }
 
     /**
@@ -146,12 +160,19 @@ class Refunds {
 
     /**
      * The query at {@code now} found the refund still waiting: it is queried again at {@code at},
-     * or never if empty; unless it is no longer due at {@code now}, having entered its state anew
-     * since it was found due. The caller holds the payment's row lock.
+     * or never if that is past its rechecks' end; unless it is no longer due at {@code now}, having
+     * entered its state anew since it was found due. The caller holds the payment's row lock.
      */
-    void queryAgain(Refund refund, Instant now, Optional<Instant> at) {
-        jdbc.sql("UPDATE refund SET query_due_at = ? WHERE id = ? AND query_due_at <= ?")
-                .params(at.map(i -> i.atOffset(ZoneOffset.UTC)).orElse(null), refund.id(), now.atOffset(ZoneOffset.UTC))
+    void queryAgain(Refund refund, Instant now, Instant at) {
+        jdbc.sql(
+                        """
+                        UPDATE refund
+                        SET query_due_at = CASE WHEN query_until < :at THEN NULL ELSE :at END
+                        WHERE id = :id AND query_due_at <= :now
+                        """)
+                .param("at", at.atOffset(ZoneOffset.UTC))
+                .param("id", refund.id())
+                .param("now", now.atOffset(ZoneOffset.UTC))
                 .update();
     }
 

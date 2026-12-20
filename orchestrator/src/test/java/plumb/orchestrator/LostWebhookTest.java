@@ -40,11 +40,13 @@ import org.springframework.test.context.TestPropertySource;
 class LostWebhookTest extends OrchestratorTestBase {
 
     @Autowired Sweeper sweeper;
+    @Autowired CaptureWorker captureWorker;
 
     @AfterEach
     void clearChaos() {
         Simulators.PSP_A.admin().clearChaos();
         sweeper.resume();
+        captureWorker.resume();
     }
 
     private static void dropWebhooks() {
@@ -117,6 +119,30 @@ class LostWebhookTest extends OrchestratorTestBase {
         // The expiry posts nothing; the ledger's expiry job closes the pending entry past its grace.
         advanceClock("PT1M");
         assertThat(ledgerKinds(merchant)).containsExactly("AUTHORIZATION", "VOID");
+    }
+
+    /**
+     * The wait counts from the PSP's authorization, not from when the payment last entered
+     * <i>authorized</i>: approved after three days in review, with the capture worker down, the
+     * card is still queried an hour after the PSP let the authorization lapse.
+     */
+    @Test
+    void aCardApprovedOutOfReviewIsQueriedAnHourAfterItsAuthorizationExpiresNotAfterTheApproval() {
+        captureWorker.pause();
+        dropWebhooks();
+        Merchant merchant = newMerchant("new");
+        risk.script(merchant.id(), request -> Optional.of(RiskDecision.REVIEW));
+        Payment payment = create(merchant, cardPayment(30_000, "card_ok"));
+        advanceClock("P3D");
+        Http.Response approved = http().post(
+                "/admin/payments/" + payment.id() + "/review-decision",
+                java.util.Map.of("Idempotency-Key", UUID.randomUUID().toString()),
+                "{\"decision\":\"approve\"}");
+        assertThat(approved.string("state")).as(approved.text()).isEqualTo("authorized");
+
+        advanceClock("P4DT1H");
+
+        assertThat(state(merchant, payment)).isEqualTo("expired");
     }
 
     @Test
