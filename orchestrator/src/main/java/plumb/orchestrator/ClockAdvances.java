@@ -35,6 +35,7 @@ class ClockAdvances {
     private final Inbox inbox;
     private final InboxWorker inboxWorker;
     private final DueJobs dueJobs;
+    private final Sweeper sweeper;
     private final OrchestratorProperties properties;
 
     /** Held for each advance, so two never interleave their steps. */
@@ -46,12 +47,14 @@ class ClockAdvances {
             Inbox inbox,
             InboxWorker inboxWorker,
             DueJobs dueJobs,
+            Sweeper sweeper,
             OrchestratorProperties properties) {
         this.clock = clock;
         this.pushes = pushes;
         this.inbox = inbox;
         this.inboxWorker = inboxWorker;
         this.dueJobs = dueJobs;
+        this.sweeper = sweeper;
         this.properties = properties;
     }
 
@@ -111,10 +114,13 @@ class ClockAdvances {
     }
 
     private void step(Instant to) {
-        clock.moveTo(to);
-        awaitInInbox(pushes.push(to));
-        inboxWorker.applyAll();
-        dueJobs.runAt(to);
+        sweeper.duringClockStep(
+                () -> {
+                    clock.moveTo(to);
+                    awaitInInbox(pushes.push(to));
+                    inboxWorker.applyAll();
+                    dueJobs.runAt(to);
+                });
     }
 
     /**

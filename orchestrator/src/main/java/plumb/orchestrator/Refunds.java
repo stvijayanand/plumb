@@ -95,15 +95,20 @@ class Refunds {
 
     /**
      * The PSP's reference for the refund, from the fact that first gave it: the PSP has accepted
-     * it, so an ACH refund in flight now waits on its success, which comes only by webhook.
+     * it, so an ACH refund in flight now waits on its success, which comes only by webhook. A fact
+     * that gives it again (a duplicate, or one a status query answers) changes nothing, so a
+     * recheck stays where the query put it.
      */
     void recordPspReference(Refund refund, String pspReference) {
         RefundState waitingIn = refund.state().inFlight() ? RefundState.REQUESTED : refund.state();
         Optional<WebhookWaits.Wait> wait = waitIn(refund, waitingIn);
         jdbc.sql(
                         """
-                        UPDATE refund SET psp_reference = coalesce(psp_reference, ?), query_due_at = ?, query_until = ?
-                        WHERE id = ?
+                        UPDATE refund
+                        SET psp_reference = ?,
+                            query_due_at = ?,
+                            query_until = ?
+                        WHERE id = ? AND psp_reference IS NULL
                         """)
                 .params(pspReference, dueAt(wait), until(wait), refund.id())
                 .update();

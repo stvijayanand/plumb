@@ -81,7 +81,10 @@ class Sweeper implements SchedulingConfigurer {
     /** Held for each run, so runs never overlap and {@link #pause} can wait for one to finish. */
     private final ReentrantLock running = new ReentrantLock();
 
-    /** Held for each {@link #queryOverdue}, which a sweep and a clock step both run. */
+    /**
+     * Held for each {@link #queryOverdue}, and for each whole clock step ({@link #duringClockStep}):
+     * a sweep never queries the PSPs between a step moving the clock and pushing them there.
+     */
     private final ReentrantLock querying = new ReentrantLock();
 
     private volatile boolean paused;
@@ -166,6 +169,19 @@ class Sweeper implements SchedulingConfigurer {
                                                 })
                                         .orElse(false)))) {
             // Next one.
+        }
+    }
+
+    /**
+     * Runs a clock step: no sweep queries the PSPs while it runs, since a PSP the step hasn't
+     * pushed yet would answer from an earlier time, and the payment would wait a recheck longer.
+     */
+    void duringClockStep(Runnable step) {
+        querying.lock();
+        try {
+            step.run();
+        } finally {
+            querying.unlock();
         }
     }
 

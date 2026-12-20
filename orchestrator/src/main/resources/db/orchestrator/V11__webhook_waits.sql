@@ -28,20 +28,24 @@ ALTER TABLE attempt
     ADD COLUMN submitted_at  timestamptz;
 
 -- A payment or refund already waiting when this runs is queried at once (at
--- the next clock step or sweep): when it entered its state isn't recorded. A
--- refund or card payment that waits on no such fact is queried once, and
--- that changes nothing. On a fresh database there is no clock row yet, and
--- nothing to backfill.
--- One that succeeded is rechecked for the default return window, 60 days.
+-- the next clock step or sweep): when it entered its state isn't recorded.
+-- Only the waits each method has: a card awaiting step up, authorized or in
+-- review; an ACH debit processing or succeeded; an ACH refund the PSP
+-- accepted, or that succeeded. One that succeeded is rechecked for the
+-- default return window, 60 days. On a fresh database there is no clock row
+-- yet, and nothing to backfill.
 UPDATE payment SET query_due_at = (SELECT now FROM simulated_clock),
                    query_until = CASE WHEN state = 'succeeded'
                                       THEN (SELECT now FROM simulated_clock) + interval '60 days' END
-    WHERE state IN ('awaiting_step_up', 'authorized', 'in_review', 'processing', 'succeeded');
+    WHERE (method = 'card' AND state IN ('awaiting_step_up', 'authorized', 'in_review'))
+       OR (method = 'ach' AND state IN ('processing', 'succeeded'));
 
-UPDATE refund SET query_due_at = (SELECT now FROM simulated_clock),
-                  query_until = CASE WHEN state = 'succeeded'
-                                     THEN (SELECT now FROM simulated_clock) + interval '60 days' END
-    WHERE (state = 'requested' AND psp_reference IS NOT NULL) OR state = 'succeeded';
+UPDATE refund r SET query_due_at = (SELECT now FROM simulated_clock),
+                    query_until = CASE WHEN r.state = 'succeeded'
+                                       THEN (SELECT now FROM simulated_clock) + interval '60 days' END
+    FROM payment p
+    WHERE p.id = r.payment_id AND p.method = 'ach'
+      AND ((r.state = 'requested' AND r.psp_reference IS NOT NULL) OR r.state = 'succeeded');
 
 -- What the due job polls.
 CREATE INDEX payment_query_due ON payment (query_due_at)
