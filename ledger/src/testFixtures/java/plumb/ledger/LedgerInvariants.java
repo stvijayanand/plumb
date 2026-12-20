@@ -15,28 +15,34 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  * taken before the test's events: FBO cash and PSP clearing carry every earlier test's money, and
  * a few tests write journal rows straight to the tables. The deltas assume nothing else posts
  * meanwhile, as holds while test classes run one at a time, as they do now.
+ *
+ * <p>A test fixture, so the orchestrator's gate evidence (#105) checks the same invariants over the
+ * entries its payments post. Only {@link #assertSettled}'s deltas need nothing else to post
+ * meanwhile, and every capture settled, which only the ledger's own tests do. {@link
+ * #assertAlwaysHold}'s one delta, each account's drift, doesn't move when something else posts
+ * through the ledger, since a posting writes an account's lines and its balance row together.
  */
-final class LedgerInvariants {
+public final class LedgerInvariants {
 
     /**
      * What the checks compare against: each account's drift (its balance row less the totals of
      * its lines), FBO cash, every merchant's share of the FBO account and each PSP's clearing
      * balance, all posted.
      */
-    record Snapshot(
+    public record Snapshot(
             Map<Long, Drift> drifts,
             long fboCash,
             long merchantFunds,
             Map<String, Long> pspClearing) {}
 
     /** A balance row less the totals of the account's lines: zero, unless written around the ledger. */
-    record Drift(long postedDebits, long postedCredits, long pendingDebits, long pendingCredits) {
+    public record Drift(long postedDebits, long postedCredits, long pendingDebits, long pendingCredits) {
 
         static final Drift NONE = new Drift(0, 0, 0, 0);
     }
 
     /** Everything a replay must leave as it was: the mutable ledger tables and the entry count. */
-    record State(
+    public record State(
             long entries,
             List<Map<String, Object>> balances,
             List<Map<String, Object>> maturityBuckets,
@@ -45,11 +51,11 @@ final class LedgerInvariants {
 
     private final JdbcClient jdbc;
 
-    LedgerInvariants(JdbcClient jdbc) {
+    public LedgerInvariants(JdbcClient jdbc) {
         this.jdbc = jdbc;
     }
 
-    Snapshot snapshot() {
+    public Snapshot snapshot() {
         return new Snapshot(drifts(), fboCash(), merchantFunds(), pspClearing());
     }
 
@@ -59,7 +65,7 @@ final class LedgerInvariants {
      * those that track them); no merchant payable account is negative; and each merchant's
      * maturity buckets sum to its maturing balance and its reserve holds to its risk reserve.
      */
-    void assertAlwaysHold(Snapshot before) {
+    public void assertAlwaysHold(Snapshot before) {
         assertThat(
                         jdbc.sql(
                                         """
@@ -110,7 +116,7 @@ final class LedgerInvariants {
      * transit) and each PSP's clearing balance is back where it was before; the merchants'
      * unsettled is zero, posted and pending.
      */
-    void assertSettled(Snapshot before, Collection<String> merchantIds) {
+    public void assertSettled(Snapshot before, Collection<String> merchantIds) {
         assertThat(fboCash() - before.fboCash())
                 .as("FBO cash moved by what merchants are owed")
                 .isEqualTo(merchantFunds() - before.merchantFunds());
@@ -144,7 +150,7 @@ final class LedgerInvariants {
                 .isEmpty();
     }
 
-    State state() {
+    public State state() {
         return new State(
                 jdbc.sql("SELECT count(*) FROM ledger_entry").query(Long.class).single(),
                 rows("SELECT * FROM ledger_balance ORDER BY account_id"),

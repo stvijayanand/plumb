@@ -55,6 +55,37 @@ class UnknownOutcomeTest extends OrchestratorTestBase {
     }
 
     /**
+     * Found by the gate's property test (#105): the authorize's answer and its <i>authorized</i>
+     * webhook are both lost, and the clock passes the authorization's expiry before anything
+     * resolves the unknown outcome. PSP A's <i>expired</i> fact implies the authorization it
+     * lapses: the attempt is authorized and expired, and the ledger records the pending entry, which
+     * its expiry job closes. Nothing is raised.
+     */
+    @Test
+    void anExpiryWhileTheAuthorizationIsUnknownAppliesTheAuthorizationAndItsExpiry() {
+        Simulators.PSP_A.admin().chaos("{\"seed\":1,\"dropWebhookRate\":1.0}");
+        Merchant merchant = newMerchant("new");
+        Http.Response created =
+                createPayment(merchant, UUID.randomUUID().toString(), cardPayment(13_000, "card_timeout_after_authorize"));
+        assertThat(created.string("state")).isEqualTo("authorization_unknown");
+        String paymentId = created.string("id");
+        String attemptId = created.at("attempts").get(0).path("id").asString();
+        Simulators.PSP_A.admin().clearChaos();
+
+        Http.Response advanced = advanceClock("P8D");
+
+        assertThat(advanced.status()).as(advanced.text()).isEqualTo(200);
+        Http.Response payment = awaitState(merchant, paymentId, "expired");
+        assertThat(payment.at("attempts").get(0).path("state").asString()).isEqualTo("expired");
+        assertThat(payment.number("amounts", "authorized")).isEqualTo(13_000);
+        assertThat(outcomes(inbox(attemptId))).containsExactly("expired:applied");
+        assertThat(breakEvents(paymentId)).isEmpty();
+        assertThat(ledgerEvents(merchant.id()))
+                .extracting(e -> e.payload().path("business_key").asString())
+                .containsExactly("payment:" + paymentId + ":authorization", "payment:" + paymentId + ":expiry");
+    }
+
+    /**
      * Failure-mode row 16: the PSP answers {@code NotExecutedRetry} (rate limited). The request
      * resends with the same PSP key after the wait the PSP asks for, within the PSP timeout, and
      * the PSP then authorizes.

@@ -1,5 +1,6 @@
 package plumb.orchestrator;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -32,6 +33,9 @@ final class PspCallLog implements PspGateway {
      */
     record Call(String operation, String attemptId, long amount, String pspKey) {}
 
+    /** A call and what the orchestrator got back for it, after how long. */
+    record Answered(Call call, PspResult result, Duration took) {}
+
     /** A fault: for calls matching {@code when}, the answer {@code answer} gives instead. */
     private record Fault(Predicate<Call> when, Function<Call, PspResult> answer) {}
 
@@ -51,6 +55,7 @@ final class PspCallLog implements PspGateway {
 
     private final PspGateway delegate;
     private final List<Call> calls = new CopyOnWriteArrayList<>();
+    private final List<Answered> answers = new CopyOnWriteArrayList<>();
     private final List<Fault> faults = new CopyOnWriteArrayList<>();
     private final List<AfterCall> afterwards = new CopyOnWriteArrayList<>();
 
@@ -93,6 +98,11 @@ final class PspCallLog implements PspGateway {
     /** Every call sent for the attempt so far, in order, faulted ones included. */
     List<Call> calls(String attemptId) {
         return calls.stream().filter(c -> c.attemptId().equals(attemptId)).toList();
+    }
+
+    /** Every call for the attempt that got an answer (none for one that threw), in order. */
+    List<Answered> answers(String attemptId) {
+        return answers.stream().filter(a -> a.call().attemptId().equals(attemptId)).toList();
     }
 
     @Override
@@ -150,7 +160,9 @@ final class PspCallLog implements PspGateway {
     private PspResult call(Call call, Supplier<PspResult> real) {
         calls.add(call);
         Optional<Fault> fault = faults.stream().filter(f -> f.when().test(call)).findFirst();
+        long sent = System.nanoTime();
         PspResult result = fault.isPresent() ? fault.get().answer().apply(call) : real.get();
+        answers.add(new Answered(call, result, Duration.ofNanos(System.nanoTime() - sent)));
         afterwards.stream().filter(a -> a.when().test(call)).forEach(a -> a.action().accept(call));
         return result;
     }

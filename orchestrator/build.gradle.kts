@@ -19,4 +19,7 @@ dependencies {
     // PSP A and PSP B run in the test JVM, from the simulator's plain jar.
     testImplementation(project(":psp-simulator"))
     testImplementation(libs.spring.boot.starter.test)
+    // The gate evidence (#105): a jqwik property test that checks the ledger's invariants.
+    testImplementation(libs.jqwik)
+    testImplementation(testFixtures(project(":ledger")))
 }

@@ -1,5 +1,6 @@
 package plumb.orchestrator;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.EnumSet;
@@ -36,6 +37,11 @@ import plumb.ledger.Refund;
  * pending</i>, <i>refund succeeded</i> and <i>refund failed</i>, applied to the refund the fact
  * names, under its payment's row lock. Other fact types, and facts for an attempt or a refund
  * Plumb has no record of, are left unhandled: neither applied nor raised, and logged.
+ *
+ * <p>A fact that comes ahead of the one before it, while that one is lost or late, is applied with
+ * the one it implies, not raised: an ACH <i>debit succeeded</i> or <i>debit failed</i> while the
+ * submit's outcome is unknown, and a card's <i>expired</i> before its <i>authorized</i> has been
+ * applied (#105), which records the authorization and then its expiry.
  *
  * <p>Two refund facts raise a reconciliation break and still apply, since each records what the
  * money did (design doc section 6): a refund that fails after it succeeded moves to <i>failed</i>
@@ -205,6 +211,12 @@ class PspFacts {
                     payments.transition(attempt, State.EXPIRED);
                     return Outcome.APPLIED;
                 }
+                if (AUTHORIZES_FROM.contains(attempt.state())) {
+                    // The authorization's own fact is late or lost (its outcome unknown, say), and
+                    // the PSP has let the authorization lapse already: the expiry implies it.
+                    authorizedThenExpired(payment, attempt, fact);
+                    return Outcome.APPLIED;
+                }
                 return ignoreOrRaise(payment, attempt, fact, State.EXPIRED);
             }
             case PspFact.DEBIT_PROCESSING -> {
@@ -261,16 +273,30 @@ class PspFacts {
      * holds its capture until an analyst decides.
      */
     private void authorized(Payments.Payment payment, Payments.Attempt attempt, PspFact fact) {
+        authorized(payment, attempt, fact, fact.occurredAt().plus(properties.psp(attempt.psp()).authorizationExpiry()));
+    }
+
+    /** The PSP authorized {@code fact.amount()}, and the authorization lapses at {@code expiresAt}. */
+    private void authorized(Payments.Payment payment, Payments.Attempt attempt, PspFact fact, Instant expiresAt) {
         payments.authorized(attempt, fact.pspReference(), fact.amount());
         payments.transition(attempt, attempt.goesToReview() ? State.IN_REVIEW : State.AUTHORIZED);
         Authorization authorization =
-                new Authorization(
-                        payment.id().toString(),
-                        payment.merchantId(),
-                        attempt.psp(),
-                        fact.amount(),
-                        fact.occurredAt().plus(properties.psp(attempt.psp()).authorizationExpiry()));
+                new Authorization(payment.id().toString(), payment.merchantId(), attempt.psp(), fact.amount(), expiresAt);
         payments.recordAtCommit(() -> ledger.recordAuthorization(authorization));
+    }
+
+    /**
+     * The PSP's <i>expired</i> fact while its <i>authorized</i> fact hasn't been applied: the PSP
+     * authorized the card and then let the authorization lapse. The attempt is authorized (or goes
+     * to review, as its risk outcome says) and then expires, and the ledger records the
+     * authorization's pending entry, expiring when the PSP let it lapse, for its expiry job to close.
+     * As with an ACH debit's success while its submit's outcome is unknown, a fact that comes ahead
+     * of the one before it is applied with it, not raised. The <i>authorized</i> fact, if it still
+     * comes, is then ignored.
+     */
+    private void authorizedThenExpired(Payments.Payment payment, Payments.Attempt attempt, PspFact fact) {
+        authorized(payment, attempt, fact, fact.occurredAt());
+        payments.transition(payments.attempt(attempt.id()).orElseThrow(), State.EXPIRED);
     }
 
     private void captured(Payments.Payment payment, Payments.Attempt attempt, PspFact fact) {

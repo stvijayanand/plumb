@@ -350,7 +350,7 @@ stateDiagram-v2
   capturing --> expired: PSP expired
 ```
 
-Not drawn: the PSP can also report expiry from *capture unknown*, *voiding* and *void unknown*, and a decline from *authorization unknown*.
+Not drawn: the PSP can also report expiry from *capture unknown*, *voiding* and *void unknown*, and a decline from *authorization unknown*. An *expired* fact that comes before the *authorized* fact has been applied (in *authorizing*, *awaiting step up* or *authorization unknown*: the authorize's answer and its webhook lost, and the clock past the expiry before the sweeper resolved it) implies the authorization it lapses: the attempt goes through *authorized* (or *in review*) to *expired*, and the ledger records the pending entry, expiring when the PSP let it lapse, for its expiry job to close ([#105](https://github.com/stvijayanand/plumb/issues/105)).
 
 **ACH:**
 
@@ -534,6 +534,8 @@ Decided in [Auth-path failure-mode table](https://github.com/stvijayanand/plumb/
 7. **Abandoned step-up** is ended by the PSP after 15 simulated minutes; the payment fails and the attempt counts.
 8. **Webhook intake** acks 2xx only after the inbox commit.
 9. **The sweeper resumes every stuck payment**, *created* included, re-asking the risk service with the same attempt id where no outcome is committed. A payment is stuck once it has waited on Plumb (an open attempt in *created*, a PSP call in flight, an unknown outcome) longer than the 30 s lock, on the wall clock; one it can't resolve waits another 30 s. For an unknown outcome it queries the PSP: `NoRecord` moves it back to the in-flight state and sends the call with the same key; a record means the call ran, so it resends with the same key and applies the fact in the PSP's replayed answer, which carries the original event id and `occurred_at` (the status query itself answers a state, not a fact). A call in flight is resent with the same key. No path ever uses a new PSP key. A resend the PSP rejects (a cancel refused because the debit failed, a capture of an expired authorization) would get the same stored answer forever, so it raises one reconciliation break (`resend_rejected`, naming the PSP's answer) and the sweeper stops taking the payment up until a PSP fact moves it to another state; a decline stops it the same way without a break, for automatic retries to handle.
+
+   **Not yet:** the sweeper queries the PSP only for an unknown outcome. A fact that comes only by webhook (an ACH debit's success, failure or return, an authorization's expiry, the PSP giving up on step-up, a step-up's *authorized*, an ACH refund's success) and is lost leaves the payment waiting where it is, against rows 30 and 32. The gate's property test ([#105](https://github.com/stvijayanand/plumb/issues/105)) drops, duplicates and holds webhooks only while a request runs, whose facts also come back in a PSP call's answer, until the sweeper also queries payments that have waited on such a fact too long.
 
 Steps of create payment: **T1** claim key + insert payment *created* → **risk call** → **T2** commit risk outcome + state → **PSP authorize/submit** → **T3** apply PSP result → reply.
 
