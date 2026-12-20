@@ -1,0 +1,1035 @@
+package plumb.orchestrator;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
+import net.jqwik.api.Arbitraries;
+import net.jqwik.api.Arbitrary;
+import net.jqwik.api.Combinators;
+import net.jqwik.api.ForAll;
+import net.jqwik.api.Property;
+import net.jqwik.api.Provide;
+import net.jqwik.api.RandomDistribution;
+import net.jqwik.api.ShrinkingMode;
+import net.jqwik.api.Tuple;
+import net.jqwik.api.lifecycle.AfterContainer;
+import net.jqwik.api.lifecycle.AfterProperty;
+import net.jqwik.api.lifecycle.BeforeContainer;
+import net.jqwik.api.lifecycle.BeforeProperty;
+import net.jqwik.api.statistics.Statistics;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.TestContextManager;
+import org.springframework.test.context.TestPropertySource;
+import plumb.ledger.LedgerInvariants;
+import plumb.outbox.OutboxEvent;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * Phase 2 gate evidence when the PSP misbehaves (#105): random sequences of payment API calls
+ * across three merchants and both methods (card and ACH creates, refunds, voids, cancels, analysts'
+ * review decisions, replays of earlier requests), clock advances and payers' step-up outcomes,
+ * with the risk stub scripted per payment and PSP A under chaos. Once the sequence is over, the
+ * clock advances until every payment has resolved, and then:
+ *
+ * <ul>
+ *   <li>every PSP fact was applied at most once: no attempt ever moved back to a state it had left,
+ *       or to the one it was in;
+ *   <li>each attempt's state, and each refund's, is the one PSP A holds (or PSP A has no record of
+ *       an attempt that never made a PSP call), and the amounts captured and refunded are the
+ *       PSP's;
+ *   <li>each payment has exactly the ledger entries its state implies (its authorization, capture,
+ *       void, expiry, payer ACH return and one refund for each refund the PSP said succeeded), none
+ *       twice;
+ *   <li>every request whose response was saved gets that response again when replayed, during the
+ *       sequence and at the end;
+ *   <li>the ledger's invariants (#80) hold.
+ * </ul>
+ *
+ * <p><b>Chaos.</b> Each try sets a chaos profile of its own on PSP A (psp-simulator/README.md,
+ * Chaos): timeouts after success and 5xx answers with and without effect on any call, and dropped,
+ * duplicated and held (so out of order) webhooks. Scenario tokens add webhooks duplicated and out
+ * of order for a payment's whole life, declines, failed and returned debits and an ACH refund that
+ * fails after it succeeded. Webhooks are dropped, duplicated and held only while a merchant or
+ * analyst request runs: every fact emitted then also comes back in a PSP call's answer, which a
+ * timeout or 5xx loses but the sweeper's resend with the same key gets again. The facts a clock
+ * move emits (an ACH debit's success, failure or return, an authorization's expiry, the PSP giving
+ * up on step-up) and a step-up outcome's <i>authorized</i> come only by webhook, and nothing
+ * queries the PSP for them yet: design doc section 11, row 30, has the sweeper do it, but it
+ * queries only unknown outcomes. Dropping them would leave the payment where it was for good.
+ *
+ * <p><b>Statistics.</b> Each try collects the states every card and ACH attempt and payment went
+ * through (from its {@code payments} events) and the chaos faults that fired: a PSP call that timed
+ * out (an unknown outcome after the PSP timeout), a webhook PSP A dropped or held, and a webhook
+ * the orchestrator received twice or after a later fact of the same attempt. The run fails if any
+ * state of either transition table, or any of those faults, was never reached.
+ *
+ * <p>A broken apply-PSP-fact fails it: one that applies a duplicate fact again, instead of ignoring
+ * it, moves an attempt back to a state it had left, even where the capture worker's resend then
+ * brings the payment back to where the PSP holds it. (Checked by hand when the test was written
+ * (#105): with {@code PspFacts} transitioning to the implied state instead of ignoring the fact, a
+ * card ended <i>capturing</i> while PSP A held it <i>voided</i>.)
+ *
+ * <p>Every attempt is pinned to PSP A, so it alone is under chaos and checked; PSP B, the other
+ * simulator, takes only the clock's pushes until PSP routing comes.
+ *
+ * <p>jqwik runs outside Spring's test support, so the class drives Spring's {@link
+ * TestContextManager} itself. Its application context is its own, closed after the class, like
+ * {@link SweeperTest}'s, and for the same reasons: a 2 s idempotency lock and a 1 s PSP timeout, so
+ * the sweeper resolves an unknown outcome in seconds. Each try takes seconds of wall-clock time, so
+ * a failing sequence is reported as it was generated, not shrunk.
+ */
+@DirtiesContext
+@TestPropertySource(
+        properties = {
+            "plumb.orchestrator.idempotency.lock-duration=2s",
+            "plumb.orchestrator.psp-timeout=1s",
+            "plumb.orchestrator.sweeper.interval=100ms",
+            // A risk decision that never comes is part of the plan: it must not open the breaker.
+            "plumb.orchestrator.risk.circuit-breaker.failure-threshold=1000000"
+        })
+class RandomApiSequencesTest extends OrchestratorTestBase {
+
+    private static final TestContextManager SPRING = new TestContextManager(RandomApiSequencesTest.class);
+
+    /** The states of design doc section 6's card table that a sequence can reach. */
+    static final Set<String> CARD_STATES =
+            Set.of(
+                    "created",
+                    "declined",
+                    "authorizing",
+                    "authorization_unknown",
+                    "awaiting_step_up",
+                    "authorized",
+                    "in_review",
+                    "capturing",
+                    "capture_unknown",
+                    "captured",
+                    "voiding",
+                    "void_unknown",
+                    "voided",
+                    "expired",
+                    "failed",
+                    "retry_scheduled");
+
+    /** The states of design doc section 6's ACH table. */
+    static final Set<String> ACH_STATES =
+            Set.of(
+                    "created",
+                    "declined",
+                    "in_review",
+                    "submitting",
+                    "submit_unknown",
+                    "processing",
+                    "succeeded",
+                    "canceling",
+                    "cancel_unknown",
+                    "canceled",
+                    "failed",
+                    "retry_scheduled",
+                    "returned");
+
+    static final Set<String> CHAOS_FAULTS =
+            Set.of("timeout after success", "dropped", "duplicated", "held", "out of order");
+
+    /** Each in-flight state's unknown-outcome twin. */
+    static final Map<String, String> UNKNOWN_TWINS =
+            Map.of(
+                    "authorizing", "authorization_unknown",
+                    "capturing", "capture_unknown",
+                    "voiding", "void_unknown",
+                    "submitting", "submit_unknown",
+                    "canceling", "cancel_unknown");
+
+    /** A payment's states that wait on nothing: once every payment is in one, the sequence has resolved. */
+    static final Set<String> RESOLVED =
+            Set.of("captured", "voided", "expired", "declined", "failed", "canceled", "succeeded", "returned");
+
+    /** A refund's states that wait on nothing. */
+    static final Set<String> REFUND_RESOLVED = Set.of("succeeded", "failed");
+
+    static final List<Tuple.Tuple2<Integer, String>> CARD_TOKENS =
+            List.of(
+                    Tuple.of(8, "card_ok"),
+                    Tuple.of(2, "card_soft_decline"),
+                    Tuple.of(1, "card_hard_decline"),
+                    Tuple.of(2, "card_duplicate_webhooks"),
+                    Tuple.of(2, "card_out_of_order_webhooks"));
+
+    static final List<Tuple.Tuple2<Integer, String>> BANK_TOKENS =
+            List.of(
+                    Tuple.of(6, "bank_ok"),
+                    Tuple.of(1, "bank_duplicate_webhooks"),
+                    Tuple.of(1, "bank_out_of_order_webhooks"),
+                    Tuple.of(5, "bank_debit_failed_r01"),
+                    Tuple.of(1, "bank_debit_failed_r02"),
+                    Tuple.of(1, "bank_returned_r01"),
+                    Tuple.of(1, "bank_returned_r10"),
+                    Tuple.of(1, "bank_refund_failed_after_success"));
+
+    /** An empty decision: the risk service answers nothing, and the fallback policy applies. */
+    static final List<Tuple.Tuple2<Integer, Optional<RiskDecision>>> RISK_DECISIONS =
+            List.of(
+                    Tuple.of(6, Optional.of(RiskDecision.APPROVE)),
+                    Tuple.of(2, Optional.of(RiskDecision.STEP_UP)),
+                    Tuple.of(4, Optional.of(RiskDecision.REVIEW)),
+                    Tuple.of(1, Optional.of(RiskDecision.DECLINE)),
+                    Tuple.of(1, Optional.empty()));
+
+    /** How far a clock advance moves: past step-up give-up, ACH processing, retries, expiry. */
+    static final List<Tuple.Tuple2<Integer, String>> ADVANCES =
+            List.of(
+                    Tuple.of(2, "PT5M"),
+                    Tuple.of(2, "PT20M"),
+                    Tuple.of(2, "PT6H"),
+                    Tuple.of(4, "P1D"),
+                    Tuple.of(2, "P2D"),
+                    Tuple.of(1, "P3D"),
+                    Tuple.of(2, "P8D"));
+
+    @Autowired JdbcClient jdbc;
+
+    @BeforeContainer
+    static void startTheClass() throws Exception {
+        SPRING.beforeTestClass();
+    }
+
+    @BeforeProperty
+    void injectSpring() throws Exception {
+        SPRING.prepareTestInstance(this);
+        receiveWebhooks();
+    }
+
+    @AfterProperty
+    void calmPspA() {
+        Simulators.PSP_A.admin().clearChaos();
+        clearPspFaults();
+    }
+
+    /** Closes the class's own application context ({@code @DirtiesContext}). */
+    @AfterContainer
+    static void finishTheClass() throws Exception {
+        SPRING.afterTestClass();
+    }
+
+    @Property(tries = 20, shrinking = ShrinkingMode.OFF)
+    void everyPaymentEndsAsThePspHoldsItWithItsLedgerEntriesOnce(
+            @ForAll("chaosProfiles") ChaosProfile chaos, @ForAll("sequences") List<Step> steps) {
+        LedgerInvariants invariants = new LedgerInvariants(jdbc);
+        LedgerInvariants.Snapshot before = invariants.snapshot();
+        Sequence sequence = new Sequence(chaos);
+        try {
+            for (Step step : steps) {
+                sequence.take(step);
+            }
+            sequence.resolve();
+        } finally {
+            Simulators.PSP_A.admin().clearChaos();
+        }
+
+        sequence.assertEveryPaymentIsAsThePspHoldsIt();
+        sequence.assertEveryAttemptOnlyMovesOn();
+        sequence.assertEachPaymentHasTheLedgerEntriesItsStateImplies();
+        sequence.assertEverySavedResponseReplays();
+        invariants.assertAlwaysHold(before);
+        sequence.collectStatistics();
+        checkCoverage();
+    }
+
+    /** Fails the run unless every state of both tables and every chaos fault was reached. */
+    private static void checkCoverage() {
+        Statistics.label("card states")
+                .coverage(coverage -> CARD_STATES.forEach(s -> coverage.check(s).count(c -> c > 0)));
+        Statistics.label("ach states")
+                .coverage(coverage -> ACH_STATES.forEach(s -> coverage.check(s).count(c -> c > 0)));
+        Statistics.label("chaos faults")
+                .coverage(coverage -> CHAOS_FAULTS.forEach(f -> coverage.check(f).count(c -> c > 0)));
+    }
+
+    @Provide
+    Arbitrary<List<Step>> sequences() {
+        Arbitrary<Kind> kinds =
+                Arbitraries.frequency(
+                        List.of(
+                                Tuple.of(6, Kind.CREATE_CARD),
+                                Tuple.of(5, Kind.CREATE_ACH),
+                                Tuple.of(3, Kind.REFUND),
+                                Tuple.of(5, Kind.VOID),
+                                Tuple.of(5, Kind.CANCEL),
+                                Tuple.of(2, Kind.REVIEW),
+                                Tuple.of(2, Kind.STEP_UP),
+                                Tuple.of(3, Kind.REPLAY),
+                                Tuple.of(3, Kind.ADVANCE_CLOCK)));
+        // Uniform, with no edge cases: a choice picks by its remainder, so jqwik's bias toward
+        // small numbers would favour the first option of every list.
+        Arbitrary<Integer> choices =
+                Arbitraries.integers()
+                        .between(0, 1_000_000)
+                        .withDistribution(RandomDistribution.uniform())
+                        .withoutEdgeCases();
+        return Combinators.combine(kinds, choices, choices, choices, choices)
+                .as(Step::new)
+                .list()
+                .ofMinSize(15)
+                .ofMaxSize(35);
+    }
+
+    @Provide
+    Arbitrary<ChaosProfile> chaosProfiles() {
+        return Combinators.combine(
+                        Arbitraries.longs().between(1, Long.MAX_VALUE),
+                        Arbitraries.of(0.25, 0.35),
+                        Arbitraries.of(0.05, 0.1),
+                        Arbitraries.of(0.05, 0.1),
+                        Arbitraries.of(0.0, 0.2, 0.4),
+                        Arbitraries.of(0.0, 0.2),
+                        Arbitraries.of(0.1, 0.3))
+                .as(ChaosProfile::new);
+    }
+
+    enum Kind {
+        CREATE_CARD,
+        CREATE_ACH,
+        REFUND,
+        VOID,
+        CANCEL,
+        REVIEW,
+        STEP_UP,
+        REPLAY,
+        ADVANCE_CLOCK
+    }
+
+    /**
+     * What happens next, and four free choices the sequence reads it with: which merchant or
+     * payment, which token, risk decision or amount. A step that finds nothing to act on (a void
+     * with no card to void) is skipped.
+     */
+    record Step(Kind kind, int a, int b, int c, int d) {}
+
+    /**
+     * A try's chaos on PSP A: call faults all along, and webhook faults only while a merchant's or
+     * analyst's request runs (see the class comment).
+     */
+    record ChaosProfile(
+            long seed,
+            double timeoutAfterSuccessRate,
+            double errorWithEffectRate,
+            double errorWithoutEffectRate,
+            double dropWebhookRate,
+            double duplicateWebhookRate,
+            double outOfOrderWebhookRate) {
+
+        String json(long settingSeed, boolean webhookFaults) {
+            return """
+                    {"seed":%d,"timeoutAfterSuccessRate":%s,"errorWithEffectRate":%s,\
+                    "errorWithoutEffectRate":%s,"dropWebhookRate":%s,"duplicateWebhookRate":%s,\
+                    "outOfOrderWebhookRate":%s}"""
+                    .formatted(
+                            settingSeed,
+                            timeoutAfterSuccessRate,
+                            errorWithEffectRate,
+                            errorWithoutEffectRate,
+                            webhookFaults ? dropWebhookRate : 0,
+                            webhookFaults ? duplicateWebhookRate : 0,
+                            webhookFaults ? outOfOrderWebhookRate : 0);
+        }
+    }
+
+    /**
+     * What happens to a payment still open when the sequence is over: an analyst approves or
+     * declines it if it is in review; the merchant voids a card in review, or cancels an ACH debit
+     * processing or any payment waiting to retry; or it is left, so a card in review expires.
+     */
+    enum FollowUp {
+        APPROVE,
+        DECLINE,
+        VOID_OR_CANCEL,
+        LEAVE
+    }
+
+    /** A request a merchant or analyst sent, and what it got back. */
+    record Sent(String path, Map<String, String> headers, String body, Http.Response response) {}
+
+    /** A payment the sequence created, as far as choosing the next step needs. */
+    static final class Payment {
+        final String id;
+        final Merchant merchant;
+        final String method;
+        /** What the merchant or analyst does about it once the sequence is over, if it still can. */
+        final FollowUp followUp;
+        final List<String> refundIds = new ArrayList<>();
+
+        Payment(String id, Merchant merchant, String method, FollowUp followUp) {
+            this.id = id;
+            this.merchant = merchant;
+            this.method = method;
+            this.followUp = followUp;
+        }
+    }
+
+    /** One try: its merchants, the payments and requests it made, and its chaos. */
+    private final class Sequence {
+
+        final List<Merchant> merchants = new ArrayList<>();
+        final List<Payment> payments = new ArrayList<>();
+        final List<Sent> sent = new ArrayList<>();
+        /** The first risk decision of each payment, by merchant and amount, which are unique in a try. */
+        final Map<String, Optional<RiskDecision>> planned = new ConcurrentHashMap<>();
+        /** The payments the risk stub has been asked about: later attempts are approved. */
+        final Set<UUID> scored = ConcurrentHashMap.newKeySet();
+        /** Every webhook delivery state PSP A was seen to give the try's facts. */
+        final Set<String> deliveryStates = new HashSet<>();
+        final ChaosProfile chaos;
+        Boolean webhookFaults;
+        /** How many times the try has set PSP A's chaos: each setting gets a seed of its own. */
+        long chaosSettings;
+        /** How many payments the try has asked to create: it makes each amount unique. */
+        int creates;
+
+        Sequence(ChaosProfile chaos) {
+            this.chaos = chaos;
+            for (String tier : List.of("new", "established", "new")) {
+                Merchant merchant = newMerchant(tier);
+                risk.script(merchant.id(), this::decide);
+                merchants.add(merchant);
+            }
+        }
+
+        Optional<RiskDecision> decide(RiskClient.RiskRequest request) {
+            if (!scored.add(request.paymentId())) {
+                return Optional.of(RiskDecision.APPROVE);
+            }
+            return planned.getOrDefault(
+                    request.merchantId() + ":" + request.amount(), Optional.of(RiskDecision.APPROVE));
+        }
+
+        void take(Step step) {
+            switch (step.kind()) {
+                case CREATE_CARD -> create(step, "card", pickWeighted(CARD_TOKENS, step.b()), 1 + step.d() % 3_000);
+                case CREATE_ACH ->
+                        create(
+                                step,
+                                "ach",
+                                pickWeighted(BANK_TOKENS, step.b()),
+                                // Over the fallback policy's $5,000 cap a third of the time.
+                                step.d() % 3 == 0 ? 5_001 + step.d() % 2_000 : 1 + step.d() % 5_000);
+                case REFUND -> refund(step);
+                case VOID -> command(step, "void", p -> p.method.equals("card") && inState(p, "authorized", "in_review"));
+                case CANCEL ->
+                        command(
+                                step,
+                                "cancel",
+                                p -> (p.method.equals("ach") && inState(p, "processing")) || inState(p, "retry_scheduled"));
+                case REVIEW -> review(step);
+                case STEP_UP -> stepUp(step);
+                case REPLAY -> replay(step);
+                case ADVANCE_CLOCK -> advance(pickWeighted(ADVANCES, step.a()));
+            }
+        }
+
+        /**
+         * Creates a payment. One in ten is a void or cancel whose request the PSP loses: a card held
+         * for review and voided at once, or an ACH debit canceled at once, under a token that makes
+         * that call's first try a 500 with no effect, so the payment waits in <i>void unknown</i> or
+         * <i>cancel unknown</i> for the sweeper. (Under a timeout after success, the fact's webhook
+         * usually arrives before the timeout, so those states would be rare.) Another one card in
+         * ten is held for review and left there to expire.
+         */
+        private void create(Step step, String method, String token, int dollars) {
+            int scenario = step.d() / 31 % 10;
+            boolean lostCommand = scenario == 0;
+            boolean leftToExpire = scenario == 1 && method.equals("card");
+            if (lostCommand) {
+                token = method.equals("card") ? "card_5xx_without_effect_on_void" : "bank_5xx_without_effect_on_cancel";
+            } else if (leftToExpire) {
+                token = "card_ok";
+            }
+            webhookFaults(true);
+            Merchant merchant = pick(merchants, step.a());
+            // Unique in the try, so the risk stub can tell the payment by it.
+            long amount = dollars * 100L + ++creates % 100;
+            planned.put(
+                    merchant.id() + ":" + amount,
+                    lostCommand && method.equals("card") || leftToExpire
+                            ? Optional.of(RiskDecision.REVIEW)
+                            : lostCommand ? Optional.of(RiskDecision.APPROVE) : pickWeighted(RISK_DECISIONS, step.c()));
+            String body =
+                    """
+                    {"amount":%d,"method":"%s","pspToken":"%s","invoiceReference":"inv-%s"}"""
+                            .formatted(amount, method, token, UUID.randomUUID());
+            Http.Response response = send("/payments", merchant.auth(UUID.randomUUID().toString()), body);
+            String id = text(response.body().path("id")).orElse(text(response.body().path("paymentId")).orElse(null));
+            if (id == null) {
+                return;
+            }
+            Payment payment =
+                    new Payment(
+                            id,
+                            merchant,
+                            method,
+                            leftToExpire ? FollowUp.LEAVE : FollowUp.values()[step.d() / 7 % FollowUp.values().length]);
+            payments.add(payment);
+            if (lostCommand) {
+                Statistics.label("cases").collect(method + (method.equals("card") ? " void lost" : " cancel lost"));
+                sendCommand(payment, method.equals("card") ? "void" : "cancel");
+            } else if (leftToExpire) {
+                Statistics.label("cases").collect("card left in review");
+            }
+        }
+
+        private void refund(Step step) {
+            List<Payment> refundable = candidates(p -> inState(p, "captured", "succeeded"));
+            if (refundable.isEmpty()) {
+                return;
+            }
+            webhookFaults(true);
+            Payment payment = pick(refundable, step.a());
+            JsonNode current = getPayment(payment.merchant, payment.id).body();
+            long left = current.path("amounts").path("captured").asLong() - current.path("amounts").path("refunded").asLong();
+            if (left <= 0) {
+                return;
+            }
+            // ACH refunds are full only: a partial one is refused, and that is saved too.
+            long amount = step.b() % 3 == 0 ? 1 + step.c() % left : left;
+            Http.Response response =
+                    send(
+                            "/payments/" + payment.id + "/refunds",
+                            payment.merchant.auth(UUID.randomUUID().toString()),
+                            "{\"amount\":%d}".formatted(amount));
+            String refundId = text(response.body().path("id")).orElse(null);
+            if (refundId != null && !payment.refundIds.contains(refundId)) {
+                payment.refundIds.add(refundId);
+            }
+        }
+
+        /** A void or cancel of a payment it fits, or now and then of any payment: refused, and saved. */
+        private void command(Step step, String command, Predicate<Payment> fits) {
+            List<Payment> targets = step.d() % 6 == 0 ? payments : candidates(fits);
+            if (targets.isEmpty()) {
+                return;
+            }
+            webhookFaults(true);
+            Payment payment = pick(targets, step.a());
+            sendCommand(payment, command);
+        }
+
+        private void review(Step step) {
+            List<Payment> inReview = candidates(p -> inState(p, "in_review"));
+            if (inReview.isEmpty()) {
+                return;
+            }
+            webhookFaults(true);
+            decideReview(pick(inReview, step.a()), step.b() % 2 == 0 ? "approve" : "decline");
+        }
+
+        private void decideReview(Payment payment, String decision) {
+            send(
+                    "/admin/payments/" + payment.id + "/review-decision",
+                    Map.of("Idempotency-Key", UUID.randomUUID().toString()),
+                    "{\"decision\":\"%s\"}".formatted(decision));
+        }
+
+        private void stepUp(Step step) {
+            List<String> waiting = new ArrayList<>();
+            for (Payment payment : payments) {
+                JsonNode attempts = getPayment(payment.merchant, payment.id).at("attempts");
+                JsonNode last = attempts.get(attempts.size() - 1);
+                if (last != null && last.path("state").asString().equals("awaiting_step_up")) {
+                    waiting.add(last.path("id").asString());
+                }
+            }
+            if (waiting.isEmpty()) {
+                return;
+            }
+            webhookFaults(false);
+            Simulators.PSP_A.admin().stepUp(pick(waiting, step.a()), step.b() % 3 == 0 ? "failed" : "passed");
+        }
+
+        private void replay(Step step) {
+            if (sent.isEmpty()) {
+                return;
+            }
+            webhookFaults(true);
+            int index = step.a() % sent.size();
+            Sent original = sent.get(index);
+            Http.Response again = http().post(original.path(), original.headers(), original.body());
+            if (saved(original.response())) {
+                assertReplayed(original, again);
+            } else {
+                // Nothing was saved, so the request ran again: what it got now is what it got.
+                sent.set(index, new Sent(original.path(), original.headers(), original.body(), again));
+                Statistics.label("replays").collect("not saved: ran again");
+            }
+        }
+
+        private void followUp(Payment payment) {
+            String state = getPayment(payment.merchant, payment.id).string("state");
+            webhookFaults(true);
+            switch (payment.followUp) {
+                case APPROVE, DECLINE -> {
+                    if (state.equals("in_review")) {
+                        decideReview(payment, payment.followUp == FollowUp.APPROVE ? "approve" : "decline");
+                    }
+                }
+                case VOID_OR_CANCEL -> {
+                    if (state.equals("in_review") && payment.method.equals("card")) {
+                        sendCommand(payment, "void");
+                    } else if (state.equals("processing") || state.equals("retry_scheduled")) {
+                        sendCommand(payment, "cancel");
+                    }
+                }
+                case LEAVE -> {
+                    // A card in review expires; anything else resolves on its own.
+                }
+            }
+        }
+
+        private void advance(String by) {
+            webhookFaults(false);
+            Http.Response advanced = advanceClock(by);
+            assertThat(advanced.status()).as(advanced.text()).isEqualTo(200);
+        }
+
+        /**
+         * Advances the clock until every payment has resolved. First each payment's follow-up, then
+         * past every card authorization's expiry, so a card left in review expires; then three days
+         * at a time, approving or declining each payment still in review, until two looks a clock
+         * advance apart find every payment and refund resolved and unchanged.
+         */
+        void resolve() {
+            for (Payment payment : payments) {
+                followUp(payment);
+            }
+            advance("P8D");
+            long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
+            Map<String, String> previous = Map.of();
+            while (true) {
+                for (Payment payment : candidates(p -> inState(p, "in_review"))) {
+                    webhookFaults(true);
+                    decideReview(payment, payment.followUp == FollowUp.DECLINE ? "decline" : "approve");
+                }
+                awaitNoPspCallOutstanding();
+                Map<String, String> now = look();
+                if (now.equals(previous) && now.values().stream().allMatch(RandomApiSequencesTest::resolved)) {
+                    return;
+                }
+                if (System.nanoTime() > deadline) {
+                    throw new AssertionError("payments still in flight:\n" + describeUnresolved(now));
+                }
+                previous = now;
+                advance("P3D");
+            }
+        }
+
+        private String describeUnresolved(Map<String, String> looks) {
+            StringBuilder unresolved = new StringBuilder();
+            for (Payment payment : payments) {
+                if (!resolved(looks.get(payment.id))) {
+                    unresolved.append(describe(payment)).append('\n');
+                }
+            }
+            return unresolved.toString();
+        }
+
+        /**
+         * Everything about a payment a failure needs: its state and attempts here, and for each
+         * attempt PSP A's record, the facts PSP A emitted with their delivery, what the inbox did
+         * with each and the PSP calls the orchestrator made, with their answers.
+         */
+        String describe(Payment payment) {
+            StringBuilder about = new StringBuilder();
+            Http.Response current = getPayment(payment.merchant, payment.id);
+            about.append("payment ").append(payment.id).append(' ').append(current.text()).append('\n');
+            for (JsonNode attempt : current.at("attempts")) {
+                String attemptId = attempt.path("id").asString();
+                about.append("  PSP A: ").append(pspPayment(attemptId).text()).append('\n');
+                Map<String, String> deliveries = Simulators.PSP_A.admin().deliveries(attemptId);
+                for (JsonNode fact : Simulators.PSP_A.admin().facts(attemptId)) {
+                    String eventId = fact.path("eventId").asString();
+                    about.append("  fact ").append(eventId).append(' ').append(fact.path("type").asString())
+                            .append(" at ").append(fact.path("occurredAt").asString())
+                            .append(", ").append(deliveries.get(eventId)).append('\n');
+                }
+                inbox(attemptId).forEach(f -> about.append("  inbox ").append(f).append('\n'));
+                pspCalls.answers(attemptId)
+                        .forEach(a -> about.append("  call ").append(a.call().operation()).append(" -> ")
+                                .append(a.result()).append(" in ").append(a.took().toMillis()).append(" ms\n"));
+            }
+            for (String refundId : payment.refundIds) {
+                about.append("  refund ").append(getRefund(payment.merchant, payment.id, refundId).text())
+                        .append(" PSP A: ").append(pspRefund(refundId).text())
+                        .append('\n');
+            }
+            paymentEvents(payment.id).stream()
+                    .filter(e -> e.type().equals("break.raised"))
+                    .forEach(e -> about.append("  break ").append(e.payload()).append('\n'));
+            return about.toString();
+        }
+
+        /** Waits, for up to 15 s, until no PSP call is in flight or of unknown outcome: the sweeper's work. */
+        private void awaitNoPspCallOutstanding() {
+            long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+            while (look().values().stream().anyMatch(s -> s.matches(".*(ing|_unknown|requested).*"))
+                    && System.nanoTime() < deadline) {
+                sleep(200);
+            }
+        }
+
+        /** Every payment's state, and every attempt's and refund's, by payment. */
+        private Map<String, String> look() {
+            Map<String, String> states = new LinkedHashMap<>();
+            for (Payment payment : payments) {
+                JsonNode current = getPayment(payment.merchant, payment.id).body();
+                StringBuilder state = new StringBuilder(current.path("state").asString());
+                current.path("attempts").forEach(a -> state.append(" attempt:").append(a.path("state").asString()));
+                for (String refundId : payment.refundIds) {
+                    state.append(" refund:")
+                            .append(getRefund(payment.merchant, payment.id, refundId).string("state"));
+                }
+                states.put(payment.id, state.toString());
+            }
+            return states;
+        }
+
+        // ---- What must hold. ----
+
+        /**
+         * Each attempt is in the state PSP A holds it in, or PSP A has no record of it if no call
+         * reached it (a risk decline, an attempt closed uncounted); each refund too; and the
+         * payment's amounts captured and refunded are PSP A's.
+         */
+        void assertEveryPaymentIsAsThePspHoldsIt() {
+            for (Payment payment : payments) {
+                JsonNode current = getPayment(payment.merchant, payment.id).body();
+                long captured = 0;
+                long refunded = 0;
+                for (JsonNode attempt : current.path("attempts")) {
+                    String attemptId = attempt.path("id").asString();
+                    String state = attempt.path("state").asString();
+                    Http.Response held = pspPayment(attemptId);
+                    String as = "payment %s attempt %s, %s here: %s".formatted(payment.id, attemptId, state, held.text());
+                    if (!reachedThePsp(payment, attemptId)) {
+                        assertThat(held.status()).as(as).isEqualTo(404);
+                        continue;
+                    }
+                    assertThat(held.status()).as(as).isEqualTo(200);
+                    String pspState = held.string("payment", "state");
+                    if (payment.method.equals("card") && state.equals("failed")) {
+                        // Declined by the PSP, or the payer failed step-up.
+                        assertThat(pspState).as(as).isIn("declined", "failed");
+                    } else {
+                        assertThat(pspState).as(as).isEqualTo(state);
+                    }
+                    long pspCaptured =
+                            payment.method.equals("card")
+                                    ? held.number("payment", "capturedAmount")
+                                    : Set.of("succeeded", "returned").contains(pspState) ? held.number("payment", "amount") : 0;
+                    assertThat(attempt.path("amounts").path("captured").asLong()).as(as).isEqualTo(pspCaptured);
+                    captured += pspCaptured;
+                    refunded += held.number("payment", "refundedAmount");
+                }
+                assertThat(current.path("amounts").path("captured").asLong()).as("payment %s captured", payment.id).isEqualTo(captured);
+                assertThat(current.path("amounts").path("refunded").asLong()).as("payment %s refunded", payment.id).isEqualTo(refunded);
+                for (String refundId : payment.refundIds) {
+                    Http.Response held = pspRefund(refundId);
+                    assertThat(getRefund(payment.merchant, payment.id, refundId).string("state"))
+                            .as("refund %s: %s", refundId, held.text())
+                            .isEqualTo(held.string("refund", "state"));
+                }
+            }
+        }
+
+        /**
+         * Every PSP fact was applied at most once: each attempt's {@code attempt.updated} events
+         * only move it on, never to the state it was in, and never back to a state it had left,
+         * but for the loops the transition tables have: an in-flight state again from its
+         * unknown-outcome twin (no record, or a resend), and <i>processing</i> and <i>canceling</i>
+         * again around a cancel that came too late. A duplicate or out-of-order fact applied again
+         * shows here even when the payment ends where it should.
+         */
+        void assertEveryAttemptOnlyMovesOn() {
+            for (Payment payment : payments) {
+                Map<String, List<String>> paths = new LinkedHashMap<>();
+                for (OutboxEvent event : paymentEvents(payment.id)) {
+                    if (event.type().equals("attempt.updated")) {
+                        paths.computeIfAbsent(event.payload().path("attempt_id").asString(), a -> new ArrayList<>())
+                                .add(event.payload().path("state").asString());
+                    }
+                }
+                paths.forEach(
+                        (attemptId, path) -> {
+                            for (int i = 1; i < path.size(); i++) {
+                                String from = path.get(i - 1);
+                                String to = path.get(i);
+                                boolean loop =
+                                        from.equals(UNKNOWN_TWINS.get(to))
+                                                || to.equals("processing") && from.startsWith("cancel")
+                                                || to.equals("canceling") && from.equals("processing");
+                                assertThat(!to.equals(from) && (loop || !path.subList(0, i).contains(to)))
+                                        .as("attempt %s of %s moved %s -> %s; its path: %s\n%s",
+                                                attemptId, payment.id, from, to, path, describe(payment))
+                                        .isTrue();
+                            }
+                        });
+            }
+        }
+
+        /**
+         * Whether the attempt ever made a PSP call: not one that a risk decline or an uncounted
+         * close ended first, nor an ACH payment an analyst declined before it was submitted.
+         */
+        private boolean reachedThePsp(Payment payment, String attemptId) {
+            return paymentEvents(payment.id).stream()
+                    .filter(e -> e.type().equals("attempt.updated"))
+                    .map(OutboxEvent::payload)
+                    .filter(p -> p.path("attempt_id").asString().equals(attemptId))
+                    .anyMatch(p -> Set.of("authorizing", "submitting").contains(p.path("state").asString()));
+        }
+
+        /**
+         * Each merchant's ledger entries, by business key, are exactly those its payments' states
+         * imply, each once: a card's authorization, closed once, by its capture, its void or the
+         * ledger's expiry job; a card's capture; an ACH debit's capture and its payer ACH return;
+         * and a refund for each refund the PSP said succeeded, even one that failed after.
+         *
+         * <p>A capture or void applied only after the clock passed the authorization's expiry and
+         * grace period (its outcome was unknown, and the sweeper resolved it after an advance) finds
+         * the pending entry already closed by the expiry job: the capture posts as a late capture,
+         * closing nothing, and the void posts nothing.
+         */
+        void assertEachPaymentHasTheLedgerEntriesItsStateImplies() {
+            for (Merchant merchant : merchants) {
+                Map<String, JsonNode> posted = new LinkedHashMap<>();
+                List<String> keys = new ArrayList<>();
+                for (OutboxEvent event : ledgerEvents(merchant.id())) {
+                    keys.add(event.payload().path("business_key").asString());
+                    posted.put(event.payload().path("business_key").asString(), event.payload());
+                }
+                List<String> expected = new ArrayList<>();
+                for (Payment payment : payments) {
+                    if (payment.merchant.equals(merchant)) {
+                        expected.addAll(expectedEntries(payment, posted));
+                    }
+                }
+                assertThat(keys).as("merchant %s's ledger entries", merchant.id()).doesNotHaveDuplicates();
+                assertThat(keys).as("merchant %s's ledger entries", merchant.id()).containsExactlyInAnyOrderElementsOf(expected);
+            }
+        }
+
+        private List<String> expectedEntries(Payment payment, Map<String, JsonNode> posted) {
+            String state = getPayment(payment.merchant, payment.id).string("state");
+            String key = "payment:" + payment.id + ":";
+            boolean lateCapture =
+                    payment.method.equals("card")
+                            && Optional.ofNullable(posted.get(key + "capture"))
+                                    .map(capture -> capture.path("closed_pending_entry").isNull())
+                                    .orElse(false);
+            if (lateCapture) {
+                Statistics.label("cases").collect("late capture");
+            }
+            String voidOrExpiry = posted.containsKey(key + "void") ? key + "void" : key + "expiry";
+            List<String> entries =
+                    new ArrayList<>(
+                            switch (state) {
+                                case "captured" ->
+                                        lateCapture
+                                                ? List.of(key + "authorization", key + "expiry", key + "capture")
+                                                : List.of(key + "authorization", key + "capture");
+                                case "voided" -> List.of(key + "authorization", voidOrExpiry);
+                                case "expired" -> List.of(key + "authorization", key + "expiry");
+                                case "succeeded" -> List.of(key + "capture");
+                                case "returned" -> List.of(key + "capture", key + "ach-return");
+                                default -> List.<String>of();
+                            });
+            Set<String> succeeded = new HashSet<>();
+            JsonNode attempts = getPayment(payment.merchant, payment.id).at("attempts");
+            for (JsonNode attempt : attempts) {
+                for (JsonNode fact : Simulators.PSP_A.admin().facts(attempt.path("id").asString())) {
+                    if (fact.path("type").asString().equals("refund_succeeded")) {
+                        succeeded.add(fact.path("refundId").asString());
+                    }
+                }
+            }
+            succeeded.forEach(refundId -> entries.add("refund:" + refundId));
+            return entries;
+        }
+
+        /** Every request whose response was saved gets it again: the same status and body. */
+        void assertEverySavedResponseReplays() {
+            for (Sent original : sent) {
+                if (saved(original.response())) {
+                    assertReplayed(original, http().post(original.path(), original.headers(), original.body()));
+                }
+            }
+        }
+
+        private void assertReplayed(Sent original, Http.Response again) {
+            assertThat(again.status()).as("replaying %s %s: %s", original.path(), original.body(), again.text()).isEqualTo(original.response().status());
+            assertThat(again.text()).as("replaying %s %s", original.path(), original.body()).isEqualTo(original.response().text());
+            Statistics.label("replays").collect("saved response " + original.response().status());
+        }
+
+        // ---- Statistics. ----
+
+        /** The states reached, and the chaos faults that fired (see the class comment). */
+        void collectStatistics() {
+            for (Payment payment : payments) {
+                Set<String> reached = new LinkedHashSet<>();
+                for (OutboxEvent event : paymentEvents(payment.id)) {
+                    if (event.type().equals("payment.updated") || event.type().equals("attempt.updated")) {
+                        reached.add(event.payload().path("state").asString());
+                    }
+                }
+                reached.forEach(state -> Statistics.label(payment.method + " states").collect(state));
+                for (JsonNode attempt : getPayment(payment.merchant, payment.id).at("attempts")) {
+                    collectChaos(attempt.path("id").asString());
+                }
+            }
+            noteHeldWebhooks();
+            deliveryStates.stream()
+                    .filter(s -> s.equals("dropped") || s.equals("held"))
+                    .forEach(s -> Statistics.label("chaos faults").collect(s));
+        }
+
+        private void collectChaos(String attemptId) {
+            for (PspCallLog.Answered answered : pspCalls.answers(attemptId)) {
+                if (answered.result() instanceof PspResult.Unknown
+                        && answered.took().compareTo(Duration.ofMillis(900)) >= 0) {
+                    Statistics.label("chaos faults").collect("timeout after success");
+                }
+            }
+            List<OrchestratorRelay.Delivery> deliveries = OrchestratorRelay.INSTANCE.deliveries(attemptId);
+            Set<String> seen = new HashSet<>();
+            long latest = -1;
+            for (OrchestratorRelay.Delivery delivery : deliveries) {
+                if (!seen.add(delivery.eventId())) {
+                    Statistics.label("chaos faults").collect("duplicated");
+                }
+                long number = Long.parseLong(delivery.eventId().replaceAll("\\D", ""));
+                if (number < latest) {
+                    Statistics.label("chaos faults").collect("out of order");
+                }
+                latest = Math.max(latest, number);
+            }
+        }
+
+        // ---- Helpers. ----
+
+        /** Sets PSP A's chaos with or without webhook faults, unless it is set so already. */
+        private void webhookFaults(boolean on) {
+            if (webhookFaults == null || webhookFaults != on) {
+                if (Boolean.TRUE.equals(webhookFaults)) {
+                    noteHeldWebhooks();
+                }
+                Simulators.PSP_A.admin().chaos(chaos.json(chaos.seed() + chaosSettings++, on));
+                webhookFaults = on;
+            }
+        }
+
+        /** Notes the try's facts PSP A holds back now: held ones are released by the next fact or clock move. */
+        private void noteHeldWebhooks() {
+            deliveryStates.addAll(Simulators.PSP_A.admin().deliveryStates(attemptIds()));
+        }
+
+        /** Every attempt of the try's payments. */
+        private Set<String> attemptIds() {
+            Set<String> attemptIds = new HashSet<>();
+            for (Payment payment : payments) {
+                getPayment(payment.merchant, payment.id).at("attempts").forEach(a -> attemptIds.add(a.path("id").asString()));
+            }
+            return attemptIds;
+        }
+
+        /** A merchant's void or cancel of the payment, under a new key. */
+        private void sendCommand(Payment payment, String command) {
+            send("/payments/" + payment.id + "/" + command, payment.merchant.auth(UUID.randomUUID().toString()), "{}");
+        }
+
+        private Http.Response send(String path, Map<String, String> headers, String body) {
+            Http.Response response = http().post(path, headers, body);
+            sent.add(new Sent(path, headers, body, response));
+            Statistics.label("responses").collect(path.replaceAll("[0-9a-f-]{36}", "{id}") + " " + response.status());
+            return response;
+        }
+
+        private List<Payment> candidates(Predicate<Payment> fits) {
+            return payments.stream().filter(fits).toList();
+        }
+
+        private boolean inState(Payment payment, String... states) {
+            return Set.of(states).contains(getPayment(payment.merchant, payment.id).string("state"));
+        }
+    }
+
+    static boolean resolved(String look) {
+        String[] parts = look.split(" ");
+        if (!RESOLVED.contains(parts[0])) {
+            return false;
+        }
+        for (String part : parts) {
+            if (part.startsWith("refund:") && !REFUND_RESOLVED.contains(part.substring("refund:".length()))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether the request's response was saved under its key (ADR 0007): anything but a retryable
+     * answer, a request that failed validation, another merchant's payment, or a key in use.
+     */
+    static boolean saved(Http.Response response) {
+        return response.headers().firstValue("Retry-After").isEmpty()
+                && !Set.of(400, 401, 404, 422).contains(response.status());
+    }
+
+    static Optional<String> text(JsonNode node) {
+        return node.isString() ? Optional.of(node.asString()) : Optional.empty();
+    }
+
+    static Http.Response pspPayment(String attemptId) {
+        return new Http(Simulators.PSP_A.url()).get("/v1/payments/" + attemptId);
+    }
+
+    static Http.Response pspRefund(String refundId) {
+        return new Http(Simulators.PSP_A.url()).get("/v1/refunds/" + refundId);
+    }
+
+    static <T> T pick(List<T> from, int choice) {
+        return from.get(choice % from.size());
+    }
+
+    /** One of the weighted values, by a free choice. */
+    static <T> T pickWeighted(List<Tuple.Tuple2<Integer, T>> weighted, int choice) {
+        int total = weighted.stream().mapToInt(Tuple.Tuple2::get1).sum();
+        int at = choice % total;
+        for (Tuple.Tuple2<Integer, T> value : weighted) {
+            at -= value.get1();
+            if (at < 0) {
+                return value.get2();
+            }
+        }
+        throw new IllegalStateException("unreachable");
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+}

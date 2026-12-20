@@ -2,6 +2,8 @@
 
 plugins {
     id("plumb.java-conventions")
+    // LedgerInvariants, shared with the orchestrator's gate evidence (#105).
+    `java-test-fixtures`
 }
 
 dependencies {
@@ -15,4 +17,8 @@ dependencies {
     testImplementation(project(":test-support"))
     testImplementation(libs.spring.boot.starter.test)
     testImplementation(libs.jqwik)
+
+    testFixturesImplementation(platform(libs.spring.boot.dependencies))
+    testFixturesImplementation(libs.spring.boot.starter.jdbc)
+    testFixturesImplementation(libs.spring.boot.starter.test)
 }

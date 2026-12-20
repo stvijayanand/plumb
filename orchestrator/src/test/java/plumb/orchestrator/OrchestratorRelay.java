@@ -11,7 +11,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Where PSP A and PSP B reach the orchestrator in tests: their webhooks, and their clock owner's
@@ -20,6 +24,9 @@ import java.util.concurrent.Executors;
  * forwards each request, method, path, signature and body unchanged, to the orchestrator that is
  * running now, and answers with its status and body. With none running it answers 503, and the
  * simulator retries as it would against an orchestrator that is down.
+ *
+ * <p>It notes every webhook the orchestrator acknowledged, in the order they came, so a test can
+ * see what the network did to them: a fact delivered twice, or after a later one.
  */
 final class OrchestratorRelay {
 
@@ -31,6 +38,10 @@ final class OrchestratorRelay {
                     .version(HttpClient.Version.HTTP_1_1)
                     .connectTimeout(Duration.ofSeconds(2))
                     .build();
+    /** A webhook the orchestrator acknowledged: the fact's PSP, event id and attempt. */
+    record Delivery(String psp, String eventId, String attemptId) {}
+
+    private final List<Delivery> deliveries = new CopyOnWriteArrayList<>();
     private volatile URI target;
     private volatile Duration webhookDelay = Duration.ZERO;
 
@@ -63,6 +74,11 @@ final class OrchestratorRelay {
     /** Holds each webhook this long before forwarding it, as a slow network would; zero turns it off. */
     void delayWebhooks(Duration delay) {
         webhookDelay = delay;
+    }
+
+    /** Every webhook acknowledged for the attempt, in the order they came. */
+    List<Delivery> deliveries(String attemptId) {
+        return deliveries.stream().filter(d -> d.attemptId().equals(attemptId)).toList();
     }
 
     private void forward(HttpExchange exchange) throws IOException {
@@ -103,6 +119,9 @@ final class OrchestratorRelay {
                             http.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
                     status = response.statusCode();
                     answer = response.body();
+                    if (status / 100 == 2 && exchange.getRequestURI().getPath().startsWith("/webhooks/")) {
+                        noteDelivery(body);
+                    }
                     response.headers()
                             .firstValue("Content-Type")
                             .ifPresent(type -> exchange.getResponseHeaders().set("Content-Type", type));
@@ -115,6 +134,19 @@ final class OrchestratorRelay {
             }
             exchange.sendResponseHeaders(status, answer.length == 0 ? -1 : answer.length);
             exchange.getResponseBody().write(answer);
+        }
+    }
+
+    private void noteDelivery(byte[] body) {
+        try {
+            JsonNode fact = Http.JSON.readTree(body);
+            deliveries.add(
+                    new Delivery(
+                            fact.path("psp").asString(),
+                            fact.path("eventId").asString(),
+                            fact.path("attemptId").asString()));
+        } catch (JacksonException e) {
+            // Not a fact: the orchestrator answered it all the same; nothing to note.
         }
     }
 }

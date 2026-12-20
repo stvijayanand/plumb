@@ -3,6 +3,7 @@ package plumb.orchestrator;
 import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +48,17 @@ final class SimulatorAdmin {
             }
         }
         return deliveries;
+    }
+
+    /** How the delivery of each fact of any of the attempts stands now, in fact order: one read for all. */
+    List<String> deliveryStates(Collection<String> attemptIds) {
+        List<String> states = new ArrayList<>();
+        for (JsonNode recorded : http.get("/admin/facts").body().path("facts")) {
+            if (attemptIds.contains(recorded.path("fact").path("attemptId").asString())) {
+                states.add(recorded.path("delivery").asString());
+            }
+        }
+        return states;
     }
 
     /** Sets the simulator's chaos profile (psp-simulator/README.md, Chaos). */
