@@ -42,6 +42,12 @@ class Refunds {
         }
     }
 
+    /**
+     * A refund waiting on a webhook-only PSP fact: <i>requested</i> once the PSP accepted it, or
+     * <i>succeeded</i>. Whether it is an ACH refund, the one kind that does, is in its query_due_at.
+     */
+    private static final String WAITING = "((state = 'requested' AND psp_reference IS NOT NULL) OR state = 'succeeded')";
+
     private final JdbcClient jdbc;
     private final Payments payments;
     private final WebhookWaits waits;
@@ -91,15 +97,15 @@ class Refunds {
      * it, so an ACH refund in flight now waits on its success, which comes only by webhook.
      */
     void recordPspReference(Refund refund, String pspReference) {
-        RefundState waitsIn = refund.state().inFlight() ? RefundState.REQUESTED : refund.state();
+        RefundState waitingIn = refund.state().inFlight() ? RefundState.REQUESTED : refund.state();
         jdbc.sql("UPDATE refund SET psp_reference = coalesce(psp_reference, ?), query_due_at = ? WHERE id = ?")
-                .params(pspReference, queryDueAt(refund, waitsIn), refund.id())
+                .params(pspReference, queryDueAt(refund, waitingIn), refund.id())
                 .update();
     }
 
     private OffsetDateTime queryDueAt(Refund refund, RefundState state) {
         Method method = payments.payment(refund.paymentId()).orElseThrow().method();
-        return waits.refundWaits(state, method).map(at -> at.atOffset(ZoneOffset.UTC)).orElse(null);
+        return waits.refundQueryDue(state, method).map(at -> at.atOffset(ZoneOffset.UTC)).orElse(null);
     }
 
     /**
@@ -112,10 +118,11 @@ class Refunds {
         return jdbc.sql(
                         """
                         SELECT id FROM refund
-                        WHERE ((state = 'requested' AND psp_reference IS NOT NULL) OR state = 'succeeded')
+                        WHERE %s
                           AND query_due_at <= ?
                         ORDER BY query_due_at
-                        """)
+                        """
+                                .formatted(WAITING))
                 .param(now.atOffset(ZoneOffset.UTC))
                 .query(UUID.class)
                 .list();
@@ -127,9 +134,10 @@ class Refunds {
         return jdbc.sql(
                         """
                         SELECT min(query_due_at) FROM refund
-                        WHERE ((state = 'requested' AND psp_reference IS NOT NULL) OR state = 'succeeded')
+                        WHERE %s
                           AND query_due_at > ? AND query_due_at < ?
-                        """)
+                        """
+                                .formatted(WAITING))
                 .params(after.atOffset(ZoneOffset.UTC), before.atOffset(ZoneOffset.UTC))
                 .query((row, n) -> Optional.ofNullable(row.getObject(1, OffsetDateTime.class)))
                 .single()

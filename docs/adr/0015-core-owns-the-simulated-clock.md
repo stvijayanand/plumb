@@ -24,7 +24,7 @@ ADR 0013 puts the payout scheduler, the PSP simulator and event timestamps on on
 
 **The wall clock** is operational time: everything measured in real seconds.
 - Latency budgets and deadlines on the auth path.
-- The 30 s idempotency lock, the 7-day idempotency record purge, the stuck-payment sweeper's thresholds.
+- The 30 s idempotency lock, the 7-day idempotency record purge, the stuck-payment sweeper's thresholds. These are its thresholds for a payment stuck on Plumb's next move; how long a payment or refund may wait on a PSP fact that comes only by webhook before the sweeper queries the PSP is business time, on the simulated clock, as the PSP's own timings are (a step-up's 15 minutes, an authorization's 7 days, ACH business days). *(Amended by [Sweeper recovers lost webhook-only PSP facts](https://github.com/stvijayanand/plumb/issues/119).)*
 - Retry backoff, webhook delivery backoff, signature timestamps.
 - Payer-risk velocity counters in Redis, which rely on Redis key expiry.
 

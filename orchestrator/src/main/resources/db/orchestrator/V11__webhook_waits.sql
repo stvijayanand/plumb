@@ -15,6 +15,17 @@ ALTER TABLE payment
 ALTER TABLE refund
     ADD COLUMN query_due_at timestamptz;
 
+-- A payment or refund already waiting when this runs is queried at once (at
+-- the next clock step or sweep): when it entered its state isn't recorded. A
+-- refund or card payment that waits on no such fact is queried once, and
+-- that changes nothing. On a fresh database there is no clock row yet, and
+-- nothing to backfill.
+UPDATE payment SET query_due_at = (SELECT now FROM simulated_clock)
+    WHERE state IN ('awaiting_step_up', 'authorized', 'in_review', 'processing', 'succeeded');
+
+UPDATE refund SET query_due_at = (SELECT now FROM simulated_clock)
+    WHERE (state = 'requested' AND psp_reference IS NOT NULL) OR state = 'succeeded';
+
 -- What the due job polls.
 CREATE INDEX payment_query_due ON payment (query_due_at)
     WHERE state IN ('awaiting_step_up', 'authorized', 'in_review', 'processing', 'succeeded');

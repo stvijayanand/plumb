@@ -78,8 +78,9 @@ import tools.jackson.databind.JsonNode;
  * an attempt's own state, such as <i>failed</i> under a payment waiting to retry, doesn't count
  * toward them; attempts' states are collected too, to read, unchecked) and the chaos faults that
  * fired: a PSP call that timed
- * out (an unknown outcome after the PSP timeout), a webhook PSP A dropped or held, and a webhook
- * the orchestrator received twice or after a later fact of the same attempt. The run fails if any
+ * out (an unknown outcome after the PSP timeout), a webhook PSP A dropped or held, a webhook-only
+ * fact whose webhook PSP A dropped, and a webhook the orchestrator received twice or after a later
+ * fact of the same attempt. The run fails if any
  * state of either transition table, or any of those faults, was never reached.
  *
  * <p>A broken apply-PSP-fact fails it: one that applies a duplicate fact again, instead of ignoring
@@ -150,7 +151,16 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
                     "returned");
 
     static final Set<String> CHAOS_FAULTS =
-            Set.of("timeout after success", "dropped", "duplicated", "held", "out of order");
+            Set.of("timeout after success", "dropped", "duplicated", "held", "out of order", "webhook-only fact dropped");
+
+    /**
+     * The PSP facts that come only by webhook, never in a call's answer, which only the sweeper's
+     * query can recover once dropped (#119). A step-up's <i>authorized</i> is one too, but looks
+     * like an authorize's.
+     */
+    static final Set<String> WEBHOOK_ONLY_FACTS =
+            Set.of("debit_succeeded", "debit_failed", "return", "expired", "authentication_failed",
+                    "refund_succeeded", "refund_failed");
 
     /** Each in-flight state's unknown-outcome twin. */
     static final Map<String, String> UNKNOWN_TWINS =
@@ -958,16 +968,23 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
         }
 
         private void collectChaos(String attemptId) {
+            Map<String, String> deliveries = Simulators.PSP_A.admin().deliveries(attemptId);
+            for (JsonNode fact : Simulators.PSP_A.admin().facts(attemptId)) {
+                if (WEBHOOK_ONLY_FACTS.contains(fact.path("type").asString())
+                        && "dropped".equals(deliveries.get(fact.path("eventId").asString()))) {
+                    Statistics.label("chaos faults").collect("webhook-only fact dropped");
+                    Statistics.label("webhook-only facts dropped").collect(fact.path("type").asString());
+                }
+            }
             for (PspCallLog.Answered answered : pspCalls.answers(attemptId)) {
                 if (answered.result() instanceof PspResult.Unknown
                         && answered.took().compareTo(Duration.ofMillis(900)) >= 0) {
                     Statistics.label("chaos faults").collect("timeout after success");
                 }
             }
-            List<OrchestratorRelay.Delivery> deliveries = OrchestratorRelay.INSTANCE.deliveries(attemptId);
             Set<String> seen = new HashSet<>();
             long latest = -1;
-            for (OrchestratorRelay.Delivery delivery : deliveries) {
+            for (OrchestratorRelay.Delivery delivery : OrchestratorRelay.INSTANCE.deliveries(attemptId)) {
                 if (!seen.add(delivery.eventId())) {
                     Statistics.label("chaos faults").collect("duplicated");
                 }

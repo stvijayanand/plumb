@@ -121,9 +121,7 @@ class Sweeper implements SchedulingConfigurer {
             while (!paused && sweepNext()) {
                 // Next one.
             }
-            if (!paused) {
-                queryOverdue(clock.instant());
-            }
+            queryOverdue(clock.instant());
         } catch (RuntimeException e) {
             log.error("Sweeper run failed; the next run carries on", e);
         } finally {
@@ -136,6 +134,8 @@ class Sweeper implements SchedulingConfigurer {
         paused = true;
         running.lock();
         running.unlock();
+        querying.lock();
+        querying.unlock();
     }
 
     void resume() {
@@ -173,9 +173,13 @@ class Sweeper implements SchedulingConfigurer {
      * Queries the PSP for every payment and refund that has waited on a webhook-only PSP fact
      * until {@code now} or longer on the simulated clock, and applies the facts it answers. One the
      * PSP gives no answer for stays due, for the next sweep or clock step; one it has no record of,
-     * which it should have, is asked again a recheck later.
+     * which it should have, is asked again a recheck later. Nothing is queried while the sweeper
+     * is paused.
      */
     void queryOverdue(Instant now) {
+        if (paused) {
+            return;
+        }
         querying.lock();
         try {
             for (UUID paymentId : payments.queriesDue(now)) {
@@ -208,13 +212,13 @@ class Sweeper implements SchedulingConfigurer {
         transactions.executeWithoutResult(
                 status -> {
                     if (query instanceof PspResult.Found found) {
-                        found.facts().forEach(facts::apply);
+                        applyFacts(found);
                     } else {
                         log.warn("PSP has no record of attempt {}, waiting in {}", waiting.id(), waiting.state().wireName());
                     }
                     Payments.Attempt current = payments.lockByAttempt(waiting.id()).orElseThrow();
                     if (current.state() == waiting.state()) {
-                        payments.queryAgain(paymentId, now, waits.paymentStillWaits(current.state()));
+                        payments.queryAgain(paymentId, now, waits.paymentQueryAgain(current.state()));
                     }
                 });
     }
@@ -230,13 +234,13 @@ class Sweeper implements SchedulingConfigurer {
         transactions.executeWithoutResult(
                 status -> {
                     if (query instanceof PspResult.Found found) {
-                        found.facts().forEach(facts::apply);
+                        applyFacts(found);
                     } else {
                         log.warn("PSP has no record of refund {}, waiting in {}", refundId, waiting.state().wireName());
                     }
                     Refunds.Refund current = refunds.lock(refundId).orElseThrow();
                     if (current.state() == waiting.state()) {
-                        refunds.queryAgain(current, now, waits.refundStillWaits(current.state()));
+                        refunds.queryAgain(current, now, waits.refundQueryAgain(current.state()));
                     }
                 });
     }
@@ -321,7 +325,7 @@ class Sweeper implements SchedulingConfigurer {
                     Refunds.Refund queried = refund;
                     refund = transactions.execute(
                             status -> {
-                                found.facts().forEach(facts::apply);
+                                applyFacts(found);
                                 return refunds.refund(queried.id()).orElseThrow();
                             });
                     log.info("PSP has refund {} {}; now {}", refund.id(), found.state(), refund.state().wireName());
@@ -337,6 +341,11 @@ class Sweeper implements SchedulingConfigurer {
                 .ifPresent(result -> transactions.executeWithoutResult(status -> pspCalls.apply(sent, result)));
     }
 
+    /** Applies each fact a status query answered through the apply-PSP-fact function, in order. */
+    private void applyFacts(PspResult.Found found) {
+        found.facts().forEach(facts::apply);
+    }
+
     /**
      * Applies the facts a status query found for the attempt, as a webhook's would be: the attempt
      * as it then stands. Its call is resent only if it still asks for one.
@@ -344,7 +353,7 @@ class Sweeper implements SchedulingConfigurer {
     private Payments.Attempt applyFound(Payments.Attempt queried, PspResult.Found found) {
         return transactions.execute(
                 status -> {
-                    found.facts().forEach(facts::apply);
+                    applyFacts(found);
                     return payments.attempt(queried.id()).orElseThrow();
                 });
     }

@@ -424,9 +424,6 @@ class Payments {
                 .update();
     }
 
-    private static final String WAITING_STATES =
-            String.join(", ", WebhookWaits.WAITING.stream().map(s -> "'" + s.wireName() + "'").toList());
-
     /**
      * The payment stops retrying: from <i>retry scheduled</i> to <i>failed</i>, its last attempt
      * failed already. The caller holds the payment's row lock.
@@ -622,7 +619,7 @@ class Payments {
                 .update();
         Optional<Instant> queryDueAt =
                 WebhookWaits.WAITING.contains(to)
-                        ? waits.paymentEnters(to, payment(attempt.paymentId()).orElseThrow().method(), attempt.psp())
+                        ? waits.queryDueOnEntering(to, payment(attempt.paymentId()).orElseThrow().method(), attempt.psp())
                         : Optional.empty();
         jdbc.sql("UPDATE payment SET state = ?, query_due_at = ? WHERE id = ?")
                 .params(to.wireName(), queryDueAt.map(at -> at.atOffset(ZoneOffset.UTC)).orElse(null), attempt.paymentId())
@@ -681,6 +678,10 @@ class Payments {
                 .query(Long.class)
                 .single();
     }
+
+    /** The payment states that wait on a webhook-only PSP fact, as a SQL list. */
+    private static final String WAITING_STATES =
+            String.join(", ", WebhookWaits.WAITING.stream().map(s -> "'" + s.wireName() + "'").toList());
 
     private static final String SELECT_PAYMENT =
             """

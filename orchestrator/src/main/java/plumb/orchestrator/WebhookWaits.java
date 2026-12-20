@@ -45,7 +45,7 @@ class WebhookWaits {
      * When a payment of {@code method}, pinned to {@code psp}, that enters {@code state} now is to
      * be queried, if that state waits on a webhook-only fact.
      */
-    Optional<Instant> paymentEnters(State state, Method method, String psp) {
+    Optional<Instant> queryDueOnEntering(State state, Method method, String psp) {
         OrchestratorProperties.WebhookWaits waits = waits();
         return switch (method) {
             case CARD -> switch (state) {
@@ -54,7 +54,7 @@ class WebhookWaits {
                         Optional.of(now().plus(properties.psp(psp).authorizationExpiry()).plus(waits.authorizationGrace()));
                 default -> Optional.empty();
             };
-            case ACH -> state == State.PROCESSING || state == State.SUCCEEDED ? Optional.of(ach()) : Optional.empty();
+            case ACH -> state == State.PROCESSING || state == State.SUCCEEDED ? Optional.of(achBusinessDaysFromNow()) : Optional.empty();
         };
     }
 
@@ -62,22 +62,22 @@ class WebhookWaits {
      * When a refund of a {@code method} payment is to be queried, as it now waits in {@code
      * state}, the PSP having accepted it: only an ACH refund waits on a webhook-only fact.
      */
-    Optional<Instant> refundWaits(RefundState state, Method method) {
+    Optional<Instant> refundQueryDue(RefundState state, Method method) {
         boolean waiting = state == RefundState.REQUESTED || state == RefundState.SUCCEEDED;
-        return method == Method.ACH && waiting ? Optional.of(ach()) : Optional.empty();
+        return method == Method.ACH && waiting ? Optional.of(achBusinessDaysFromNow()) : Optional.empty();
     }
 
     /** When a payment the query found still waiting in {@code state} is queried again, if at all. */
-    Optional<Instant> paymentStillWaits(State state) {
+    Optional<Instant> paymentQueryAgain(State state) {
         return state == State.SUCCEEDED ? Optional.empty() : Optional.of(now().plus(waits().recheck()));
     }
 
     /** When a refund the query found still waiting in {@code state} is queried again, if at all. */
-    Optional<Instant> refundStillWaits(RefundState state) {
+    Optional<Instant> refundQueryAgain(RefundState state) {
         return state == RefundState.SUCCEEDED ? Optional.empty() : Optional.of(now().plus(waits().recheck()));
     }
 
-    private Instant ach() {
+    private Instant achBusinessDaysFromNow() {
         return BusinessDays.plus(now(), waits().achBusinessDays());
     }
 
