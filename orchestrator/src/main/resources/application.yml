@@ -1,5 +1,5 @@
 # The payment orchestrator's defaults, for a local run against Docker Compose's
-# Postgres and PSP simulators. Docker Compose overrides the URLs by environment.
+# Postgres, Kafka and PSP simulators. Docker Compose overrides the URLs by environment.
 spring:
   application:
     name: orchestrator
@@ -44,6 +44,22 @@ management:
         include: health
 
 plumb:
+  # The outbox relay (ADR 0009, #125), run by the orchestrator as one more
+  # worker: it publishes unpublished outbox rows to Kafka in id order, keyed by
+  # aggregate, connected to Postgres as its own role.
+  outbox:
+    relay:
+      bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+      datasource:
+        url: ${spring.datasource.url}
+        username: plumb_relay
+        password: plumb_relay
+      # Created with this many partitions each if missing, before the first
+      # publish. Changing the count later moves keys to other partitions.
+      topics: payments, ledger.entries
+      partitions: 6
+      batch-size: 100
+      poll-interval: 500ms
   orchestrator:
     # The simulated clock (ADR 0015): one Postgres row, created here on a fresh
     # database (where the PSP simulators start too), which then stands still

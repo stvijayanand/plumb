@@ -16,15 +16,17 @@
 
 CREATE ROLE plumb_migrator LOGIN PASSWORD 'plumb_migrator';
 CREATE ROLE plumb_app LOGIN PASSWORD 'plumb_app';
+CREATE ROLE plumb_relay LOGIN PASSWORD 'plumb_relay';
 
 REVOKE ALL ON DATABASE plumb FROM PUBLIC;
-GRANT CONNECT ON DATABASE plumb TO plumb_migrator, plumb_app;
+GRANT CONNECT ON DATABASE plumb TO plumb_migrator, plumb_app, plumb_relay;
 
 -- Nobody but the superuser creates anything in `public`.
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 
 CREATE SCHEMA plumb AUTHORIZATION plumb_migrator;
-GRANT USAGE ON SCHEMA plumb TO plumb_app;
+GRANT USAGE ON SCHEMA plumb TO plumb_app, plumb_relay;
 
 ALTER ROLE plumb_migrator SET search_path = plumb;
 ALTER ROLE plumb_app SET search_path = plumb;
+ALTER ROLE plumb_relay SET search_path = plumb;

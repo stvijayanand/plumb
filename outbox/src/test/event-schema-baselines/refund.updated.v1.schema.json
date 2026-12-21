@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "refund.updated v1",
+  "description": "A refund changed state (topic payments, keyed by the refund's payment id).",
+  "type": "object",
+  "required": [
+    "refund_id",
+    "payment_id",
+    "merchant_id",
+    "attempt_id",
+    "amount",
+    "currency",
+    "state",
+    "transition",
+    "psp",
+    "psp_reference",
+    "version"
+  ],
+  "properties": {
+    "refund_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "payment_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "merchant_id": {
+      "type": "string"
+    },
+    "attempt_id": {
+      "description": "The attempt whose capture is refunded",
+      "type": "string",
+      "format": "uuid"
+    },
+    "amount": {
+      "description": "In cents",
+      "type": "integer"
+    },
+    "currency": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "transition": {
+      "description": "The refund's state change",
+      "type": "object",
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "description": "The state before, or null for the first",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "psp": {
+      "type": "string"
+    },
+    "psp_reference": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "version": {
+      "description": "The payment's version after this change, equal to the event's aggregate_version",
+      "type": "integer"
+    }
+  },
+  "additionalProperties": false
+}

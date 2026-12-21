@@ -7,7 +7,8 @@ import org.testcontainers.utility.MountableFile;
 /**
  * One Postgres container per test JVM, set up with Plumb's role convention (see
  * {@code infra/postgres/init/01-roles.sql}): Flyway runs as {@link #MIGRATOR_USER}, which owns the
- * {@code plumb} schema, and the application connects as {@link #APP_USER}, which owns nothing.
+ * {@code plumb} schema, and the application connects as {@link #APP_USER}, which owns nothing, and
+ * the outbox relay as {@link #RELAY_USER}.
  *
  * <p>In a Spring test:
  *
@@ -32,6 +33,8 @@ public final class PlumbPostgres {
     public static final String MIGRATOR_PASSWORD = "plumb_migrator";
     public static final String APP_USER = "plumb_app";
     public static final String APP_PASSWORD = "plumb_app";
+    public static final String RELAY_USER = "plumb_relay";
+    public static final String RELAY_PASSWORD = "plumb_relay";
 
     private static final String ROLES_SCRIPT = "postgres/init/01-roles.sql";
 
@@ -58,13 +61,16 @@ public final class PlumbPostgres {
     }
 
     /**
-     * Points Spring's data source at the container as the app role, and Flyway at it as the
-     * migration role.
+     * Points Spring's data source at the container as the app role, Flyway at it as the migration
+     * role, and the outbox relay's data source at it as the relay role.
      */
     public static void registerProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", PlumbPostgres::jdbcUrl);
         registry.add("spring.datasource.username", () -> APP_USER);
         registry.add("spring.datasource.password", () -> APP_PASSWORD);
+        registry.add("plumb.outbox.relay.datasource.url", PlumbPostgres::jdbcUrl);
+        registry.add("plumb.outbox.relay.datasource.username", () -> RELAY_USER);
+        registry.add("plumb.outbox.relay.datasource.password", () -> RELAY_PASSWORD);
         registry.add("spring.flyway.url", PlumbPostgres::jdbcUrl);
         registry.add("spring.flyway.user", () -> MIGRATOR_USER);
         registry.add("spring.flyway.password", () -> MIGRATOR_PASSWORD);

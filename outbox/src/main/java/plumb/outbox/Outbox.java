@@ -5,6 +5,7 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -14,11 +15,12 @@ import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
  * The outbox (ADR 0009): every Java module writes its events here, in the same transaction as the
- * change that caused them. Nothing here sends to Kafka; a relay will.
+ * change that caused them. {@link OutboxRelay} sends them to Kafka.
  *
  * <p>An event must be the <b>last write</b> of its transaction: appending locks the aggregate's
  * version row until commit, and the row's id is taken after that lock, so ids for one aggregate
@@ -28,19 +30,21 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>{@code occurred_at} is read from the application's {@link Clock}, which is the simulated
  * clock (ADR 0015): the outbox never reads the system clock. {@code traceparent} is left empty
- * until tracing exists, and payloads are not yet validated against a JSON Schema (ADR 0009, as
- * amended after #92).
+ * until tracing exists. Every payload is validated against the JSON Schema of its type and schema
+ * version before it is written (#126).
  */
 public class Outbox {
 
     private final JdbcClient jdbc;
     private final Clock clock;
     private final JsonMapper json;
+    private final EventSchemas schemas;
 
-    Outbox(JdbcClient jdbc, Clock clock, JsonMapper json) {
+    Outbox(JdbcClient jdbc, Clock clock, JsonMapper json, EventSchemas schemas) {
         this.jdbc = jdbc;
         this.clock = clock;
         this.json = json;
+        this.schemas = schemas;
     }
 
     /** Appends one event: see {@link #append(List)}. */
@@ -55,11 +59,22 @@ public class Outbox {
      * are locked in (type, id) order, so two transactions appending for the same aggregates never
      * wait on each other's.
      *
+     * <p>Each payload is first checked against the JSON Schema of its type and schema version
+     * (#126), before anything is written.
+     *
+     * @throws InvalidEventException if a payload breaks its schema, or its type and version have
+     *     none: a bug, which rolls back the caller's transaction
      * @throws org.springframework.dao.DuplicateKeyException if an event with the same id was
      *     appended before
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void append(List<NewEvent> events) {
+        List<String> payloads = new ArrayList<>();
+        for (NewEvent event : events) {
+            JsonNode payload = json.valueToTree(event.payload());
+            schemas.validate(event.type(), event.schemaVersion(), payload);
+            payloads.add(json.writeValueAsString(payload));
+        }
         Map<Aggregate, Long> counts = new LinkedHashMap<>();
         for (NewEvent event : events) {
             counts.merge(Aggregate.of(event), 1L, Long::sum);
@@ -73,7 +88,8 @@ public class Outbox {
                             next.put(aggregate, bump(aggregate, count) - count + 1);
                         });
         OffsetDateTime occurredAt = clock.instant().atOffset(ZoneOffset.UTC);
-        for (NewEvent event : events) {
+        for (int i = 0; i < events.size(); i++) {
+            NewEvent event = events.get(i);
             long version = next.merge(Aggregate.of(event), 1L, Long::sum) - 1;
             jdbc.sql(
                             """
@@ -91,7 +107,7 @@ public class Outbox {
                             event.aggregateId(),
                             version,
                             occurredAt,
-                            json.writeValueAsString(event.payload()))
+                            payloads.get(i))
                     .update();
         }
     }
