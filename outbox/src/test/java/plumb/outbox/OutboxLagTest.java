@@ -16,6 +16,7 @@ import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -26,7 +27,10 @@ import plumb.testsupport.PlumbPostgres;
  * The relay lag metric (ADR 0009, #129), as an application's {@link MeterRegistry} exports it: the
  * age of the oldest unpublished outbox row, in seconds. Scheduling is off, so rows pile up
  * unpublished, as they do while Kafka is down, until the test runs the relay.
+ * The context is closed after the class, so its relay lets go of the advisory lock (#128) for the
+ * next class's relays.
  */
+@DirtiesContext
 @SpringBootTest(
         classes = OutboxLagTest.TestApplication.class,
         properties = "plumb.outbox.relay.topics=payments")

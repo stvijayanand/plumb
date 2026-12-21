@@ -16,6 +16,7 @@ import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -27,7 +28,10 @@ import plumb.testsupport.PlumbPostgres;
  * the test gives, with a purge age of 3 days rather than the default 7, so the age is shown to be
  * a setting, and batches of 2, so a purge of more rows than a batch is shown to take them all.
  * Rows are published by the relay itself, which marks them on the real wall clock.
+ * The context is closed after the class, so its relay lets go of the advisory lock (#128) for the
+ * next class's relays.
  */
+@DirtiesContext
 @SpringBootTest(
         classes = OutboxPurgeTest.TestApplication.class,
         properties = {
