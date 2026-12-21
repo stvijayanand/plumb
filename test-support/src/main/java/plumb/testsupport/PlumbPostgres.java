@@ -36,6 +36,10 @@ public final class PlumbPostgres {
     public static final String RELAY_USER = "plumb_relay";
     public static final String RELAY_PASSWORD = "plumb_relay";
 
+    /** The container's superuser, for a test that acts as the database's operator. */
+    public static final String SUPERUSER = "postgres";
+    public static final String SUPERUSER_PASSWORD = "postgres";
+
     private static final String ROLES_SCRIPT = "postgres/init/01-roles.sql";
 
     private static final PostgreSQLContainer CONTAINER = start();
@@ -46,8 +50,8 @@ public final class PlumbPostgres {
         PostgreSQLContainer container =
                 new PostgreSQLContainer(IMAGE)
                         .withDatabaseName(DATABASE)
-                        .withUsername("postgres")
-                        .withPassword("postgres")
+                        .withUsername(SUPERUSER)
+                        .withPassword(SUPERUSER_PASSWORD)
                         .withCopyFileToContainer(
                                 MountableFile.forClasspathResource(ROLES_SCRIPT),
                                 "/docker-entrypoint-initdb.d/01-roles.sql");

@@ -574,7 +574,7 @@ Steps of create payment: **T1** claim key + insert payment *created* → **risk 
 | 32 | Step-up | Payer never completes | Payment *failed* (via `GET`/event) | *failed*, attempt counted | PSP sends *authentication failed* after 15 simulated min; sweeper backstop | Simulated clock jump |
 | 33 | Outbox | Kafka down | Normal | Rows accumulate in Postgres | Relay catches up; lag alert > 60 s | Stop Kafka under load |
 | 34 | Outbox | Relay crash between send and mark | — | Event sent twice | Consumer inbox dedupes on `event_id` | Kill relay mid-batch |
-| 35 | Outbox | Active relay dies | — | — | Standby takes the advisory lock | Kill active relay |
+| 35 | Outbox | Active relay dies | — | — | Standby takes the advisory lock | Kill active relay (`OutboxRelayLockTest`) |
 | 36 | Outbox | Consumer fails persistently | — | Halted partition or parked event | Halt + alert (money, payment state) or park + redrive (analytics) | Poison-event drill |
 | 37 | Other PSP calls | Refund, void, cancel, analyst decisions: timeout, crash, duplicate | Same as rows 1–6, 15, 19–23 | Same `*_unknown` states (refund: own record) | Same: shared fact function, sweeper, same-key resend | Contract suite + simulator scenarios |
 

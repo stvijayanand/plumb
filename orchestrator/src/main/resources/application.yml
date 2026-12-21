@@ -46,7 +46,8 @@ management:
 plumb:
   # The outbox relay (ADR 0009, #125), run by the orchestrator as one more
   # worker: it publishes unpublished outbox rows to Kafka in id order, keyed by
-  # aggregate, connected to Postgres as its own role.
+  # aggregate, connected to Postgres as its own role. Only the instance whose
+  # relay holds the advisory lock publishes; the others wait as standbys (#128).
   outbox:
     relay:
       bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}

@@ -2,8 +2,11 @@ package plumb.outbox;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -42,14 +45,44 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>Ids for one aggregate follow commit order (see {@link Outbox}), and the producer is idempotent
  * with {@code acks=all}, so each key's events reach Kafka in version order. That holds for one relay
- * at a time: runs in this process never overlap. Delivery is at least once.
+ * at a time, so only one is ever active (#128, failure-mode row 35): a relay polls only while it
+ * holds the session-level advisory lock {@link #LOCK_KEY}, taken on a connection of its own, outside
+ * the pool. Any other relay, such as a second orchestrator instance's, is a standby: each of its
+ * runs tries the lock and, failing, returns without polling. When the active relay's lock
+ * connection dies, Postgres releases the lock and a standby takes it at its next run, then carries
+ * on from the oldest unpublished row. Runs in one process never overlap either. Delivery is at
+ * least once.
  *
- * <p>It connects to Postgres as its own role, through a small pool of its own, and creates its
- * topics, if they are missing, before it first publishes.
+ * <p>The polls run on the pool, not the lock connection, so a batch can still be in flight when its
+ * relay loses the lock. Each batch's transaction therefore first takes the transaction-level
+ * advisory lock {@link #BATCH_LOCK_KEY}, and only then checks that its relay's lock connection
+ * still holds {@link #LOCK_KEY}, before it locks any row. Batches of different relays thus never
+ * overlap: a standby that has just taken over waits for the old holder's last batch to commit or
+ * roll back, after its sends were acknowledged or failed, and then selects from the oldest row
+ * still unpublished, so no key's events are reordered or skipped. A batch that finds its relay no
+ * longer holds the lock touches nothing. Had the batch checked before taking the batch lock, a
+ * standby could take over and start a batch between the check and the old holder's row locks, and
+ * {@code SKIP LOCKED} would then let the two send one key's events out of order.
+ *
+ * <p>It connects to Postgres as its own role, through a small pool of its own and the lock
+ * connection, and creates its topics, if they are missing, before it first publishes.
  */
 public class OutboxRelay implements AutoCloseable {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    /**
+     * The advisory lock the active relay holds, one per database: "plumb" in ASCII in the high five
+     * bytes, then ADR 0009's number. A relay with an outbox in another database, such as the risk
+     * service's, holds that database's lock.
+     */
+    static final long LOCK_KEY = 0x706C_756D_6200_0009L;
+
+    /** Held by each batch's transaction, so two relays' batches never overlap. */
+    static final long BATCH_LOCK_KEY = LOCK_KEY + 1;
+
+    /** The lock connection's {@code application_name}, to find it in {@code pg_stat_activity}. */
+    static final String LOCK_CONNECTION_NAME = "plumb-outbox-relay-lock";
 
     private final OutboxRelayProperties properties;
     private final Clock wallClock;
@@ -60,6 +93,12 @@ public class OutboxRelay implements AutoCloseable {
 
     /** Held for each run, so two runs never overlap and break per-key order. */
     private final ReentrantLock running = new ReentrantLock();
+
+    /** The connection that holds, or tries for, {@link #LOCK_KEY}; null until a run opens it. */
+    private Connection lockConnection;
+
+    /** The lock connection's backend pid while it holds {@link #LOCK_KEY}, otherwise null. */
+    private Integer lockHolder;
 
     private volatile boolean topicsCreated;
 
@@ -74,13 +113,17 @@ public class OutboxRelay implements AutoCloseable {
 
     /**
      * Publishes every row that is unpublished and committed, a batch per transaction, until a batch
-     * comes back short: how many it published.
+     * comes back short: how many it published. A standby, which cannot take the lock, publishes
+     * nothing and returns 0.
      *
      * @throws RuntimeException if a send fails; that batch is rolled back and sent again next time
      */
     public int publishAll() {
         running.lock();
         try {
+            if (!holdsLock()) {
+                return 0;
+            }
             createTopics();
             int total = 0;
             int published;
@@ -98,6 +141,9 @@ public class OutboxRelay implements AutoCloseable {
         Integer published =
                 transactions.execute(
                         status -> {
+                            if (!stillHoldsLock()) {
+                                return 0;
+                            }
                             List<Row> rows =
                                     jdbc.sql(
                                                     """
@@ -127,6 +173,68 @@ public class OutboxRelay implements AutoCloseable {
                             return rows.size();
                         });
         return published == null ? 0 : published;
+    }
+
+    /**
+     * Whether this relay holds {@link #LOCK_KEY}, taking it if it is free: on the lock connection it
+     * has, if that is still alive, or else on a new one. A session-level advisory lock lasts as long
+     * as its session, so a live connection that took it still holds it.
+     */
+    private boolean holdsLock() {
+        try {
+            if (lockConnection != null && !lockConnection.isValid(5)) {
+                closeLockConnection();
+            }
+            if (lockConnection == null) {
+                lockConnection = lockConnection(properties.datasource());
+            }
+            if (lockHolder == null) {
+                try (Statement statement = lockConnection.createStatement();
+                        ResultSet result =
+                                statement.executeQuery(
+                                        "SELECT pg_try_advisory_lock(" + LOCK_KEY + "), pg_backend_pid()")) {
+                    result.next();
+                    lockHolder = result.getBoolean(1) ? result.getInt(2) : null;
+                }
+            }
+            return lockHolder != null;
+        } catch (SQLException e) {
+            closeLockConnection();
+            throw new OutboxRelayException("Could not take the outbox relay's advisory lock", e);
+        }
+    }
+
+    /**
+     * In a batch's transaction: takes {@link #BATCH_LOCK_KEY}, waiting for any other relay's batch
+     * to end, and only then checks the lock connection's session still holds {@link #LOCK_KEY}.
+     */
+    private boolean stillHoldsLock() {
+        jdbc.sql("SELECT pg_advisory_xact_lock(?)").param(BATCH_LOCK_KEY).query().singleRow();
+        return jdbc.sql(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_locks
+                            WHERE locktype = 'advisory' AND classid::bigint = ? AND objid::bigint = ?
+                              AND objsubid = 1 AND granted AND pid = ?)
+                        """)
+                .param(LOCK_KEY >>> 32)
+                .param(LOCK_KEY & 0xFFFF_FFFFL)
+                .param(lockHolder)
+                .query(Boolean.class)
+                .single();
+    }
+
+    /** Closes the lock connection, which releases the lock if it holds it. */
+    private void closeLockConnection() {
+        lockHolder = null;
+        if (lockConnection != null) {
+            try {
+                lockConnection.close();
+            } catch (SQLException e) {
+                // Dead already, or about to be: either way its session's lock is gone.
+            }
+            lockConnection = null;
+        }
     }
 
     /** Sends the rows in order and waits for every acknowledgement. */
@@ -179,6 +287,23 @@ public class OutboxRelay implements AutoCloseable {
     public void close() {
         producer.close();
         dataSource.close();
+        running.lock();
+        try {
+            closeLockConnection();
+        } finally {
+            running.unlock();
+        }
+    }
+
+    /** A connection outside the pool, so the lock is held as long as this relay lives. */
+    private static Connection lockConnection(OutboxRelayProperties.Database database) throws SQLException {
+        Properties config = new Properties();
+        config.setProperty("user", database.username());
+        if (database.password() != null) {
+            config.setProperty("password", database.password());
+        }
+        config.setProperty("ApplicationName", LOCK_CONNECTION_NAME);
+        return DriverManager.getConnection(database.url(), config);
     }
 
     private static HikariDataSource dataSource(OutboxRelayProperties.Database database) {
