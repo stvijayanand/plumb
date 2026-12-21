@@ -614,8 +614,8 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
         /**
          * Advances the clock until every payment has resolved. First each payment's follow-up, then
          * past every card authorization's expiry, so a card left in review expires; then three days
-         * at a time, approving or declining each payment still in review, until two looks a clock
-         * advance apart find every payment and refund resolved and unchanged.
+         * at a time, approving or declining each payment still in review, until every payment and
+         * refund has looked resolved and unchanged for {@link #quietWindow()}.
          */
         void resolve() {
             for (Payment payment : payments) {
@@ -623,6 +623,9 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
             }
             advance("P8D");
             long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
+            String lookEvery = "P3D";
+            Duration quietWindow = quietWindow();
+            Duration unchangedFor = Duration.ZERO;
             Map<String, String> previous = Map.of();
             while (true) {
                 for (Payment payment : candidates(p -> inState(p, "in_review"))) {
@@ -631,14 +634,33 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
                 awaitNoPspCallOutstanding();
                 Map<String, String> now = look();
                 if (now.equals(previous) && now.values().stream().allMatch(RandomApiSequencesTest::resolved)) {
-                    return;
+                    unchangedFor = unchangedFor.plus(Duration.parse(lookEvery));
+                    if (unchangedFor.compareTo(quietWindow) >= 0) {
+                        return;
+                    }
+                } else {
+                    unchangedFor = Duration.ZERO;
                 }
                 if (System.nanoTime() > deadline) {
                     throw new AssertionError("payments still in flight:\n" + describeUnresolved(now));
                 }
                 previous = now;
-                advance("P3D");
+                advance(lookEvery);
             }
+        }
+
+        /**
+         * The longest a resolved payment or refund can wait for a fact that only comes by webhook,
+         * if that webhook is dropped (#132): an ACH debit or refund <i>succeeded</i> learns of a
+         * return or failure only from its status query. The first comes the ACH wait in business
+         * days after it succeeded, a weekend for each five or part of five, and finds the fact if
+         * the PSP's return days are fewer; a recheck later covers one more.
+         */
+        private Duration quietWindow() {
+            OrchestratorProperties.WebhookWaits waits = properties.sweeper().webhookWaits();
+            int businessDays = waits.achBusinessDays();
+            int weekendDays = 2 * ((businessDays + 4) / 5);
+            return Duration.ofDays(businessDays + weekendDays).plus(waits.recheck());
         }
 
         private String describeUnresolved(Map<String, String> looks) {
