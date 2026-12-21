@@ -102,6 +102,9 @@ public class OutboxRelay implements AutoCloseable {
 
     private volatile boolean topicsCreated;
 
+    /** Runs after Kafka acknowledged a batch and before it is marked published: a test seam (#127). */
+    private volatile Runnable beforeMark = () -> {};
+
     OutboxRelay(OutboxRelayProperties properties, Clock wallClock) {
         this.properties = properties;
         this.wallClock = wallClock;
@@ -109,6 +112,14 @@ public class OutboxRelay implements AutoCloseable {
         this.jdbc = JdbcClient.create(dataSource);
         this.transactions = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         this.producer = new KafkaProducer<>(producerConfig(properties), new StringSerializer(), new StringSerializer());
+    }
+
+    /**
+     * Sets what runs after Kafka has acknowledged a batch and before the batch is marked published,
+     * so a test can stop the relay there, as a crash between send and mark would (#127).
+     */
+    void beforeMarking(Runnable hook) {
+        this.beforeMark = hook;
     }
 
     /**
@@ -163,6 +174,7 @@ public class OutboxRelay implements AutoCloseable {
                                 return 0;
                             }
                             send(rows);
+                            beforeMark.run();
                             jdbc.sql(
                                             "UPDATE outbox SET published_at = ? WHERE id IN ("
                                                     + String.join(", ", Collections.nCopies(rows.size(), "?"))
@@ -237,21 +249,34 @@ public class OutboxRelay implements AutoCloseable {
         }
     }
 
-    /** Sends the rows in order and waits for every acknowledgement. */
+    /**
+     * Sends the rows in order and waits for every acknowledgement. A send that has already failed,
+     * as one does when it found no metadata within the send timeout, fails the batch at once: the
+     * rest would each wait that long too (#127).
+     */
     private void send(List<Row> rows) {
         List<Future<RecordMetadata>> acks = new ArrayList<>();
         for (Row row : rows) {
-            acks.add(producer.send(new ProducerRecord<>(row.topic(), row.aggregateId(), row.envelope())));
+            Future<RecordMetadata> ack =
+                    producer.send(new ProducerRecord<>(row.topic(), row.aggregateId(), row.envelope()));
+            if (ack.isDone()) {
+                awaitAck(ack);
+            }
+            acks.add(ack);
         }
         for (Future<RecordMetadata> ack : acks) {
-            try {
-                ack.get();
-            } catch (ExecutionException e) {
-                throw new OutboxRelayException("Kafka did not acknowledge an outbox row", e.getCause());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new OutboxRelayException("Interrupted waiting for Kafka", e);
-            }
+            awaitAck(ack);
+        }
+    }
+
+    private static void awaitAck(Future<RecordMetadata> ack) {
+        try {
+            ack.get();
+        } catch (ExecutionException e) {
+            throw new OutboxRelayException("Kafka did not acknowledge an outbox row", e.getCause());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new OutboxRelayException("Interrupted waiting for Kafka", e);
         }
     }
 
@@ -316,14 +341,24 @@ public class OutboxRelay implements AutoCloseable {
         return new HikariDataSource(config);
     }
 
+    /**
+     * Idempotent with {@code acks=all}, and bounded by the send timeout (#127): with Kafka down, a
+     * send waits at most that long for metadata, and a record at most that long for its
+     * acknowledgement, each request half of it so it is tried at least twice. The run then fails,
+     * its batch rolls back and waits in Postgres, and a later run sends it once Kafka is back.
+     */
     private static Properties producerConfig(OutboxRelayProperties properties) {
+        long sendTimeoutMs = properties.sendTimeout().toMillis();
         Properties config = new Properties();
         config.putAll(
                 Map.of(
                         ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, properties.bootstrapServers(),
                         ProducerConfig.CLIENT_ID_CONFIG, "plumb-outbox-relay",
                         ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true",
-                        ProducerConfig.ACKS_CONFIG, "all"));
+                        ProducerConfig.ACKS_CONFIG, "all",
+                        ProducerConfig.MAX_BLOCK_MS_CONFIG, String.valueOf(sendTimeoutMs),
+                        ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, String.valueOf(sendTimeoutMs),
+                        ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, String.valueOf(sendTimeoutMs / 2)));
         return config;
     }
 

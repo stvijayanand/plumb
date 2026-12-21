@@ -63,6 +63,9 @@ plumb:
       partitions: 6
       batch-size: 100
       poll-interval: 500ms
+      # About the longest a batch waits for Kafka before its run fails and the
+      # batch rolls back; while Kafka is down rows wait in Postgres (#127).
+      send-timeout: 30s
     # Published rows are purged once published longer ago than age, on the wall
     # clock, as plumb_relay (#129). They serve only debugging: backfills read the
     # source tables, not the outbox.

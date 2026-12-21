@@ -19,6 +19,9 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param batchSize how many rows one poll's transaction sends at most
  * @param pollInterval the wait between the end of one run, which publishes everything there is, and
  *     the start of the next
+ * @param sendTimeout about the longest a batch waits for Kafka before its run fails and the batch is
+ *     rolled back, to be sent again on a later run: while Kafka is down, rows wait in Postgres and
+ *     the relay keeps trying rather than hang (#127)
  */
 @ConfigurationProperties("plumb.outbox.relay")
 record OutboxRelayProperties(
@@ -27,15 +30,16 @@ record OutboxRelayProperties(
         List<String> topics,
         @DefaultValue("6") int partitions,
         @DefaultValue("100") int batchSize,
-        @DefaultValue("500ms") Duration pollInterval) {
+        @DefaultValue("500ms") Duration pollInterval,
+        @DefaultValue("30s") Duration sendTimeout) {
 
     OutboxRelayProperties {
         Objects.requireNonNull(bootstrapServers, "plumb.outbox.relay.bootstrap-servers");
         Objects.requireNonNull(datasource, "plumb.outbox.relay.datasource");
         topics = topics == null ? List.of() : List.copyOf(topics);
-        if (partitions < 1 || batchSize < 1 || !pollInterval.isPositive()) {
+        if (partitions < 1 || batchSize < 1 || !pollInterval.isPositive() || !sendTimeout.isPositive()) {
             throw new IllegalArgumentException(
-                    "plumb.outbox.relay: partitions, batch-size and poll-interval must be positive");
+                    "plumb.outbox.relay: partitions, batch-size, poll-interval and send-timeout must be positive");
         }
     }
 
