@@ -19,6 +19,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.Test;
@@ -123,6 +124,52 @@ class OutboxRelayLockTest {
             assertThat(standby.publishAll()).isEqualTo(1);
             assertThat(total(keys)).isEqualTo(1 + 8 * 6 * 2 + 1);
         }
+    }
+
+    /**
+     * The active relay's lock connection is killed while one of its batches is sent but not yet
+     * marked. The standby takes the lock at once, but waits for that batch to end before it selects
+     * any row: otherwise {@code SKIP LOCKED} would let it send the key's later events first.
+     */
+    @Test
+    void aStandbyThatTakesOverWaitsForTheOldHoldersBatchInFlight() throws Exception {
+        String key = id("pay");
+        CountDownLatch sent = new CountDownLatch(1);
+        CountDownLatch mark = new CountDownLatch(1);
+        try (OutboxRelay active = relay();
+                OutboxRelay standby = relay();
+                ExecutorService threads = Executors.newFixedThreadPool(2)) {
+            active.publishAll();
+            for (int i = 0; i < 12; i++) {
+                transactions.executeWithoutResult(status -> outbox.append(event(key)));
+            }
+            active.beforeMarking(
+                    () -> {
+                        sent.countDown();
+                        try {
+                            mark.await();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException(e);
+                        }
+                    });
+            Future<Integer> activeRun = threads.submit(active::publishAll);
+            Future<Integer> standbyRun;
+            // A failure lets the held batch go on, so the executor can close.
+            try {
+                assertThat(sent.await(30, TimeUnit.SECONDS)).as("the active relay's batch sent").isTrue();
+                assertThat(killActiveRelaysLockConnection()).isTrue();
+
+                standbyRun = threads.submit(standby::publishAll);
+                Thread.sleep(500);
+                assertThat(standbyRun).as("the standby, while the old holder's batch is open").isNotDone();
+            } finally {
+                mark.countDown();
+            }
+            assertThat(activeRun.get(30, TimeUnit.SECONDS)).as("published by the old active relay").isEqualTo(5);
+            assertThat(standbyRun.get(30, TimeUnit.SECONDS)).as("published by the standby").isEqualTo(7);
+        }
+        assertThat(total(List.of(key))).isEqualTo(12);
     }
 
     // --- Helpers -------------------------------------------------------------------------------

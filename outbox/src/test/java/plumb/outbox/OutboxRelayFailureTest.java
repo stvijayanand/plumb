@@ -3,6 +3,7 @@ package plumb.outbox;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -85,6 +86,12 @@ class OutboxRelayFailureTest {
     @Autowired Outbox outbox;
     @Autowired OutboxRelayProperties properties;
     @Autowired TransactionTemplate transactions;
+    @Autowired MeterRegistry meters;
+
+    /** The relay lag gauge, {@value OutboxLag#METRIC}, in seconds (#129). */
+    private double lag() {
+        return meters.get(OutboxLag.METRIC).gauge().value();
+    }
 
     /** Sends what earlier tests left unpublished, so each test's relay starts on its own rows. */
     @BeforeEach
@@ -151,6 +158,9 @@ class OutboxRelayFailureTest {
                 try {
                     committedWhenDown = committed.get();
                     await(() -> failedRuns.get() >= 2, "relay runs failing while Kafka is down");
+                    // The rows wait in Postgres, and the relay lag shows it (#129).
+                    double lagWhenDown = lag();
+                    await(() -> lag() >= lagWhenDown + 1, "the relay lag rising while Kafka is down");
                     assertThat(committed.get())
                             .as("transactions committed while Kafka was down")
                             .isGreaterThan(committedWhenDown);
@@ -181,6 +191,7 @@ class OutboxRelayFailureTest {
             }
         }
 
+        assertThat(lag()).as("the relay lag once the relay caught up").isZero();
         // A failed run gave up within its send timeout rather than hang (ADR 0009, #127).
         assertThat(Duration.ofNanos(longestRunNanos.get())).isLessThan(properties.sendTimeout().multipliedBy(3));
         // At least once: a send Kafka took in just before it paused may arrive twice. A consumer's

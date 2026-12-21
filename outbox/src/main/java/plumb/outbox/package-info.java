@@ -8,8 +8,8 @@
  * its type and version, in {@code schemas/events} at the repository root. An application that
  * publishes the outbox imports {@link plumb.outbox.OutboxRelayConfiguration} as well, and runs
  * {@link plumb.outbox.OutboxRelay} as a scheduled worker, with {@link plumb.outbox.OutboxPurge},
- * which purges published rows after 7 days, and the relay lag gauge, {@code
- * outbox.oldest_unpublished_age} (#129). The table lives in the Flyway migrations
- * under {@code db/outbox}, with their own history table.
+ * which purges published rows after its purge age (7 days by default), and the relay lag gauge,
+ * {@code outbox.oldest_unpublished_age} (#129). The table lives in the Flyway migrations under
+ * {@code db/outbox}, with their own history table.
  */
 package plumb.outbox;

@@ -97,8 +97,8 @@ public class OutboxRelay implements AutoCloseable {
     /** The connection that holds, or tries for, {@link #LOCK_KEY}; null until a run opens it. */
     private Connection lockConnection;
 
-    /** The lock connection's backend pid while it holds {@link #LOCK_KEY}, otherwise null. */
-    private Integer lockHolder;
+    /** The lock connection's session while it holds {@link #LOCK_KEY}, otherwise null. */
+    private LockSession lockSession;
 
     private volatile boolean topicsCreated;
 
@@ -200,16 +200,20 @@ public class OutboxRelay implements AutoCloseable {
             if (lockConnection == null) {
                 lockConnection = lockConnection(properties.datasource());
             }
-            if (lockHolder == null) {
+            if (lockSession == null) {
                 try (Statement statement = lockConnection.createStatement();
                         ResultSet result =
                                 statement.executeQuery(
-                                        "SELECT pg_try_advisory_lock(" + LOCK_KEY + "), pg_backend_pid()")) {
+                                        "SELECT pg_try_advisory_lock(" + LOCK_KEY + "), pid, backend_start"
+                                                + " FROM pg_stat_activity WHERE pid = pg_backend_pid()")) {
                     result.next();
-                    lockHolder = result.getBoolean(1) ? result.getInt(2) : null;
+                    lockSession =
+                            result.getBoolean(1)
+                                    ? new LockSession(result.getInt(2), result.getObject(3, OffsetDateTime.class))
+                                    : null;
                 }
             }
-            return lockHolder != null;
+            return lockSession != null;
         } catch (SQLException e) {
             closeLockConnection();
             throw new OutboxRelayException("Could not take the outbox relay's advisory lock", e);
@@ -218,27 +222,30 @@ public class OutboxRelay implements AutoCloseable {
 
     /**
      * In a batch's transaction: takes {@link #BATCH_LOCK_KEY}, waiting for any other relay's batch
-     * to end, and only then checks the lock connection's session still holds {@link #LOCK_KEY}.
+     * to end, and only then checks the lock connection's session still holds {@link #LOCK_KEY}. The
+     * session is known by its pid and its start: Postgres reuses a dead session's pid, and another
+     * relay's new lock connection could get it.
      */
     private boolean stillHoldsLock() {
         jdbc.sql("SELECT pg_advisory_xact_lock(?)").param(BATCH_LOCK_KEY).query().singleRow();
         return jdbc.sql(
                         """
                         SELECT EXISTS (
-                            SELECT 1 FROM pg_locks
+                            SELECT 1 FROM pg_locks JOIN pg_stat_activity USING (pid)
                             WHERE locktype = 'advisory' AND classid::bigint = ? AND objid::bigint = ?
-                              AND objsubid = 1 AND granted AND pid = ?)
+                              AND objsubid = 1 AND granted AND pid = ? AND backend_start = ?)
                         """)
                 .param(LOCK_KEY >>> 32)
                 .param(LOCK_KEY & 0xFFFF_FFFFL)
-                .param(lockHolder)
+                .param(lockSession.pid())
+                .param(lockSession.backendStart())
                 .query(Boolean.class)
                 .single();
     }
 
     /** Closes the lock connection, which releases the lock if it holds it. */
     private void closeLockConnection() {
-        lockHolder = null;
+        lockSession = null;
         if (lockConnection != null) {
             try {
                 lockConnection.close();
@@ -310,11 +317,12 @@ public class OutboxRelay implements AutoCloseable {
 
     @Override
     public void close() {
-        producer.close();
-        dataSource.close();
+        // After any run in progress, so it is not torn down mid-batch.
         running.lock();
         try {
             closeLockConnection();
+            producer.close();
+            dataSource.close();
         } finally {
             running.unlock();
         }
@@ -384,6 +392,9 @@ public class OutboxRelay implements AutoCloseable {
         envelope.set("payload", JSON.readTree(row.getString("payload")));
         return JSON.writeValueAsString(envelope);
     }
+
+    /** A Postgres session: its pid, which Postgres reuses, and when it started, which tells them apart. */
+    private record LockSession(int pid, OffsetDateTime backendStart) {}
 
     private record Row(long id, String topic, String aggregateId, String envelope) {}
 }
