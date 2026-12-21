@@ -24,6 +24,7 @@ import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -35,8 +36,10 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * The outbox relay (ADR 0009, #125) as a module that writes events and a Kafka consumer see it:
  * events appended through {@link Outbox}, the relay run, and the topics read back from a real
- * Kafka. Scheduling is off here, so the relay runs only when a test runs it.
+ * Kafka. Scheduling is off here, so the relay runs only when a test runs it. The context is closed
+ * after the class, so its relay lets go of the advisory lock (#128) for the next class's relays.
  */
+@DirtiesContext
 @SpringBootTest(
         classes = OutboxRelayTest.TestApplication.class,
         properties = {"plumb.outbox.relay.topics=payments,ledger.entries", "plumb.outbox.relay.batch-size=7"})

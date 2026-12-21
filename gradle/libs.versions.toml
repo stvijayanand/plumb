@@ -1,7 +1,7 @@
 # One place for every dependency version.
 #
 # The Spring Boot BOM (applied to every module by the plumb.java-conventions
-# plugin) pins Flyway, JUnit, Testcontainers, Kafka and the Postgres driver, so those
+# plugin) pins Flyway, JUnit, Testcontainers, Kafka, Micrometer and the Postgres driver, so those
 # entries carry no version here: bumping spring-boot moves them together, onto
 # versions Spring Boot has tested with each other. Libraries outside the BOM
 # carry their own version.
@@ -23,6 +23,7 @@ flyway-database-postgresql = { module = "org.flywaydb:flyway-database-postgresql
 postgresql = { module = "org.postgresql:postgresql" }
 jackson-databind = { module = "tools.jackson.core:jackson-databind" }
 kafka-clients = { module = "org.apache.kafka:kafka-clients" }
+micrometer-core = { module = "io.micrometer:micrometer-core" }
 json-schema-validator = { module = "com.networknt:json-schema-validator", version.ref = "json-schema-validator" }
 
 spring-boot-starter-test = { module = "org.springframework.boot:spring-boot-starter-test" }

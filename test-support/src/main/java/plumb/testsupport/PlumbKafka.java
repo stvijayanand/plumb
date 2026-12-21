@@ -64,10 +64,15 @@ public final class PlumbKafka {
      * sent.
      */
     public static List<ConsumerRecord<String, String>> records(String topic) {
+        return records(bootstrapServers(), topic);
+    }
+
+    /** As {@link #records(String)}, from another Kafka: one a test runs on its own. */
+    public static List<ConsumerRecord<String, String>> records(String bootstrapServers, String topic) {
         Properties config = new Properties();
         config.putAll(
                 Map.of(
-                        ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers(),
+                        ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers,
                         ConsumerConfig.GROUP_ID_CONFIG, "test-" + UUID.randomUUID(),
                         ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false"));
         try (KafkaConsumer<String, String> consumer =

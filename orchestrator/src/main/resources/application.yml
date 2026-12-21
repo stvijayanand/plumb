@@ -41,12 +41,15 @@ management:
   endpoints:
     web:
       exposure:
-        include: health
+        # metrics carries the outbox relay lag, outbox.oldest_unpublished_age
+        # (ADR 0009, #129), among the rest.
+        include: health, metrics
 
 plumb:
   # The outbox relay (ADR 0009, #125), run by the orchestrator as one more
   # worker: it publishes unpublished outbox rows to Kafka in id order, keyed by
-  # aggregate, connected to Postgres as its own role.
+  # aggregate, connected to Postgres as its own role. Only the instance whose
+  # relay holds the advisory lock publishes; the others wait as standbys (#128).
   outbox:
     relay:
       bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
@@ -60,6 +63,16 @@ plumb:
       partitions: 6
       batch-size: 100
       poll-interval: 500ms
+      # About the longest a batch waits for Kafka before its run fails and the
+      # batch rolls back; while Kafka is down rows wait in Postgres (#127).
+      send-timeout: 30s
+    # Published rows are purged once published longer ago than age, on the wall
+    # clock, as plumb_relay (#129). They serve only debugging: backfills read the
+    # source tables, not the outbox.
+    purge:
+      age: 7d
+      interval: 1h
+      batch-size: 1000
   orchestrator:
     # The simulated clock (ADR 0015): one Postgres row, created here on a fresh
     # database (where the PSP simulators start too), which then stands still
