@@ -65,16 +65,16 @@ class OutboxTest {
                                 new NewEvent(
                                         eventId,
                                         "payments",
-                                        "payment.created",
+                                        "test.happened",
                                         1,
                                         "payment",
                                         paymentId,
-                                        Map.of("amount", 12_500, "method", "card"))));
+                                        Map.of("amount", 12_500, "subject", "card"))));
 
         OutboxEvent event = outbox.event(eventId).orElseThrow();
         assertThat(event.eventId()).isEqualTo(eventId);
         assertThat(event.topic()).isEqualTo("payments");
-        assertThat(event.type()).isEqualTo("payment.created");
+        assertThat(event.type()).isEqualTo("test.happened");
         assertThat(event.schemaVersion()).isEqualTo(1);
         assertThat(event.aggregateType()).isEqualTo("payment");
         assertThat(event.aggregateId()).isEqualTo(paymentId);
@@ -83,7 +83,7 @@ class OutboxTest {
         assertThat(event.occurredAt()).isEqualTo(NOW);
         assertThat(event.traceparent()).isEmpty();
         assertThat(event.payload().get("amount").asLong()).isEqualTo(12_500);
-        assertThat(event.payload().get("method").asString()).isEqualTo("card");
+        assertThat(event.payload().get("subject").asString()).isEqualTo("card");
     }
 
     @Test
@@ -163,14 +163,51 @@ class OutboxTest {
                 .isEqualTo(PlumbPostgres.MIGRATOR_USER);
     }
 
+    @Test
+    void aPayloadThatBreaksItsSchemaThrowsAndRollsBackTheCallersTransaction() {
+        String paymentId = "pay-" + UUID.randomUUID();
+        NewEvent valid = event(paymentId);
+        NewEvent invalid = event(paymentId, Map.of("subject", 42));
+
+        assertThatThrownBy(
+                        () ->
+                                transactions.executeWithoutResult(
+                                        status -> {
+                                            outbox.append(valid);
+                                            outbox.append(invalid);
+                                        }))
+                .isInstanceOf(InvalidEventException.class)
+                .hasMessageContaining("test.happened")
+                .hasMessageContaining("amount")
+                .hasMessageContaining("subject");
+        assertThat(outbox.event(valid.eventId())).isEmpty();
+        assertThat(outbox.event(invalid.eventId())).isEmpty();
+    }
+
+    @Test
+    void anEventWhoseTypeOrSchemaVersionHasNoSchemaIsRejected() {
+        String paymentId = "pay-" + UUID.randomUUID();
+        Map<String, Object> payload = Map.of("subject", paymentId, "amount", 100);
+        NewEvent unknownType =
+                new NewEvent(UUID.randomUUID(), "payments", "test.unheard_of", 1, "payment", paymentId, payload);
+        NewEvent unknownVersion =
+                new NewEvent(UUID.randomUUID(), "payments", "test.happened", 2, "payment", paymentId, payload);
+
+        assertThatThrownBy(() -> transactions.executeWithoutResult(status -> outbox.append(unknownType)))
+                .isInstanceOf(InvalidEventException.class)
+                .hasMessageContaining("test.unheard_of v1");
+        assertThatThrownBy(() -> transactions.executeWithoutResult(status -> outbox.append(unknownVersion)))
+                .isInstanceOf(InvalidEventException.class)
+                .hasMessageContaining("test.happened v2");
+        assertThat(outbox.events("payment", paymentId)).isEmpty();
+    }
+
     private static NewEvent event(String paymentId) {
+        return event(paymentId, Map.of("subject", paymentId, "amount", 100));
+    }
+
+    private static NewEvent event(String paymentId, Map<String, Object> payload) {
         return new NewEvent(
-                UUID.randomUUID(),
-                "payments",
-                "payment.updated",
-                1,
-                "payment",
-                paymentId,
-                Map.of("payment_id", paymentId));
+                UUID.randomUUID(), "payments", "test.happened", 1, "payment", paymentId, payload);
     }
 }

@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "break.raised v1",
+  "description": "A reconciliation break was raised: a PSP fact or answer contradicted what Plumb holds, and changed nothing (topic payments, keyed by payment id).",
+  "type": "object",
+  "required": [
+    "break_id",
+    "kind",
+    "payment_id",
+    "merchant_id",
+    "attempt_id",
+    "refund_id",
+    "attempt_state",
+    "psp",
+    "psp_event_id",
+    "fact_type",
+    "fact_amount",
+    "fact_occurred_at",
+    "psp_answer",
+    "raised_at",
+    "version"
+  ],
+  "properties": {
+    "break_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "payment_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "merchant_id": {
+      "type": "string"
+    },
+    "attempt_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "refund_id": {
+      "description": "The refund it is about, if any",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "attempt_state": {
+      "type": "string"
+    },
+    "psp": {
+      "type": "string"
+    },
+    "psp_event_id": {
+      "description": "The fact it was raised for, if any: its PSP event id",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fact_type": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fact_amount": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "fact_occurred_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "psp_answer": {
+      "description": "The PSP's answer to a resend, if it was raised for one",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "raised_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "version": {
+      "description": "The payment's version after this change, equal to the event's aggregate_version",
+      "type": "integer"
+    }
+  },
+  "additionalProperties": false
+}

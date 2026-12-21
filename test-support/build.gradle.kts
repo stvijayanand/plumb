@@ -1,5 +1,5 @@
 // Test fixtures shared by every module's tests: a Postgres container with
-// Plumb's role convention already applied.
+// Plumb's role convention already applied, and a Kafka container.
 
 plugins {
     id("plumb.java-conventions")
@@ -7,6 +7,8 @@ plugins {
 
 dependencies {
     api(libs.testcontainers.postgresql)
+    api(libs.testcontainers.kafka)
+    api(libs.kafka.clients)
     api(libs.spring.test)
 }
 

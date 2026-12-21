@@ -49,7 +49,7 @@ public class OutboxConfiguration {
                 JsonMapper.builder()
                         .propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
                         .build();
-        return new Outbox(jdbc, clock, json);
+        return new Outbox(jdbc, clock, json, EventSchemas.load());
     }
 
     /** Marks the outbox's migrations as run, so nothing uses the outbox before they have. */

@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ledger.entry_recorded v1",
+  "description": "One ledger entry the ledger wrote, with its lines in order (topic ledger.entries, keyed by the entry's merchant, or platform).",
+  "type": "object",
+  "required": [
+    "entry_id",
+    "business_key",
+    "kind",
+    "sequence",
+    "closed_pending_entry",
+    "expires_at",
+    "lines"
+  ],
+  "properties": {
+    "entry_id": {
+      "description": "Also the event_id",
+      "type": "string",
+      "format": "uuid"
+    },
+    "business_key": {
+      "type": "string"
+    },
+    "kind": {
+      "description": "The entry kind, e.g. AUTHORIZATION, CAPTURE, VOID",
+      "type": "string"
+    },
+    "sequence": {
+      "type": "integer"
+    },
+    "closed_pending_entry": {
+      "description": "The pending entry this one closes, if any",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "expires_at": {
+      "description": "When a pending entry expires; null for any other",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "lines": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "required": [
+          "account_type",
+          "account_owner",
+          "side",
+          "amount"
+        ],
+        "properties": {
+          "account_type": {
+            "type": "string"
+          },
+          "account_owner": {
+            "description": "A merchant id, a PSP name, or platform",
+            "type": "string"
+          },
+          "side": {
+            "description": "DEBIT or CREDIT",
+            "type": "string"
+          },
+          "amount": {
+            "description": "In cents, positive",
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

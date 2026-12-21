@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "test.happened v1: an event type for the outbox module's own tests only",
+  "type": "object",
+  "required": ["subject", "amount"],
+  "properties": {
+    "subject": { "type": "string" },
+    "amount": { "type": "integer" }
+  },
+  "additionalProperties": false
+}

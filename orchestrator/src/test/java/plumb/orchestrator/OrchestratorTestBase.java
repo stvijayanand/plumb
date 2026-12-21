@@ -29,12 +29,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 import plumb.ledger.Ledger;
 import plumb.outbox.Outbox;
 import plumb.outbox.OutboxEvent;
+import plumb.testsupport.PlumbKafka;
 import plumb.testsupport.PlumbPostgres;
 import tools.jackson.databind.JsonNode;
 
 /**
  * The orchestrator as its clients see it: the application on a random port, against the shared
- * Postgres container and PSP A and PSP B running in the test JVM. Tests call the payment API and
+ * Postgres and Kafka containers and PSP A and PSP B running in the test JVM. Tests call the payment API and
  * the admin API over HTTP, and read results back through {@code GET} endpoints, the ledger's
  * query interface and the outbox's query for tests: never the orchestrator's tables.
  *
@@ -56,6 +57,7 @@ import tools.jackson.databind.JsonNode;
         properties = {
             "plumb.orchestrator.capture-worker.interval=50ms",
             "plumb.orchestrator.inbox-worker.interval=50ms",
+            "plumb.outbox.relay.poll-interval=50ms",
             "plumb.orchestrator.psp-timeout=5s",
             // Long, so a test can hold a request in its risk call; RiskFallbackTest and
             // RiskCircuitBreakerTest run with the real 100 ms.
@@ -66,6 +68,7 @@ abstract class OrchestratorTestBase {
     @DynamicPropertySource
     static void dependencies(DynamicPropertyRegistry registry) {
         PlumbPostgres.registerProperties(registry);
+        PlumbKafka.registerProperties(registry);
         registry.add("plumb.orchestrator.clock-start", Simulators.CLOCK_START::toString);
         registry.add("plumb.orchestrator.psps.psp-a.url", Simulators.PSP_A.url()::toString);
         registry.add("plumb.orchestrator.psps.psp-b.url", Simulators.PSP_B_PROXY.url()::toString);

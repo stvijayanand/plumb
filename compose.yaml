@@ -1,5 +1,5 @@
-# Local development stack: Postgres, the two PSP simulator instances and the
-# payment orchestrator. Each spec adds the services it needs (Kafka, Redis, ...).
+# Local development stack: Postgres, Kafka, the two PSP simulator instances and
+# the payment orchestrator. Each spec adds the services it needs (Redis, ...).
 #
 # Roles and schema come from infra/postgres/init/01-roles.sql, which runs only
 # when the volume is empty. After changing it: docker compose down -v
@@ -34,6 +34,39 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  # One Kafka broker in KRaft mode (no ZooKeeper), sized for ADR 0003's single
+  # box. The orchestrator's outbox relay publishes to it (ADR 0009, #125) and
+  # creates its topics, payments and ledger.entries, with 6 partitions each;
+  # nothing else creates topics. Containers reach it at kafka:29092, the host at
+  # localhost:9092. Its data lives in the container: docker compose down drops
+  # the topics, and Postgres stays the record.
+  kafka:
+    # Keep in step with PlumbKafka.IMAGE in the test-support module.
+    image: apache/kafka:4.4.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # ADR 0009: topics keep 30 days of events.
+      KAFKA_LOG_RETENTION_HOURS: 720
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+    ports:
+      - "9092:9092"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
 
   # PSP A and PSP B (ADR 0008): one image, each instance with its own name,
   # port, webhook URL and secret. See psp-simulator/README.md.
@@ -72,7 +105,7 @@ services:
       <<: *psp-simulator-healthcheck
       test: ["CMD", "curl", "-fsS", "http://localhost:8082/actuator/health"]
 
-  # The payment orchestrator (#93), against Postgres and PSP A (each attempt is
+  # The payment orchestrator (#93), against Postgres, Kafka and PSP A (each attempt is
   # pinned to the PSP configured for its method, PSP A by default). Both PSPs
   # deliver their webhooks to it, and take simulated time from it (ADR 0015);
   # until it is up they retry.
@@ -88,10 +121,14 @@ services:
       # The secrets the simulators sign their webhooks with, above.
       PSP_A_WEBHOOK_SECRET: whsec_dev_only_psp_a
       PSP_B_WEBHOOK_SECRET: whsec_dev_only_psp_b
+      # Where the outbox relay publishes.
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
     ports:
       - "8080:8080"
     depends_on:
       postgres:
+        condition: service_healthy
+      kafka:
         condition: service_healthy
       psp-a:
         condition: service_healthy
