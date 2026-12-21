@@ -19,9 +19,12 @@ import org.springframework.scheduling.annotation.SchedulingConfigurer;
  * <p>It imports {@link OutboxConfiguration}, so the outbox's migrations have run before the relay
  * reads the table. {@code published_at} is on the wall clock, never the application's {@link Clock}:
  * it is operational time, not business time.
+ *
+ * <p>It also imports {@link OutboxHousekeepingConfiguration}: the purge of published rows and the
+ * relay lag metric (#129).
  */
 @Configuration(proxyBeanMethods = false)
-@Import(OutboxConfiguration.class)
+@Import({OutboxConfiguration.class, OutboxHousekeepingConfiguration.class})
 @EnableConfigurationProperties(OutboxRelayProperties.class)
 public class OutboxRelayConfiguration {
 

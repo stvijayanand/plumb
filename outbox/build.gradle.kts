@@ -1,6 +1,7 @@
 // The transactional outbox every Java module writes its events through (ADR 0009),
 // built under #92: the writer, which validates each payload against its JSON Schema
-// (#126), and the relay that sends unpublished rows to Kafka (#125).
+// (#126), and the relay that sends unpublished rows to Kafka (#125), with its purge and lag
+// metric (#129).
 
 plugins {
     id("plumb.java-conventions")
@@ -12,11 +13,15 @@ dependencies {
     implementation(libs.spring.boot.starter.flyway)
     implementation(libs.json.schema.validator)
     implementation(libs.kafka.clients)
+    // The relay lag gauge (#129), which an application with a MeterRegistry exports.
+    implementation(libs.micrometer.core)
     runtimeOnly(libs.flyway.database.postgresql)
     runtimeOnly(libs.postgresql)
 
     testImplementation(project(":test-support"))
     testImplementation(libs.spring.boot.starter.test)
+    // A MeterRegistry that binds the lag gauge, as in the orchestrator.
+    testImplementation(libs.spring.boot.starter.actuator)
 }
 
 // The event schemas have one home, schemas/events at the repository root, where

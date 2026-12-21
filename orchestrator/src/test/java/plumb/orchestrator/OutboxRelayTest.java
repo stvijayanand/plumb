@@ -13,7 +13,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * The orchestrator runs the outbox relay as one more worker (ADR 0009, #125): a payment's events
  * reach Kafka as a consumer reads them, keyed by the payment, and its ledger entries' events keyed
- * by its merchant, each key's in version order.
+ * by its merchant, each key's in version order. Its lag (#129) is exported through the actuator.
  */
 class OutboxRelayTest extends OrchestratorTestBase {
 
@@ -50,6 +50,28 @@ class OutboxRelayTest extends OrchestratorTestBase {
                 .extracting(e -> e.path("payload").path("business_key").asString())
                 .containsExactly("payment:" + paymentId + ":authorization", "payment:" + paymentId + ":capture");
         assertThat(entries).extracting(e -> e.path("aggregate_version").asLong()).containsExactly(1L, 2L);
+    }
+
+    @Test
+    void theRelayLagIsExportedThroughTheActuatorInSeconds() {
+        Merchant merchant = newMerchant("new");
+        String paymentId =
+                createPayment(merchant, UUID.randomUUID().toString(), cardPayment(100_000, "card_ok"))
+                        .string("id");
+        awaitState(merchant, paymentId, "captured");
+
+        // The relay keeps up, so the oldest unpublished row is never much older than a poll.
+        Http.Response lag =
+                await(
+                        () -> http().get("/actuator/metrics/outbox.oldest_unpublished_age"),
+                        r -> r.status() != 200 || r.at("measurements").path(0).path("value").asDouble() < 1,
+                        "the relay lag under a second");
+
+        assertThat(lag.status()).as(lag.text()).isEqualTo(200);
+        assertThat(lag.string("name")).isEqualTo("outbox.oldest_unpublished_age");
+        assertThat(lag.string("baseUnit")).isEqualTo("seconds");
+        assertThat(lag.at("measurements").path(0).path("statistic").asString()).isEqualTo("VALUE");
+        assertThat(lag.at("measurements").path(0).path("value").asDouble()).isBetween(0.0, 1.0);
     }
 
     /** The envelopes of the topic's records with this key, in the order they were sent. */
