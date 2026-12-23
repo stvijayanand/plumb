@@ -114,9 +114,25 @@ class Refunds {
                 .update();
     }
 
+    /**
+     * The PSP reported the refund succeeded at {@code succeededAt}, on the simulated clock, whether
+     * by webhook or in a status query's answer: its failure wait counts from then.
+     */
+    void succeeded(Refund refund, Instant succeededAt) {
+        jdbc.sql("UPDATE refund SET succeeded_at = ? WHERE id = ?")
+                .params(succeededAt.atOffset(ZoneOffset.UTC), refund.id())
+                .update();
+    }
+
     private Optional<WebhookWaits.Wait> waitIn(Refund refund, RefundState state) {
         Method method = payments.payment(refund.paymentId()).orElseThrow().method();
-        return waits.refundWaiting(state, method);
+        Optional<Instant> succeededAt =
+                jdbc.sql("SELECT succeeded_at FROM refund WHERE id = ?")
+                        .param(refund.id())
+                        .query((row, n) -> Optional.ofNullable(row.getObject(1, OffsetDateTime.class)))
+                        .single()
+                        .map(OffsetDateTime::toInstant);
+        return waits.refundWaiting(state, method, succeededAt);
     }
 
     private static OffsetDateTime dueAt(Optional<WebhookWaits.Wait> wait) {

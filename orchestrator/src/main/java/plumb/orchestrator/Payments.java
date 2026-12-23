@@ -639,11 +639,15 @@ class Payments {
 
     /** The wait of the attempt's payment entering {@code to}, from the PSP's times for it. */
     private Optional<WebhookWaits.Wait> waitEntering(Attempt attempt, State to) {
-        record Row(Method method, Optional<Instant> authorizedAt, Optional<Instant> submittedAt) {}
+        record Row(
+                Method method,
+                Optional<Instant> authorizedAt,
+                Optional<Instant> submittedAt,
+                Optional<Instant> succeededAt) {}
         Row row =
                 jdbc.sql(
                                 """
-                                SELECT p.method, a.authorized_at, a.submitted_at
+                                SELECT p.method, a.authorized_at, a.submitted_at, a.succeeded_at
                                 FROM attempt a JOIN payment p ON p.id = a.payment_id
                                 WHERE a.id = ?
                                 """)
@@ -651,10 +655,14 @@ class Payments {
                         .query((r, n) -> new Row(
                                 Method.fromWireName(r.getString("method")).orElseThrow(),
                                 instant(r, "authorized_at"),
-                                instant(r, "submitted_at")))
+                                instant(r, "submitted_at"),
+                                instant(r, "succeeded_at")))
                         .single();
         return waits.paymentEntering(
-                to, row.method(), attempt.psp(), new WebhookWaits.PspTimes(row.authorizedAt(), row.submittedAt()));
+                to,
+                row.method(),
+                attempt.psp(),
+                new WebhookWaits.PspTimes(row.authorizedAt(), row.submittedAt(), row.succeededAt()));
     }
 
     private static Optional<Instant> instant(ResultSet row, String column) throws SQLException {
@@ -695,6 +703,16 @@ class Payments {
     void submitted(Attempt attempt, String pspReference, Instant submittedAt) {
         jdbc.sql("UPDATE attempt SET psp_reference = ?, submitted_at = ? WHERE id = ?")
                 .params(pspReference, utc(submittedAt), attempt.id())
+                .update();
+    }
+
+    /**
+     * The PSP reported the ACH debit succeeded at {@code succeededAt}, on the simulated clock,
+     * whether by webhook or in a status query's answer: its return wait counts from then.
+     */
+    void succeeded(Attempt attempt, Instant succeededAt) {
+        jdbc.sql("UPDATE attempt SET succeeded_at = ? WHERE id = ?")
+                .params(utc(succeededAt), attempt.id())
                 .update();
     }
 

@@ -85,8 +85,12 @@ class LostWebhookTest extends OrchestratorTestBase {
         assertThat(ledgerKinds(merchant)).isEmpty();
     }
 
+    /**
+     * The wait counts from the PSP's success, not from when Plumb learned of it (#134): the
+     * success's webhook lost, Plumb learns of it a day late, from the processing query.
+     */
     @Test
-    void anAchDebitsLostReturnIsQueriedThreeBusinessDaysAfterItSucceeded() {
+    void anAchDebitsLostReturnIsQueriedThreeBusinessDaysAfterThePspSucceeded() {
         clockToAMonday();
         dropWebhooks();
         Merchant merchant = newMerchant("established");
@@ -94,8 +98,9 @@ class LostWebhookTest extends OrchestratorTestBase {
         advanceClock("P3D");
         assertThat(state(merchant, payment)).isEqualTo("succeeded");
 
-        // Succeeded here Thursday; returned at the PSP Friday, its webhook lost; queried Tuesday.
-        advanceClock("P4DT23H");
+        // Succeeded at the PSP Wednesday, here Thursday; returned at the PSP Friday, its webhook
+        // lost; queried Monday, three business days after the PSP's success.
+        advanceClock("P3DT23H");
         assertThat(state(merchant, payment)).isEqualTo("succeeded");
         advanceClock("PT1H");
 
@@ -197,6 +202,10 @@ class LostWebhookTest extends OrchestratorTestBase {
         assertThat(ledgerKinds(merchant)).containsExactly("CAPTURE", "REFUND");
     }
 
+    /**
+     * The wait counts from the PSP's success, not from when Plumb learned of it (#134): the
+     * success's webhook lost, Plumb learns of it a day late, from the requested query.
+     */
     @Test
     void anAchRefundsLostFailureAfterItSucceededIsQueriedAndRaisesABreak() {
         clockToAMonday();
@@ -208,8 +217,11 @@ class LostWebhookTest extends OrchestratorTestBase {
         advanceClock("P5D");
         assertThat(getRefund(merchant, payment.id(), refundId).string("state")).isEqualTo("succeeded");
 
-        // Succeeded here Tuesday; failed at the PSP Wednesday, its webhook lost; queried Friday.
-        advanceClock("P3D");
+        // Succeeded at the PSP Monday, here Tuesday; failed at the PSP Wednesday, its webhook
+        // lost; queried Thursday, three business days after the PSP's success.
+        advanceClock("P1DT23H");
+        assertThat(getRefund(merchant, payment.id(), refundId).string("state")).isEqualTo("succeeded");
+        advanceClock("PT1H");
 
         assertThat(getRefund(merchant, payment.id(), refundId).string("state")).isEqualTo("failed");
         assertThat(ledgerKinds(merchant)).containsExactly("CAPTURE", "REFUND");
