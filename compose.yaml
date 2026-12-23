@@ -105,10 +105,10 @@ services:
       <<: *psp-simulator-healthcheck
       test: ["CMD", "curl", "-fsS", "http://localhost:8082/actuator/health"]
 
-  # The payment orchestrator (#93), against Postgres, Kafka and PSP A (each attempt is
-  # pinned to the PSP configured for its method, PSP A by default). Both PSPs
-  # deliver their webhooks to it, and take simulated time from it (ADR 0015);
-  # until it is up they retry.
+  # The payment orchestrator (#93), against Postgres, Kafka and both PSPs: each
+  # attempt is routed, after its risk check, to the first PSP configured for its
+  # method, and stays with it (ADR 0008, #136). Both PSPs deliver their webhooks
+  # to it, and take simulated time from it (ADR 0015); until it is up they retry.
   orchestrator:
     build:
       context: .
@@ -121,6 +121,9 @@ services:
       # The secrets the simulators sign their webhooks with, above.
       PSP_A_WEBHOOK_SECRET: whsec_dev_only_psp_a
       PSP_B_WEBHOOK_SECRET: whsec_dev_only_psp_b
+      # Each method's PSPs, primary first; both simulators support both methods.
+      PLUMB_ORCHESTRATOR_ROUTING_CARD: psp-a, psp-b
+      PLUMB_ORCHESTRATOR_ROUTING_ACH: psp-a, psp-b
       # Where the outbox relay publishes.
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
     ports:

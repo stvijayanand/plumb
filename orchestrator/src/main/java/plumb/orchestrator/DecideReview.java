@@ -19,9 +19,9 @@ import tools.jackson.databind.json.JsonMapper;
  * <ul>
  *   <li>a card, approved: <i>authorized</i>, and the capture worker captures it. No PSP call.
  *   <li>a card, declined: <i>voiding</i>, then the PSP void, keyed {@code <attempt id>:void}.
- *   <li>an ACH payment, approved: <i>submitting</i>, then the PSP submit, keyed {@code <attempt
- *       id>:submit}; or <i>failed</i>, with no PSP call, if the merchant's mandate for its token
- *       was revoked while it waited (#103).
+ *   <li>an ACH payment, approved: routed to its PSP (#136), <i>submitting</i>, then the PSP submit,
+ *       keyed {@code <attempt id>:submit}; or <i>failed</i>, with no PSP call and no PSP, if the
+ *       merchant's mandate for its token was revoked while it waited (#103).
  *   <li>an ACH payment, declined: <i>canceled</i>. Nothing reached the PSP, so no PSP call.
  * </ul>
  *
@@ -88,6 +88,7 @@ class DecideReview {
     private final PspCalls pspCalls;
     private final RequestCommits requestCommits;
     private final RevokedMandates mandates;
+    private final PspRouter router;
     private final JsonMapper json;
 
     DecideReview(
@@ -97,6 +98,7 @@ class DecideReview {
             PspCalls pspCalls,
             RequestCommits requestCommits,
             RevokedMandates mandates,
+            PspRouter router,
             JsonMapper json) {
         this.transactions = transactions;
         this.idempotency = idempotency;
@@ -104,6 +106,7 @@ class DecideReview {
         this.pspCalls = pspCalls;
         this.requestCommits = requestCommits;
         this.mandates = mandates;
+        this.router = router;
         this.json = json;
     }
 
@@ -186,7 +189,11 @@ class DecideReview {
                     // Revoked while it waited in review: no debit is submitted on it.
                     next = State.FAILED;
                 }
-                payments.transition(payments.currentAttempt(payment.id()), next);
+                Payments.Attempt attempt = payments.currentAttempt(payment.id());
+                if (next == State.SUBMITTING) {
+                    payments.route(attempt, router.route(payment.method()));
+                }
+                payments.transition(attempt, next);
                 idempotency.resource(merchantId, request.idempotencyKey(), payment.id().toString());
                 if (next == State.AUTHORIZED || next == State.CANCELED || next == State.FAILED) {
                     // No PSP call: the decision is done.

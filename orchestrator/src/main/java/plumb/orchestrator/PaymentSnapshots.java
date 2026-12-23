@@ -139,7 +139,8 @@ final class PaymentSnapshots {
                 raised.attempt().id(),
                 raised.refundId(),
                 raised.attempt().state().wireName(),
-                raised.attempt().psp(),
+                // A fact's PSP: the attempt has none if it never reached one.
+                fact == null ? raised.attempt().psp() : fact.psp(),
                 fact == null ? null : fact.eventId(),
                 fact == null ? null : fact.type(),
                 fact == null ? null : fact.amount(),

@@ -4,8 +4,10 @@ import java.math.BigDecimal;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
@@ -15,7 +17,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param clockStart where the simulated clock starts on a fresh database (ADR 0015)
  * @param clock how an advance drives the simulators
  * @param psps each PSP by name: {@code psp-a}, {@code psp-b}
- * @param routing the PSP each method's attempts are pinned to
+ * @param routing each method's PSPs, in the order the router tries them, primary first
  * @param pspTimeout how long a PSP call waits for its answer before its outcome is unknown
  * @param captureWorker the capture worker's polling
  * @param inboxWorker the inbox worker's polling
@@ -33,7 +35,7 @@ record OrchestratorProperties(
         Instant clockStart,
         @DefaultValue ClockSteps clock,
         Map<String, Psp> psps,
-        Map<Method, String> routing,
+        Map<Method, List<String>> routing,
         @DefaultValue("10s") Duration pspTimeout,
         CaptureWorker captureWorker,
         @DefaultValue InboxWorker inboxWorker,
@@ -48,21 +50,38 @@ record OrchestratorProperties(
     OrchestratorProperties {
         Objects.requireNonNull(clockStart, "plumb.orchestrator.clock-start");
         psps = Map.copyOf(psps);
-        routing = Map.copyOf(routing);
+        routing = routing == null ? Map.of() : Map.copyOf(routing);
         for (Method method : Method.values()) {
-            String psp = routing.get(method);
-            if (psp == null || !psps.containsKey(psp)) {
-                throw new IllegalArgumentException(
-                        "plumb.orchestrator.routing." + method.wireName() + " names no configured PSP");
+            String key = "plumb.orchestrator.routing." + method.wireName();
+            if (psps.values().stream().noneMatch(psp -> psp.supports(method))) {
+                throw new IllegalArgumentException("No PSP in plumb.orchestrator.psps supports " + method.wireName());
+            }
+            List<String> names = names(routing, method);
+            if (names.isEmpty()) {
+                throw new IllegalArgumentException(key + " names no PSP");
+            }
+            for (String name : names) {
+                if (!psps.containsKey(name)) {
+                    throw new IllegalArgumentException(key + " names " + name + ", which is not a configured PSP");
+                }
+                if (!psps.get(name).supports(method)) {
+                    throw new IllegalArgumentException(
+                            key + " names " + name + ", which does not support " + method.wireName());
+                }
             }
         }
         Objects.requireNonNull(captureWorker, "plumb.orchestrator.capture-worker");
         fees = fees == null ? new Fees(Map.of(), Map.of()) : fees;
     }
 
-    /** The PSP an attempt for {@code method} is pinned to. */
-    String pspFor(Method method) {
-        return routing.get(method);
+    /** The PSPs an attempt for {@code method} may be routed to, primary first. */
+    List<String> routing(Method method) {
+        return names(routing, method);
+    }
+
+    private static List<String> names(Map<Method, List<String>> routing, Method method) {
+        List<String> names = routing.get(method);
+        return names == null ? List.of() : names.stream().filter(n -> !n.isBlank()).toList();
     }
 
     /** Whether a PSP of this name is configured. */
@@ -85,14 +104,27 @@ record OrchestratorProperties(
      * @param authorizationExpiry how long its card authorizations last, which the pending entry's
      *     expiry is counted from
      * @param webhookSecret the secret its webhooks are signed with (HMAC-SHA256)
+     * @param methods the methods it supports: only these are routed to it
      */
-    record Psp(URI url, @DefaultValue("7d") Duration authorizationExpiry, String webhookSecret) {
+    record Psp(
+            URI url,
+            @DefaultValue("7d") Duration authorizationExpiry,
+            String webhookSecret,
+            Set<Method> methods) {
 
         Psp {
             Objects.requireNonNull(url, "url");
             if (webhookSecret == null || webhookSecret.isBlank()) {
                 throw new IllegalArgumentException("each PSP needs a webhook-secret");
             }
+            if (methods == null || methods.isEmpty()) {
+                throw new IllegalArgumentException("each PSP needs the methods it supports");
+            }
+            methods = Set.copyOf(methods);
+        }
+
+        boolean supports(Method method) {
+            return methods.contains(method);
         }
     }
 

@@ -77,7 +77,7 @@ class DueRetries {
                                 payments.stopRetrying(paymentId);
                                 return false;
                             }
-                            payments.openScheduledAttempt(paymentId, properties.pspFor(payment.method()));
+                            payments.openScheduledAttempt(paymentId);
                             return true;
                         });
         if (!opened) {
