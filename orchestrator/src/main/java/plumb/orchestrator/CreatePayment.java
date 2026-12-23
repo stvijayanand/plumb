@@ -115,7 +115,6 @@ class CreatePayment {
     private final RequestCommits requestCommits;
     private final RevokedMandates mandates;
     private final AttemptRisk attemptRisk;
-    private final OrchestratorProperties properties;
     private final JsonMapper json;
 
     CreatePayment(
@@ -126,7 +125,6 @@ class CreatePayment {
             RequestCommits requestCommits,
             RevokedMandates mandates,
             AttemptRisk attemptRisk,
-            OrchestratorProperties properties,
             JsonMapper json) {
         this.transactions = transactions;
         this.idempotency = idempotency;
@@ -135,7 +133,6 @@ class CreatePayment {
         this.requestCommits = requestCommits;
         this.mandates = mandates;
         this.attemptRisk = attemptRisk;
-        this.properties = properties;
         this.json = json;
     }
 
@@ -271,8 +268,7 @@ class CreatePayment {
                         request.method(),
                         request.amount(),
                         request.pspToken(),
-                        request.invoiceReference(),
-                        properties.pspFor(request.method()));
+                        request.invoiceReference());
                 idempotency.resource(
                         request.merchantId(), request.idempotencyKey(), paymentId.toString());
                 yield new Start.Resume(paymentId, claimed.lockedUntil());
