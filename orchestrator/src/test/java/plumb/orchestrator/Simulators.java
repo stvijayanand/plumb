@@ -26,7 +26,7 @@ final class Simulators {
     /**
      * The orchestrator reaches PSP B through this proxy, which forwards everything unless a test
      * asks it to refuse clock pushes. PSP A is every method's primary, so PSP B sees only pushes,
-     * but in {@link PspRoutingTest}, where PSP A takes card only.
+     * except in {@link PspRoutingTest}, where PSP A takes card only and ACH goes to PSP B.
      */
     static final ClockPushProxy PSP_B_PROXY = new ClockPushProxy(PSP_B.url());
 
