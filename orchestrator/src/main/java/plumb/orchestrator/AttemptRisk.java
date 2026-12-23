@@ -22,7 +22,7 @@ class AttemptRisk {
     private final RiskCheck riskCheck;
     private final RevokedMandates mandates;
     private final SimulatedClock clock;
-    private final OrchestratorProperties properties;
+    private final PspRouter router;
 
     AttemptRisk(
             TransactionTemplate transactions,
@@ -30,13 +30,13 @@ class AttemptRisk {
             RiskCheck riskCheck,
             RevokedMandates mandates,
             SimulatedClock clock,
-            OrchestratorProperties properties) {
+            PspRouter router) {
         this.transactions = transactions;
         this.payments = payments;
         this.riskCheck = riskCheck;
         this.mandates = mandates;
         this.clock = clock;
-        this.properties = properties;
+        this.router = router;
     }
 
     /**
@@ -61,8 +61,7 @@ class AttemptRisk {
                                     Payments.Attempt current = payments.currentAttempt(paymentId);
                                     return current.counted() || locked.state() != State.CREATED
                                             ? current
-                                            : payments.openAttempt(
-                                                    paymentId, properties.pspFor(payment.method()));
+                                            : payments.openAttempt(paymentId);
                                 });
         if (attempt.state() != State.CREATED) {
             return new BeforePsp(payment, attempt);
@@ -79,7 +78,8 @@ class AttemptRisk {
         // T2: the risk outcome, which never changes after, and the new state. A fallback that
         // declines closes the attempt uncounted and leaves the payment in created. An ACH debit
         // about to be submitted on a mandate revoked since the payment was created fails instead,
-        // with no PSP call. If another request committed an outcome meanwhile, that one stands.
+        // with no PSP call. An attempt going on to a PSP is routed now. If another request
+        // committed an outcome meanwhile, that one stands.
         Payments.Attempt decided =
                 transactions.execute(
                         status -> {
@@ -95,6 +95,9 @@ class AttemptRisk {
                                 State next = stateAfterRisk(payment.method(), outcome.value());
                                 if (next == State.SUBMITTING && mandates.blockSubmit(payment)) {
                                     next = State.FAILED;
+                                }
+                                if (next != State.DECLINED && next != State.FAILED) {
+                                    payments.route(current, router.route(payment.method()));
                                 }
                                 payments.transition(current, next);
                             }

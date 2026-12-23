@@ -87,20 +87,27 @@ plumb:
       # A webhook the PSP dropped never comes, and the sweeper's status query
       # recovers its fact (#119), so a step needn't wait long for it.
       fact-patience: 5s
+    # Each PSP declares the methods it supports: only those are routed to it.
     psps:
       psp-a:
         url: ${PSP_A_URL:http://localhost:8081}
         authorization-expiry: 7d
         # Dev-only; Docker Compose gives the simulator the same one.
         webhook-secret: ${PSP_A_WEBHOOK_SECRET:whsec_dev_only_psp_a}
+        methods: card, ach
       psp-b:
         url: ${PSP_B_URL:http://localhost:8082}
         authorization-expiry: 7d
         webhook-secret: ${PSP_B_WEBHOOK_SECRET:whsec_dev_only_psp_b}
-    # Each attempt is pinned to the PSP configured for its method.
+        methods: card, ach
+    # Each method's PSPs, comma-separated, primary first (ADR 0008). The router
+    # picks an attempt's PSP in T2, after its risk check: the first that
+    # supports the method. Every later call on the attempt stays with it.
+    # Startup fails if a method has no PSP, or names one that is unknown or
+    # doesn't support it.
     routing:
-      card: psp-a
-      ach: psp-a
+      card: psp-a, psp-b
+      ach: psp-a, psp-b
     psp-timeout: 10s
     capture-worker:
       interval: 1s

@@ -78,6 +78,7 @@ class Payments {
     /** Why an attempt closed without counting toward the cap: the fallback declined it. */
     static final String RISK_UNAVAILABLE = "RISK_UNAVAILABLE";
 
+    /** An attempt. Its {@code psp} is null until T2 routes it, and stays null if it ends at risk. */
     record Attempt(
             UUID id,
             UUID paymentId,
@@ -108,7 +109,17 @@ class Payments {
 
     static final String TOPIC = "payments";
     static final String AGGREGATE_TYPE = "payment";
-    static final int SCHEMA_VERSION = 1;
+
+    /**
+     * The major schema version of each event type's payload. {@code attempt.updated} and {@code
+     * payment.updated} are at 2: an attempt's PSP may be null (#136).
+     */
+    private static int schemaVersion(String type) {
+        return switch (type) {
+            case "attempt.updated", "payment.updated" -> 2;
+            default -> 1;
+        };
+    }
 
     private final JdbcClient jdbc;
     private final Outbox outbox;
@@ -245,10 +256,10 @@ class Payments {
                 UUID.nameUUIDFromBytes(
                         ("payments:" + paymentId + ":" + version).getBytes(StandardCharsets.UTF_8));
         return new NewEvent(
-                eventId, TOPIC, type, SCHEMA_VERSION, AGGREGATE_TYPE, paymentId.toString(), payload);
+                eventId, TOPIC, type, schemaVersion(type), AGGREGATE_TYPE, paymentId.toString(), payload);
     }
 
-    /** Inserts the payment in <i>created</i>, with its first attempt pinned to {@code psp}. */
+    /** Inserts the payment in <i>created</i>, with its first attempt, which has no PSP until T2 routes it. */
     Attempt create(
             UUID paymentId,
             String merchantId,
@@ -256,8 +267,7 @@ class Payments {
             Method method,
             long amount,
             String pspToken,
-            String invoiceReference,
-            String psp) {
+            String invoiceReference) {
         jdbc.sql(
                         """
                         INSERT INTO payment (id, merchant_id, idempotency_key, method, amount,
@@ -277,10 +287,10 @@ class Payments {
         UUID attemptId = UUID.randomUUID();
         jdbc.sql(
                         """
-                        INSERT INTO attempt (id, payment_id, number, psp, state)
-                        VALUES (?, ?, 1, ?, ?)
+                        INSERT INTO attempt (id, payment_id, number, state)
+                        VALUES (?, ?, 1, ?)
                         """)
-                .params(attemptId, paymentId, psp, State.CREATED.wireName())
+                .params(attemptId, paymentId, State.CREATED.wireName())
                 .update();
         changes().payment(paymentId, null, State.CREATED);
         changes().attempt(paymentId, attemptId, null, State.CREATED);
@@ -288,18 +298,18 @@ class Payments {
     }
 
     /**
-     * Opens the payment's next attempt, in <i>created</i>, pinned to {@code psp}, after an attempt
-     * that closed uncounted: the payment itself stays in <i>created</i>.
+     * Opens the payment's next attempt, in <i>created</i> with no PSP until T2 routes it, after an
+     * attempt that closed uncounted: the payment itself stays in <i>created</i>.
      */
-    Attempt openAttempt(UUID paymentId, String psp) {
+    Attempt openAttempt(UUID paymentId) {
         int number = currentAttempt(paymentId).number() + 1;
         UUID attemptId = UUID.randomUUID();
         jdbc.sql(
                         """
-                        INSERT INTO attempt (id, payment_id, number, psp, state)
-                        VALUES (?, ?, ?, ?, ?)
+                        INSERT INTO attempt (id, payment_id, number, state)
+                        VALUES (?, ?, ?, ?)
                         """)
-                .params(attemptId, paymentId, number, psp, State.CREATED.wireName())
+                .params(attemptId, paymentId, number, State.CREATED.wireName())
                 .update();
         changes().attempt(paymentId, attemptId, null, State.CREATED);
         return attempt(attemptId).orElseThrow();
@@ -334,14 +344,14 @@ class Payments {
 
     /**
      * The scheduled retry falls due: the payment goes back to <i>created</i> and opens its next
-     * attempt, pinned to {@code psp}. The caller holds the payment's row lock.
+     * attempt, with no PSP until T2 routes it. The caller holds the payment's row lock.
      */
-    Attempt openScheduledAttempt(UUID paymentId, String psp) {
+    Attempt openScheduledAttempt(UUID paymentId) {
         jdbc.sql("UPDATE payment SET state = ?, retry_at = NULL WHERE id = ?")
                 .params(State.CREATED.wireName(), paymentId)
                 .update();
         changes().payment(paymentId, State.RETRY_SCHEDULED, State.CREATED);
-        return openAttempt(paymentId, psp);
+        return openAttempt(paymentId);
     }
 
     /**
@@ -671,6 +681,20 @@ class Payments {
 
     private static OffsetDateTime utc(Instant at) {
         return at.atOffset(ZoneOffset.UTC);
+    }
+
+    /**
+     * Routes the attempt to {@code psp} (T2), which every later call on it goes to. It never
+     * changes after.
+     */
+    void route(Attempt attempt, String psp) {
+        int updated =
+                jdbc.sql("UPDATE attempt SET psp = ? WHERE id = ? AND psp IS NULL")
+                        .params(psp, attempt.id())
+                        .update();
+        if (updated != 1) {
+            throw new IllegalStateException("attempt " + attempt.id() + " is already routed");
+        }
     }
 
     /** Commits the attempt's risk outcome (T2). It never changes after. */

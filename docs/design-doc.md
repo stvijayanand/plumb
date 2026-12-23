@@ -103,7 +103,7 @@ Components 1, 2 and 7 share one Postgres database, so a ledger posting, the stat
 1. **Ingress.** Validate the request; a missing `Idempotency-Key` is a 400.
 2. **T1.** Claim the idempotency key and insert the payment in *created*, in one transaction ([ADR 0007](adr/0007-api-idempotency-keys.md)).
 3. **Risk call.** No transaction or row lock is held. The orchestrator waits up to 100 ms ([ADR 0010](adr/0010-synchronous-risk-check.md)).
-4. **T2.** Commit the attempt's risk outcome (the risk decision, or the fallback from [ADR 0012](adr/0012-risk-fallback-by-payment-group.md)) and the new state. The outcome never changes after this.
+4. **T2.** Commit the attempt's risk outcome (the risk decision, or the fallback from [ADR 0012](adr/0012-risk-fallback-by-payment-group.md)) and the new state. The outcome never changes after this. An attempt going on to a PSP is routed here, and stays with that PSP ([ADR 0008](adr/0008-one-psp-interface-simulator-first.md)).
 5. **PSP call.** Card authorize (with `authenticate=true` for step up) or ACH submit, through `PspGateway` ([ADR 0008](adr/0008-one-psp-interface-simulator-first.md)). Declined attempts make no PSP call.
 6. **T3.** Apply the PSP result through the shared apply-PSP-fact function: new state, the pending entry (card only), the outbox row and the saved response.
 7. **Reply.** An approved card payment is then captured in full by a background capture worker, not by the request. The client learns of the capture from the event or a `GET`.
@@ -397,7 +397,7 @@ Keys are required on every mutating endpoint and stored in Postgres in the payme
 
 ### PSP interface
 
-One `PspGateway` interface shaped by the state machine, not by any vendor; sealed results including `Unknown` and `NoRecord`; webhooks normalised into an inbox of PSP facts with `UNIQUE(psp, psp_event_id)`. Two simulator instances come first, with per-attempt pinning and circuit-breaker failover; a Stripe test-mode adapter must pass the same contract suite in phase 5 ([ADR 0008](adr/0008-one-psp-interface-simulator-first.md); [Stripe research](https://github.com/stvijayanand/plumb/blob/research/stripe-test-mode/docs/research/stripe-test-mode-psp-shape.md)). Settlement and PSP fees sit outside the interface: each PSP writes a normalised daily settlement file, and a reported fee that differs from the configured schedule is a break.
+One `PspGateway` interface shaped by the state machine, not by any vendor; sealed results including `Unknown` and `NoRecord`; webhooks normalised into an inbox of PSP facts with `UNIQUE(psp, psp_event_id)`. Two simulator instances come first, with per-attempt pinning and circuit-breaker failover. The router picks the attempt's PSP after the risk check, in T2, from the method's PSPs in configured order (primary first), only among PSPs that declare the method; an attempt that ends at risk has no PSP ([#136](https://github.com/stvijayanand/plumb/issues/136)). A Stripe test-mode adapter must pass the same contract suite in phase 5 ([ADR 0008](adr/0008-one-psp-interface-simulator-first.md); [Stripe research](https://github.com/stvijayanand/plumb/blob/research/stripe-test-mode/docs/research/stripe-test-mode-psp-shape.md)). Settlement and PSP fees sit outside the interface: each PSP writes a normalised daily settlement file, and a reported fee that differs from the configured schedule is a break.
 
 ## 7. Payer risk decisioning
 
