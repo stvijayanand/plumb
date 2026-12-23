@@ -323,6 +323,7 @@ class PspFacts {
      */
     private void debitSucceeded(Payments.Payment payment, Payments.Attempt attempt, PspFact fact) {
         payments.captured(attempt, fact.amount());
+        payments.succeeded(attempt, fact.occurredAt());
         payments.transition(attempt, State.SUCCEEDED);
         Capture capture =
                 new Capture(
@@ -418,6 +419,7 @@ class PspFacts {
     private void refundSucceeded(
             Payments.Payment payment, Payments.Attempt attempt, Refunds.Refund refund, PspFact fact) {
         refunds.recordPspReference(refund, fact.pspReference());
+        refunds.succeeded(refund, fact.occurredAt());
         refunds.transition(refund, RefundState.SUCCEEDED);
         refunds.posted(refund);
         Refund recorded = new Refund(refund.id().toString(), payment.id().toString(), fact.amount());
