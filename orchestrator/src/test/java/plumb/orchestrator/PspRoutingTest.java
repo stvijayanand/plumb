@@ -2,6 +2,7 @@ package plumb.orchestrator;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -86,6 +87,35 @@ class PspRoutingTest extends OrchestratorTestBase {
                         "created null", "declined null", "created null", "submitting psp-b", "processing psp-b");
     }
 
+    /**
+     * An ACH payment held for review makes no PSP call until an analyst approves it, so it is
+     * routed then, right before the submit: declined in review, it never has a PSP.
+     */
+    @Test
+    void anAchPaymentInReviewIsRoutedOnlyWhenAnAnalystApprovesIt() {
+        Merchant merchant = newMerchant("new");
+        risk.script(merchant.id(), request -> Optional.of(RiskDecision.REVIEW));
+        Http.Response toApprove =
+                createPayment(merchant, UUID.randomUUID().toString(), achPayment(80_000, "bank_ok"));
+        Http.Response toDecline =
+                createPayment(merchant, UUID.randomUUID().toString(), achPayment(80_000, "bank_ok"));
+
+        assertThat(toApprove.string("state")).isEqualTo("in_review");
+        assertThat(toApprove.at("attempts").get(0).path("psp").isNull()).as("not routed in review").isTrue();
+
+        Http.Response approved = decide(toApprove.string("id"), "approve");
+        Http.Response declined = decide(toDecline.string("id"), "decline");
+
+        assertThat(approved.status()).as(approved.text()).isEqualTo(200);
+        assertThat(approved.string("state")).isEqualTo("processing");
+        String attemptId = approved.at("attempts").get(0).path("id").asString();
+        assertThat(approved.at("attempts").get(0).path("psp").asString()).isEqualTo("psp-b");
+        assertThat(Simulators.PSP_B.admin().factTypes(attemptId)).containsExactly("debit_processing");
+        assertThat(declined.status()).as(declined.text()).isEqualTo(200);
+        assertThat(declined.string("state")).isEqualTo("canceled");
+        assertThat(declined.at("attempts").get(0).path("psp").isNull()).isTrue();
+    }
+
     /** A refund goes to the PSP of the attempt that captured the payment: here PSP B. */
     @Test
     void aRefundGoesToThePspOfTheAttemptThatCapturedThePayment() {
@@ -112,5 +142,12 @@ class PspRoutingTest extends OrchestratorTestBase {
                 .filteredOn(e -> e.type().equals("refund.updated"))
                 .extracting(e -> e.payload().path("psp").asString())
                 .containsOnly("psp-b");
+    }
+
+    private Http.Response decide(String paymentId, String decision) {
+        return http().post(
+                "/admin/payments/" + paymentId + "/review-decision",
+                Map.of("Idempotency-Key", UUID.randomUUID().toString()),
+                "{\"decision\":\"%s\"}".formatted(decision));
     }
 }

@@ -78,7 +78,8 @@ class AttemptRisk {
         // T2: the risk outcome, which never changes after, and the new state. A fallback that
         // declines closes the attempt uncounted and leaves the payment in created. An ACH debit
         // about to be submitted on a mandate revoked since the payment was created fails instead,
-        // with no PSP call. An attempt going on to a PSP is routed now. If another request
+        // with no PSP call. An attempt going on to a PSP call is routed now; an ACH payment held for
+        // review is routed when an analyst approves it. If another request
         // committed an outcome meanwhile, that one stands.
         Payments.Attempt decided =
                 transactions.execute(
@@ -96,7 +97,7 @@ class AttemptRisk {
                                 if (next == State.SUBMITTING && mandates.blockSubmit(payment)) {
                                     next = State.FAILED;
                                 }
-                                if (next != State.DECLINED && next != State.FAILED) {
+                                if (next == State.AUTHORIZING || next == State.SUBMITTING) {
                                     payments.route(current, router.route(payment.method()));
                                 }
                                 payments.transition(current, next);
