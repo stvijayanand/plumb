@@ -113,7 +113,7 @@ class SimulatorPspGatewayContractTest {
             return new OrchestratorProperties(
                     Instant.parse("2027-01-04T15:00:00Z"),
                     null,
-                    Map.of(name, new OrchestratorProperties.Psp(url, Duration.ofDays(7), secret(), EnumSet.allOf(Method.class))),
+                    Map.of(name, new OrchestratorProperties.Psp(url, Duration.ofDays(7), secret(), EnumSet.allOf(Method.class), null)),
                     Map.of(Method.CARD, List.of(name), Method.ACH, List.of(name)),
                     PSP_TIMEOUT,
                     new OrchestratorProperties.CaptureWorker(Duration.ofSeconds(1)),

@@ -29,9 +29,10 @@ final class PspCallLog implements PspGateway {
      * One call: its operation ({@code authorize}, {@code capture}, {@code void}, {@code submit},
      * {@code cancel}, {@code refund}, {@code query}, {@code query refund}), its attempt, its amount
      * (0 where it has none) and its PSP key (null for a query, which has none). A refund call's
-     * attempt is the one the refund is against; a refund query's is the refund id.
+     * attempt is the one the refund is against; a refund query's is the refund id. {@code psp} is
+     * the PSP it is sent to.
      */
-    record Call(String operation, String attemptId, long amount, String pspKey) {}
+    record Call(String operation, String attemptId, long amount, String pspKey, String psp) {}
 
     /** A call and what the orchestrator got back for it, after how long. */
     record Answered(Call call, PspResult result, Duration took) {}
@@ -108,53 +109,53 @@ final class PspCallLog implements PspGateway {
     @Override
     public PspResult authorize(String psp, String attemptId, long amount, String cardToken, boolean authenticate) {
         return call(
-                new Call("authorize", attemptId, amount, PspKey.of(attemptId, "authorize").value()),
+                new Call("authorize", attemptId, amount, PspKey.of(attemptId, "authorize").value(), psp),
                 () -> delegate.authorize(psp, attemptId, amount, cardToken, authenticate));
     }
 
     @Override
     public PspResult capture(String psp, String attemptId, long amount) {
         return call(
-                new Call("capture", attemptId, amount, PspKey.of(attemptId, "capture").value()),
+                new Call("capture", attemptId, amount, PspKey.of(attemptId, "capture").value(), psp),
                 () -> delegate.capture(psp, attemptId, amount));
     }
 
     @Override
     public PspResult voidAuthorization(String psp, String attemptId) {
         return call(
-                new Call("void", attemptId, 0, PspKey.of(attemptId, "void").value()),
+                new Call("void", attemptId, 0, PspKey.of(attemptId, "void").value(), psp),
                 () -> delegate.voidAuthorization(psp, attemptId));
     }
 
     @Override
     public PspResult submitAch(String psp, String attemptId, long amount, String bankAccountToken) {
         return call(
-                new Call("submit", attemptId, amount, PspKey.of(attemptId, "submit").value()),
+                new Call("submit", attemptId, amount, PspKey.of(attemptId, "submit").value(), psp),
                 () -> delegate.submitAch(psp, attemptId, amount, bankAccountToken));
     }
 
     @Override
     public PspResult cancelAch(String psp, String attemptId) {
         return call(
-                new Call("cancel", attemptId, 0, PspKey.of(attemptId, "cancel").value()),
+                new Call("cancel", attemptId, 0, PspKey.of(attemptId, "cancel").value(), psp),
                 () -> delegate.cancelAch(psp, attemptId));
     }
 
     @Override
     public PspResult refund(String psp, String refundId, String attemptId, long amount) {
         return call(
-                new Call("refund", attemptId, amount, PspKey.refund(refundId).value()),
+                new Call("refund", attemptId, amount, PspKey.refund(refundId).value(), psp),
                 () -> delegate.refund(psp, refundId, attemptId, amount));
     }
 
     @Override
     public PspResult queryRefund(String psp, String refundId) {
-        return call(new Call("query refund", refundId, 0, null), () -> delegate.queryRefund(psp, refundId));
+        return call(new Call("query refund", refundId, 0, null, psp), () -> delegate.queryRefund(psp, refundId));
     }
 
     @Override
     public PspResult queryPayment(String psp, String attemptId) {
-        return call(new Call("query", attemptId, 0, null), () -> delegate.queryPayment(psp, attemptId));
+        return call(new Call("query", attemptId, 0, null, psp), () -> delegate.queryPayment(psp, attemptId));
     }
 
     private PspResult call(Call call, Supplier<PspResult> real) {
