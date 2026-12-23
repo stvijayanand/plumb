@@ -4,14 +4,11 @@ import java.math.BigDecimal;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Arrays;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
@@ -20,8 +17,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param clockStart where the simulated clock starts on a fresh database (ADR 0015)
  * @param clock how an advance drives the simulators
  * @param psps each PSP by name: {@code psp-a}, {@code psp-b}
- * @param routing each method's PSPs, comma-separated, in the order the router tries them, primary
- *     first
+ * @param routing each method's PSPs, in the order the router tries them, primary first
  * @param pspTimeout how long a PSP call waits for its answer before its outcome is unknown
  * @param captureWorker the capture worker's polling
  * @param inboxWorker the inbox worker's polling
@@ -39,7 +35,7 @@ record OrchestratorProperties(
         Instant clockStart,
         @DefaultValue ClockSteps clock,
         Map<String, Psp> psps,
-        Map<Method, String> routing,
+        Map<Method, List<String>> routing,
         @DefaultValue("10s") Duration pspTimeout,
         CaptureWorker captureWorker,
         @DefaultValue InboxWorker inboxWorker,
@@ -60,7 +56,7 @@ record OrchestratorProperties(
             if (psps.values().stream().noneMatch(psp -> psp.supports(method))) {
                 throw new IllegalArgumentException("No PSP in plumb.orchestrator.psps supports " + method.wireName());
             }
-            List<String> names = names(routing.get(method));
+            List<String> names = names(routing, method);
             if (names.isEmpty()) {
                 throw new IllegalArgumentException(key + " names no PSP");
             }
@@ -80,13 +76,12 @@ record OrchestratorProperties(
 
     /** The PSPs an attempt for {@code method} may be routed to, primary first. */
     List<String> routing(Method method) {
-        return names(routing.get(method));
+        return names(routing, method);
     }
 
-    private static List<String> names(String commaSeparated) {
-        return commaSeparated == null
-                ? List.of()
-                : Arrays.stream(commaSeparated.split(",")).map(String::strip).filter(n -> !n.isEmpty()).toList();
+    private static List<String> names(Map<Method, List<String>> routing, Method method) {
+        List<String> names = routing.get(method);
+        return names == null ? List.of() : names.stream().filter(n -> !n.isBlank()).toList();
     }
 
     /** Whether a PSP of this name is configured. */
@@ -117,7 +112,6 @@ record OrchestratorProperties(
             String webhookSecret,
             Set<Method> methods) {
 
-        @ConstructorBinding
         Psp {
             Objects.requireNonNull(url, "url");
             if (webhookSecret == null || webhookSecret.isBlank()) {
@@ -127,11 +121,6 @@ record OrchestratorProperties(
                 throw new IllegalArgumentException("each PSP needs the methods it supports");
             }
             methods = Set.copyOf(methods);
-        }
-
-        /** A PSP that supports every method. */
-        Psp(URI url, Duration authorizationExpiry, String webhookSecret) {
-            this(url, authorizationExpiry, webhookSecret, EnumSet.allOf(Method.class));
         }
 
         boolean supports(Method method) {

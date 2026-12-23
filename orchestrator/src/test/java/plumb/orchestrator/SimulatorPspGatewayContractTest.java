@@ -3,6 +3,7 @@ package plumb.orchestrator;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -112,8 +113,8 @@ class SimulatorPspGatewayContractTest {
             return new OrchestratorProperties(
                     Instant.parse("2027-01-04T15:00:00Z"),
                     null,
-                    Map.of(name, new OrchestratorProperties.Psp(url, Duration.ofDays(7), secret())),
-                    Map.of(Method.CARD, name, Method.ACH, name),
+                    Map.of(name, new OrchestratorProperties.Psp(url, Duration.ofDays(7), secret(), EnumSet.allOf(Method.class))),
+                    Map.of(Method.CARD, List.of(name), Method.ACH, List.of(name)),
                     PSP_TIMEOUT,
                     new OrchestratorProperties.CaptureWorker(Duration.ofSeconds(1)),
                     // None of the rest is the adapter's: inbox worker, sweeper, T3, webhook
