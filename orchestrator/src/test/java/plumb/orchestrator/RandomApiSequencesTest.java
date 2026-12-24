@@ -43,15 +43,17 @@ import tools.jackson.databind.JsonNode;
  * Phase 2 gate evidence when the PSP misbehaves (#105): random sequences of payment API calls
  * across three merchants and both methods (card and ACH creates, refunds, voids, cancels, analysts'
  * review decisions, replays of earlier requests), clock advances and payers' step-up outcomes,
- * with the risk stub scripted per payment and PSP A under chaos. Once the sequence is over, the
- * clock advances until every payment has resolved, and then:
+ * with the risk stub scripted per payment and both PSPs under chaos, the router spreading attempts
+ * across them (#140). Once the sequence is over, the clock advances until every payment has
+ * resolved, and then:
  *
  * <ul>
  *   <li>every PSP fact was applied at most once: no attempt ever moved back to a state it had left,
  *       or to the one it was in;
- *   <li>each attempt's state, and each refund's, is the one PSP A holds (or PSP A has no record of
- *       an attempt that never made a PSP call), and the amounts captured and refunded are the
- *       PSP's;
+ *   <li>each attempt's state is the one the PSP it was pinned to holds, and the other PSP has no
+ *       record of it (neither has, for an attempt that never made a PSP call); each refund's state
+ *       is the one its capturing attempt's PSP holds; and the amounts captured and refunded are
+ *       the PSPs';
  *   <li>each payment has exactly the ledger entries its state implies (its authorization, capture,
  *       void, expiry, payer ACH return and one refund for each refund the PSP said succeeded), none
  *       twice;
@@ -60,7 +62,13 @@ import tools.jackson.databind.JsonNode;
  *   <li>the ledger's invariants (#80) hold.
  * </ul>
  *
- * <p><b>Chaos.</b> Each try sets a chaos profile of its own on PSP A (psp-simulator/README.md,
+ * <p><b>Routing.</b> Card's primary is PSP A and ACH's is PSP B, so both take attempts. Each PSP's
+ * circuit opens after a few calls in a row with no answer that says what happened, which its chaos
+ * makes common, and stays open only seconds: while one is open, new attempts fail over to the
+ * other, and while both are, a create answers 503 {@code psp_unavailable} and its attempt ends
+ * uncounted. Every later call on an attempt stays with its PSP, chaos and open circuit or not.
+ *
+ * <p><b>Chaos.</b> Each try sets a chaos profile of its own on each PSP (psp-simulator/README.md,
  * Chaos): timeouts after success and 5xx answers with and without effect on any call, and dropped,
  * duplicated and held (so out of order) webhooks, for the whole try: requests, clock advances and
  * step-up outcomes alike. Scenario tokens add webhooks duplicated and out of order for a payment's
@@ -78,19 +86,17 @@ import tools.jackson.databind.JsonNode;
  * an attempt's own state, such as <i>failed</i> under a payment waiting to retry, doesn't count
  * toward them; attempts' states are collected too, to read, unchecked) and the chaos faults that
  * fired: a PSP call that timed
- * out (an unknown outcome after the PSP timeout), a webhook PSP A dropped or held, a webhook-only
- * fact whose webhook PSP A dropped, and a webhook the orchestrator received twice or after a later
- * fact of the same attempt. The run fails if any
- * state of either transition table, or any of those faults, was never reached.
+ * out (an unknown outcome after the PSP timeout), a webhook a PSP dropped or held, a webhook-only
+ * fact whose webhook a PSP dropped, and a webhook the orchestrator received twice or after a later
+ * fact of the same attempt. It also collects the PSP each attempt went to, and each attempt that
+ * failed over: one routed to a PSP other than its method's primary. The run fails if any state of
+ * either transition table, any of those faults, either PSP or a failover was never reached.
  *
  * <p>A broken apply-PSP-fact fails it: one that applies a duplicate fact again, instead of ignoring
  * it, moves an attempt back to a state it had left, even where the capture worker's resend then
  * brings the payment back to where the PSP holds it. (Checked by hand when the test was written
  * (#105): with {@code PspFacts} transitioning to the implied state instead of ignoring the fact, a
  * card ended <i>capturing</i> while PSP A held it <i>voided</i>.)
- *
- * <p>Every attempt is pinned to PSP A, so it alone is under chaos and checked; PSP B, the other
- * simulator, takes only the clock's pushes until PSP routing comes.
  *
  * <p>jqwik runs outside Spring's test support, so the class drives Spring's {@link
  * TestContextManager} itself. Its application context is its own, closed after the class, like
@@ -104,13 +110,19 @@ import tools.jackson.databind.JsonNode;
             "plumb.orchestrator.idempotency.lock-duration=2s",
             "plumb.orchestrator.psp-timeout=1s",
             "plumb.orchestrator.sweeper.interval=100ms",
-            // A step waits this long for the facts PSP A emitted; some are dropped, and never come.
+            // A step waits this long for the facts the PSPs emitted; some are dropped, and never come.
             "plumb.orchestrator.clock.fact-patience=200ms",
             // A risk decision that never comes is part of the plan: it must not open the breaker.
             "plumb.orchestrator.risk.circuit-breaker.failure-threshold=1000000",
-            // Every payment goes to PSP A, whose chaos must not open its circuit and fail over to
-            // PSP B, which this test doesn't check yet (#140).
-            "plumb.orchestrator.psps.psp-a.circuit-breaker.failure-threshold=1000000"
+            // Each method's primary is a different PSP, so both take attempts from the start.
+            "plumb.orchestrator.routing.card=psp-a, psp-b",
+            "plumb.orchestrator.routing.ach=psp-b, psp-a",
+            // Chaos opens a circuit now and then, and it closes again soon: failover, and now and
+            // then both open, within a try.
+            "plumb.orchestrator.psps.psp-a.circuit-breaker.failure-threshold=2",
+            "plumb.orchestrator.psps.psp-a.circuit-breaker.open-for=5s",
+            "plumb.orchestrator.psps.psp-b.circuit-breaker.failure-threshold=2",
+            "plumb.orchestrator.psps.psp-b.circuit-breaker.open-for=5s"
         })
 class RandomApiSequencesTest extends OrchestratorTestBase {
 
@@ -152,6 +164,9 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
                     "failed",
                     "retry_scheduled",
                     "returned");
+
+    /** The simulators, by the name the orchestrator routes to. */
+    static final Map<String, Simulators.Simulator> PSPS = Map.of("psp-a", Simulators.PSP_A, "psp-b", Simulators.PSP_B);
 
     static final Set<String> CHAOS_FAULTS =
             Set.of("timeout after success", "dropped", "duplicated", "held", "out of order", "webhook-only fact dropped");
@@ -236,9 +251,13 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
     }
 
     @AfterProperty
-    void calmPspA() {
-        Simulators.PSP_A.admin().clearChaos();
+    void calmThePsps() {
+        clearChaos();
         clearPspFaults();
+    }
+
+    private static void clearChaos() {
+        PSPS.values().forEach(psp -> psp.admin().clearChaos());
     }
 
     /** Closes the class's own application context ({@code @DirtiesContext}). */
@@ -249,17 +268,19 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
 
     @Property(tries = 20, shrinking = ShrinkingMode.OFF)
     void everyPaymentEndsAsThePspHoldsItWithItsLedgerEntriesOnce(
-            @ForAll("chaosProfiles") ChaosProfile chaos, @ForAll("sequences") List<Step> steps) {
+            @ForAll("chaosProfiles") ChaosProfile chaosOnA,
+            @ForAll("chaosProfiles") ChaosProfile chaosOnB,
+            @ForAll("sequences") List<Step> steps) {
         LedgerInvariants invariants = new LedgerInvariants(jdbc);
         LedgerInvariants.Snapshot before = invariants.snapshot();
-        Sequence sequence = new Sequence(chaos);
+        Sequence sequence = new Sequence(chaosOnA, chaosOnB);
         try {
             for (Step step : steps) {
                 sequence.take(step);
             }
             sequence.resolve();
         } finally {
-            Simulators.PSP_A.admin().clearChaos();
+            clearChaos();
         }
 
         sequence.assertEveryPaymentIsAsThePspHoldsIt();
@@ -271,8 +292,13 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
         checkCoverage();
     }
 
-    /** Fails the run unless every state of both tables and every chaos fault was reached. */
+    /**
+     * Fails the run unless every state of both tables, every chaos fault, both PSPs and a failover
+     * were reached.
+     */
     private static void checkCoverage() {
+        Statistics.label("psps").coverage(coverage -> PSPS.keySet().forEach(p -> coverage.check(p).count(c -> c > 0)));
+        Statistics.label("cases").coverage(coverage -> coverage.check("failed over").count(c -> c > 0));
         Statistics.label("card states")
                 .coverage(coverage -> CARD_STATES.forEach(s -> coverage.check(s).count(c -> c > 0)));
         Statistics.label("ach states")
@@ -341,7 +367,7 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
      */
     record Step(Kind kind, int a, int b, int c, int d) {}
 
-    /** A try's chaos on PSP A: call faults and webhook faults, all along (see the class comment). */
+    /** A try's chaos on one PSP: call faults and webhook faults, all along (see the class comment). */
     record ChaosProfile(
             long seed,
             double timeoutAfterSuccessRate,
@@ -409,20 +435,19 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
         final Map<String, Optional<RiskDecision>> planned = new ConcurrentHashMap<>();
         /** The payments the risk stub has been asked about: later attempts are approved. */
         final Set<UUID> scored = ConcurrentHashMap.newKeySet();
-        /** Every webhook delivery state PSP A was seen to give the try's facts. */
+        /** Every webhook delivery state a PSP was seen to give the try's facts. */
         final Set<String> deliveryStates = new HashSet<>();
-        final ChaosProfile chaos;
         /** How many payments the try has asked to create: it makes each amount unique. */
         int creates;
 
-        Sequence(ChaosProfile chaos) {
-            this.chaos = chaos;
+        Sequence(ChaosProfile chaosOnA, ChaosProfile chaosOnB) {
             for (String tier : List.of("new", "established", "new")) {
                 Merchant merchant = newMerchant(tier);
                 risk.script(merchant.id(), this::decide);
                 merchants.add(merchant);
             }
-            Simulators.PSP_A.admin().chaos(chaos.json());
+            Simulators.PSP_A.admin().chaos(chaosOnA.json());
+            Simulators.PSP_B.admin().chaos(chaosOnB.json());
         }
 
         Optional<RiskDecision> decide(RiskClient.RiskRequest request) {
@@ -556,18 +581,22 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
         }
 
         private void stepUp(Step step) {
-            List<String> waiting = new ArrayList<>();
+            List<JsonNode> waiting = new ArrayList<>();
             for (Payment payment : payments) {
                 JsonNode attempts = getPayment(payment.merchant, payment.id).at("attempts");
                 JsonNode last = attempts.get(attempts.size() - 1);
                 if (last != null && last.path("state").asString().equals("awaiting_step_up")) {
-                    waiting.add(last.path("id").asString());
+                    waiting.add(last);
                 }
             }
             if (waiting.isEmpty()) {
                 return;
             }
-            Simulators.PSP_A.admin().stepUp(pick(waiting, step.a()), step.b() % 3 == 0 ? "failed" : "passed");
+            JsonNode attempt = pick(waiting, step.a());
+            pinnedTo(attempt)
+                    .orElseThrow()
+                    .admin()
+                    .stepUp(attempt.path("id").asString(), step.b() % 3 == 0 ? "failed" : "passed");
         }
 
         private void replay(Step step) {
@@ -608,7 +637,7 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
         }
 
         private void advance(String by) {
-            // The clock move releases every fact PSP A holds back: note them first.
+            // The clock move releases every fact the PSPs hold back: note them first.
             noteHeldWebhooks();
             Http.Response advanced = advanceClock(by);
             assertThat(advanced.status()).as(advanced.text()).isEqualTo(200);
@@ -678,8 +707,8 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
 
         /**
          * Everything about a payment a failure needs: its state and attempts here, and for each
-         * attempt PSP A's record, the facts PSP A emitted with their delivery, what the inbox did
-         * with each and the PSP calls the orchestrator made, with their answers.
+         * attempt each PSP's record, the facts its PSP emitted with their delivery, what the inbox
+         * did with each and the PSP calls the orchestrator made, with their answers.
          */
         String describe(Payment payment) {
             StringBuilder about = new StringBuilder();
@@ -687,23 +716,27 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
             about.append("payment ").append(payment.id).append(' ').append(current.text()).append('\n');
             for (JsonNode attempt : current.at("attempts")) {
                 String attemptId = attempt.path("id").asString();
-                about.append("  PSP A: ").append(pspPayment(attemptId).text()).append('\n');
-                Map<String, String> deliveries = Simulators.PSP_A.admin().deliveries(attemptId);
-                for (JsonNode fact : Simulators.PSP_A.admin().facts(attemptId)) {
-                    String eventId = fact.path("eventId").asString();
-                    about.append("  fact ").append(eventId).append(' ').append(fact.path("type").asString())
-                            .append(" at ").append(fact.path("occurredAt").asString())
-                            .append(", ").append(deliveries.get(eventId)).append('\n');
-                }
+                PSPS.forEach((name, psp) ->
+                        about.append("  ").append(name).append(": ").append(pspPayment(psp, attemptId).text()).append('\n'));
+                pinnedTo(attempt).ifPresent(psp -> {
+                    Map<String, String> deliveries = psp.admin().deliveries(attemptId);
+                    for (JsonNode fact : psp.admin().facts(attemptId)) {
+                        String eventId = fact.path("eventId").asString();
+                        about.append("  fact ").append(eventId).append(' ').append(fact.path("type").asString())
+                                .append(" at ").append(fact.path("occurredAt").asString())
+                                .append(", ").append(deliveries.get(eventId)).append('\n');
+                    }
+                });
                 inbox(attemptId).forEach(f -> about.append("  inbox ").append(f).append('\n'));
                 pspCalls.answers(attemptId)
                         .forEach(a -> about.append("  call ").append(a.call().operation()).append(" -> ")
                                 .append(a.result()).append(" in ").append(a.took().toMillis()).append(" ms\n"));
             }
             for (String refundId : payment.refundIds) {
-                about.append("  refund ").append(getRefund(payment.merchant, payment.id, refundId).text())
-                        .append(" PSP A: ").append(pspRefund(refundId).text())
-                        .append('\n');
+                about.append("  refund ").append(getRefund(payment.merchant, payment.id, refundId).text());
+                PSPS.forEach((name, psp) ->
+                        about.append(' ').append(name).append(": ").append(pspRefund(psp, refundId).text()));
+                about.append('\n');
             }
             paymentEvents(payment.id).stream()
                     .filter(e -> e.type().equals("break.raised"))
@@ -739,47 +772,58 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
         // ---- What must hold. ----
 
         /**
-         * Each attempt is in the state PSP A holds it in, or PSP A has no record of it if no call
-         * reached it (a risk decline, an attempt closed uncounted); each refund too; and the
-         * payment's amounts captured and refunded are PSP A's.
+         * Each attempt is in the state the PSP it was pinned to holds it in, and the other PSP has
+         * no record of it; neither has if no call reached a PSP (a risk decline, an attempt closed
+         * uncounted). Each refund is in the state its capturing attempt's PSP holds it in, and the
+         * other PSP has no record of it. The payment's amounts captured and refunded are the PSPs'.
          */
         void assertEveryPaymentIsAsThePspHoldsIt() {
             for (Payment payment : payments) {
                 JsonNode current = getPayment(payment.merchant, payment.id).body();
                 long captured = 0;
                 long refunded = 0;
+                Optional<Simulators.Simulator> capturedAt = Optional.empty();
                 for (JsonNode attempt : current.path("attempts")) {
                     String attemptId = attempt.path("id").asString();
                     String state = attempt.path("state").asString();
-                    Http.Response held = pspPayment(attemptId);
-                    String as = "payment %s attempt %s, %s here: %s".formatted(payment.id, attemptId, state, held.text());
+                    String as = "payment %s attempt %s, %s here, pinned to %s".formatted(payment.id, attemptId, state, attempt.path("psp"));
                     if (!reachedThePsp(payment, attemptId)) {
-                        assertThat(held.status()).as(as).isEqualTo(404);
+                        PSPS.values().forEach(psp -> assertThat(pspPayment(psp, attemptId).status()).as(as).isEqualTo(404));
                         continue;
                     }
-                    assertThat(held.status()).as(as).isEqualTo(200);
+                    Simulators.Simulator pinned = pinnedTo(attempt).orElseThrow(() -> new AssertionError("no PSP: " + as));
+                    assertNoOtherPspHasIt(pinned, "/v1/payments/" + attemptId, as);
+                    Http.Response held = pspPayment(pinned, attemptId);
+                    String asHeld = as + ": " + held.text();
+                    assertThat(held.status()).as(asHeld).isEqualTo(200);
                     String pspState = held.string("payment", "state");
                     if (payment.method.equals("card") && state.equals("failed")) {
                         // Declined by the PSP, or the payer failed step-up.
-                        assertThat(pspState).as(as).isIn("declined", "failed");
+                        assertThat(pspState).as(asHeld).isIn("declined", "failed");
                     } else {
-                        assertThat(pspState).as(as).isEqualTo(state);
+                        assertThat(pspState).as(asHeld).isEqualTo(state);
                     }
                     long pspCaptured =
                             payment.method.equals("card")
                                     ? held.number("payment", "capturedAmount")
                                     : Set.of("succeeded", "returned").contains(pspState) ? held.number("payment", "amount") : 0;
-                    assertThat(attempt.path("amounts").path("captured").asLong()).as(as).isEqualTo(pspCaptured);
+                    assertThat(attempt.path("amounts").path("captured").asLong()).as(asHeld).isEqualTo(pspCaptured);
                     captured += pspCaptured;
                     refunded += held.number("payment", "refundedAmount");
+                    if (pspCaptured > 0) {
+                        capturedAt = Optional.of(pinned);
+                    }
                 }
                 assertThat(current.path("amounts").path("captured").asLong()).as("payment %s captured", payment.id).isEqualTo(captured);
                 assertThat(current.path("amounts").path("refunded").asLong()).as("payment %s refunded", payment.id).isEqualTo(refunded);
                 for (String refundId : payment.refundIds) {
-                    Http.Response held = pspRefund(refundId);
+                    Simulators.Simulator refundedAt =
+                            capturedAt.orElseThrow(() -> new AssertionError("refund " + refundId + " of an uncaptured payment " + payment.id));
+                    Http.Response held = pspRefund(refundedAt, refundId);
                     assertThat(getRefund(payment.merchant, payment.id, refundId).string("state"))
-                            .as("refund %s: %s", refundId, held.text())
+                            .as("refund %s at %s: %s", refundId, refundedAt.name(), held.text())
                             .isEqualTo(held.string("refund", "state"));
+                    assertNoOtherPspHasIt(refundedAt, "/v1/refunds/" + refundId, "refund " + refundId);
                 }
             }
         }
@@ -864,7 +908,7 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
         /**
          * The entries the payment's state implies. Whether a card's capture or void came too late to
          * close its authorization's pending entry is decided from two clocks, not from what was
-         * posted: when PSP A authorized it, plus the authorization expiry and the ledger's grace
+         * posted: when its PSP authorized it, plus the authorization expiry and the ledger's grace
          * period, against when the attempt reached its state. The clock only moves on, so one that
          * got there before that deadline closed the pending entry, with no expiry; only one that got
          * there after it may find the expiry job was first, and then the expiry entry comes first.
@@ -884,11 +928,13 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
                             });
             Set<String> succeeded = new HashSet<>();
             for (JsonNode attempt : current.path("attempts")) {
-                for (JsonNode fact : Simulators.PSP_A.admin().facts(attempt.path("id").asString())) {
-                    if (fact.path("type").asString().equals("refund_succeeded")) {
-                        succeeded.add(fact.path("refundId").asString());
+                pinnedTo(attempt).ifPresent(psp -> {
+                    for (JsonNode fact : psp.admin().facts(attempt.path("id").asString())) {
+                        if (fact.path("type").asString().equals("refund_succeeded")) {
+                            succeeded.add(fact.path("refundId").asString());
+                        }
                     }
-                }
+                });
             }
             succeeded.forEach(refundId -> entries.add("refund:" + refundId));
             return entries;
@@ -907,12 +953,13 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
             }
             assertThat(attempt).as("payment %s's %s attempt", payment.id, state).isNotNull();
             String attemptId = attempt.path("id").asString();
+            Simulators.Simulator psp = pinnedTo(attempt).orElseThrow();
             Instant authorizedAt =
-                    Simulators.PSP_A.admin().facts(attemptId).stream()
+                    psp.admin().facts(attemptId).stream()
                             .filter(f -> f.path("type").asString().equals("authorized"))
                             .map(f -> Instant.parse(f.path("occurredAt").asString()))
                             .findFirst()
-                            .orElseThrow(() -> new AssertionError("PSP A never authorized attempt " + attemptId));
+                            .orElseThrow(() -> new AssertionError(psp.name() + " never authorized attempt " + attemptId));
             Instant deadline =
                     authorizedAt
                             .plus(properties.psp(attempt.path("psp").asString()).authorizationExpiry())
@@ -967,7 +1014,10 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
 
         // ---- Statistics. ----
 
-        /** The states reached, and the chaos faults that fired (see the class comment). */
+        /**
+         * The states reached, the PSP each attempt went to, each attempt that failed over, and the
+         * chaos faults that fired (see the class comment).
+         */
         void collectStatistics() {
             for (Payment payment : payments) {
                 Set<String> reached = new LinkedHashSet<>();
@@ -982,8 +1032,20 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
                 }
                 reached.forEach(state -> Statistics.label(payment.method + " states").collect(state));
                 attemptsReached.forEach(state -> Statistics.label(payment.method + " attempt states").collect(state));
+                // Both PSPs support both methods here, so an attempt off its method's primary
+                // failed over: the primary's circuit was open when it was routed.
+                String primary = properties.routing(Method.fromWireName(payment.method).orElseThrow()).getFirst();
                 for (JsonNode attempt : getPayment(payment.merchant, payment.id).at("attempts")) {
-                    collectChaos(attempt.path("id").asString());
+                    pinnedTo(attempt).ifPresent(psp -> {
+                        Statistics.label("psps").collect(psp.name());
+                        if (!psp.name().equals(primary)) {
+                            Statistics.label("cases").collect("failed over");
+                        }
+                        collectChaos(psp, attempt.path("id").asString());
+                    });
+                    if (attempt.path("uncountedReason").asString("").equals("PSP_UNAVAILABLE")) {
+                        Statistics.label("cases").collect("both PSPs unavailable");
+                    }
                 }
             }
             noteHeldWebhooks();
@@ -992,9 +1054,9 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
                     .forEach(s -> Statistics.label("chaos faults").collect(s));
         }
 
-        private void collectChaos(String attemptId) {
-            Map<String, String> deliveries = Simulators.PSP_A.admin().deliveries(attemptId);
-            for (JsonNode fact : Simulators.PSP_A.admin().facts(attemptId)) {
+        private void collectChaos(Simulators.Simulator psp, String attemptId) {
+            Map<String, String> deliveries = psp.admin().deliveries(attemptId);
+            for (JsonNode fact : psp.admin().facts(attemptId)) {
                 if (WEBHOOK_ONLY_FACTS.contains(fact.path("type").asString())
                         && "dropped".equals(deliveries.get(fact.path("eventId").asString()))) {
                     Statistics.label("chaos faults").collect("webhook-only fact dropped");
@@ -1023,9 +1085,10 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
 
         // ---- Helpers. ----
 
-        /** Notes the try's facts PSP A holds back now: held ones are released by the next fact or clock move. */
+        /** Notes the try's facts the PSPs hold back now: held ones are released by the next fact or clock move. */
         private void noteHeldWebhooks() {
-            deliveryStates.addAll(Simulators.PSP_A.admin().deliveryStates(attemptIds()));
+            Set<String> attemptIds = attemptIds();
+            PSPS.values().forEach(psp -> deliveryStates.addAll(psp.admin().deliveryStates(attemptIds)));
         }
 
         /** Every attempt of the try's payments. */
@@ -1084,12 +1147,34 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
         return node.isString() ? Optional.of(node.asString()) : Optional.empty();
     }
 
-    static Http.Response pspPayment(String attemptId) {
-        return new Http(Simulators.PSP_A.url()).get("/v1/payments/" + attemptId);
+    /** The PSP the attempt is pinned to, none if it was never routed (it made no PSP call). */
+    static Optional<Simulators.Simulator> pinnedTo(JsonNode attempt) {
+        JsonNode name = attempt.path("psp");
+        if (!name.isString()) {
+            return Optional.empty();
+        }
+        Simulators.Simulator psp = PSPS.get(name.asString());
+        if (psp == null) {
+            throw new AssertionError("attempt pinned to an unknown PSP: " + attempt);
+        }
+        return Optional.of(psp);
     }
 
-    static Http.Response pspRefund(String refundId) {
-        return new Http(Simulators.PSP_A.url()).get("/v1/refunds/" + refundId);
+    /** Every PSP but the one that holds the record answers 404 for it: nothing ever moved to another. */
+    static void assertNoOtherPspHasIt(Simulators.Simulator holder, String path, String as) {
+        PSPS.values().stream()
+                .filter(psp -> psp != holder)
+                .forEach(other -> assertThat(new Http(other.url()).get(path).status())
+                        .as("%s, at %s too", as, other.name())
+                        .isEqualTo(404));
+    }
+
+    static Http.Response pspPayment(Simulators.Simulator psp, String attemptId) {
+        return new Http(psp.url()).get("/v1/payments/" + attemptId);
+    }
+
+    static Http.Response pspRefund(Simulators.Simulator psp, String refundId) {
+        return new Http(psp.url()).get("/v1/refunds/" + refundId);
     }
 
     static <T> T pick(List<T> from, int choice) {
