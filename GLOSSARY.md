@@ -148,6 +148,18 @@ _Avoid_: Request id, dedup key
 The payment service provider that authorizes, captures and settles card and ACH payments for the platform.
 _Avoid_: Processor, acquirer, gateway
 
+**Primary PSP**:
+The PSP a payment method's attempts go to first. Another PSP takes an attempt only through failover.
+_Avoid_: Default PSP, main PSP
+
+**Pinned PSP**:
+The PSP an attempt was routed to, right before its first PSP call. Every later call on the attempt, and every refund of what it captured, goes to that PSP, healthy or not. An attempt that made no PSP call has none.
+_Avoid_: Current PSP, active PSP
+
+**Failover**:
+Routing a new attempt to a PSP other than its method's primary PSP because the primary is unhealthy. It never moves an attempt that already has a pinned PSP.
+_Avoid_: Fallback (that is a risk outcome), rerouting, switchover
+
 **PSP fact**:
 Something the PSP reports as having already happened, by webhook or in answer to a status query. A fact is applied, ignored or raised as a reconciliation break, never rejected.
 _Avoid_: PSP event (when meaning the fact itself), callback, notification
