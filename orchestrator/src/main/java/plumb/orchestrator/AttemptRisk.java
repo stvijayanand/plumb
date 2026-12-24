@@ -1,5 +1,6 @@
 package plumb.orchestrator;
 
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -76,7 +77,8 @@ class AttemptRisk {
                                 payment.amount()));
 
         // T2: the risk outcome, which never changes after, and the new state. A fallback that
-        // declines closes the attempt uncounted and leaves the payment in created. An ACH debit
+        // declines closes the attempt uncounted and leaves the payment in created, and so does an
+        // attempt with no PSP to go to, every circuit for its method open (PSP_UNAVAILABLE). An ACH debit
         // about to be submitted on a mandate revoked since the payment was created fails instead,
         // with no PSP call. An attempt going on to a PSP call is routed now; an ACH payment held for
         // review is routed when an analyst approves it. If another request
@@ -97,10 +99,14 @@ class AttemptRisk {
                                 if (next == State.SUBMITTING && mandates.blockSubmit(payment)) {
                                     next = State.FAILED;
                                 }
-                                if (next == State.AUTHORIZING || next == State.SUBMITTING) {
-                                    payments.route(current, router.route(payment.method()));
+                                boolean toPsp = next == State.AUTHORIZING || next == State.SUBMITTING;
+                                Optional<String> psp = toPsp ? router.route(payment.method()) : Optional.empty();
+                                if (toPsp && psp.isEmpty()) {
+                                    payments.closeUncounted(current, Payments.PSP_UNAVAILABLE, clock.instant());
+                                } else {
+                                    psp.ifPresent(name -> payments.route(current, name));
+                                    payments.transition(current, next);
                                 }
-                                payments.transition(current, next);
                             }
                             return payments.attempt(attempt.id()).orElseThrow();
                         });

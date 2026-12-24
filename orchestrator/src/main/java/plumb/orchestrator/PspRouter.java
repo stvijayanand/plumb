@@ -1,6 +1,7 @@
 package plumb.orchestrator;
 
 import java.util.List;
+import java.util.Optional;
 import org.springframework.stereotype.Component;
 
 /**
@@ -9,8 +10,8 @@ import org.springframework.stereotype.Component;
  * ({@link PspCircuits}), so the primary unless its circuit is open. Nothing after T2 asks the
  * router; every later call on the attempt stays with the PSP it picked.
  *
- * <p>With every eligible circuit open the attempt goes to the primary for now (#138 ends it
- * {@code PSP_UNAVAILABLE} instead).
+ * <p>With every eligible circuit open there is no PSP to go to (#138): the caller ends the attempt
+ * {@code PSP_UNAVAILABLE}, with no PSP call.
  */
 @Component
 class PspRouter {
@@ -23,8 +24,11 @@ class PspRouter {
         this.circuits = circuits;
     }
 
-    /** The PSP a new attempt of a {@code method} payment goes to. */
-    String route(Method method) {
+    /**
+     * The PSP a new attempt of a {@code method} payment goes to, or none if every PSP that supports
+     * the method has its circuit open.
+     */
+    Optional<String> route(Method method) {
         List<String> eligible =
                 properties.routing(method).stream()
                         .filter(name -> properties.psp(name).supports(method))
@@ -34,6 +38,6 @@ class PspRouter {
         }
         // In order, and asking each circuit only until one lets the attempt through: a half-open
         // circuit that says yes has made this attempt its probe.
-        return eligible.stream().filter(circuits::allows).findFirst().orElse(eligible.getFirst());
+        return eligible.stream().filter(circuits::allows).findFirst();
     }
 }
