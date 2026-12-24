@@ -26,6 +26,10 @@ import org.springframework.transaction.annotation.Transactional;
  * on goes back to <i>processing</i>; a declined authorize schedules a retry if the decline is soft
  * and the payment has counted attempts left, and otherwise fails it ({@link Retries}). Each of these leaves an attempt a fact has already moved on
  * where the fact put it.
+ *
+ * <p>Every PSP call made here, the sweeper's queries and every resend included, reports its result
+ * to its PSP's circuit breaker ({@link PspCircuits}). None asks the breaker first: a call on an
+ * existing attempt goes to that attempt's PSP whatever its circuit state.
  */
 @Component
 class PspCalls {
@@ -37,6 +41,7 @@ class PspCalls {
     private final PspFacts facts;
     private final PspGateway psps;
     private final Retries retries;
+    private final PspCircuits circuits;
     private final OrchestratorProperties properties;
 
     PspCalls(
@@ -45,12 +50,14 @@ class PspCalls {
             PspFacts facts,
             PspGateway psps,
             Retries retries,
+            PspCircuits circuits,
             OrchestratorProperties properties) {
         this.payments = payments;
         this.refunds = refunds;
         this.facts = facts;
         this.psps = psps;
         this.retries = retries;
+        this.circuits = circuits;
         this.properties = properties;
     }
 
@@ -64,7 +71,8 @@ class PspCalls {
      * flight for the sweeper.
      */
     Optional<PspResult> send(Payments.Payment payment, Payments.Attempt attempt) {
-        return withResends("attempt " + attempt.id(), () -> sendOnce(payment, attempt));
+        return withResends(
+                "attempt " + attempt.id(), attempt.psp(), () -> sendOnce(payment, attempt));
     }
 
     /**
@@ -79,6 +87,7 @@ class PspCalls {
         Payments.Attempt attempt = payments.attempt(refund.attemptId()).orElseThrow();
         return withResends(
                 "refund " + refund.id(),
+                attempt.psp(),
                 () ->
                         Optional.of(
                                 psps.refund(
@@ -88,9 +97,14 @@ class PspCalls {
                                         refund.amount())));
     }
 
-    private Optional<PspResult> withResends(String what, Supplier<Optional<PspResult>> sendOnce) {
+    private Optional<PspResult> withResends(String what, String psp, Supplier<Optional<PspResult>> sendOnce) {
+        Supplier<Optional<PspResult>> reported =
+                () -> {
+                    Optional<PspResult> answer = sendOnce.get();
+                    return answer.map(r -> reported(psp, r));
+                };
         long deadline = System.nanoTime() + properties.pspTimeout().toNanos();
-        Optional<PspResult> result = sendOnce.get();
+        Optional<PspResult> result = reported.get();
         while (result.isPresent() && result.get() instanceof PspResult.NotExecutedRetry retry) {
             long resendAt = System.nanoTime() + retry.after().toNanos();
             if (resendAt - deadline > 0) {
@@ -103,7 +117,7 @@ class PspCalls {
                 Thread.currentThread().interrupt();
                 break;
             }
-            result = sendOnce.get();
+            result = reported.get();
         }
         return result;
     }
@@ -129,7 +143,7 @@ class PspCalls {
      * {@link PspResult.Unknown}. Holds no transaction or lock.
      */
     PspResult query(Payments.Attempt attempt) {
-        return psps.queryPayment(attempt.psp(), attempt.id().toString());
+        return reported(attempt.psp(), psps.queryPayment(attempt.psp(), attempt.id().toString()));
     }
 
     /**
@@ -138,7 +152,13 @@ class PspCalls {
      */
     PspResult query(Refunds.Refund refund) {
         Payments.Attempt attempt = payments.attempt(refund.attemptId()).orElseThrow();
-        return psps.queryRefund(attempt.psp(), refund.id().toString());
+        return reported(attempt.psp(), psps.queryRefund(attempt.psp(), refund.id().toString()));
+    }
+
+    /** Feeds the PSP's circuit breaker the call's result (#137), and gives it back. */
+    private PspResult reported(String psp, PspResult result) {
+        circuits.report(psp, result);
+        return result;
     }
 
     /**

@@ -84,6 +84,11 @@ record OrchestratorProperties(
         return names == null ? List.of() : names.stream().filter(n -> !n.isBlank()).toList();
     }
 
+    /** Every configured PSP's name. */
+    Set<String> pspNames() {
+        return psps.keySet();
+    }
+
     /** Whether a PSP of this name is configured. */
     boolean hasPsp(String name) {
         return psps.containsKey(name);
@@ -105,12 +110,15 @@ record OrchestratorProperties(
      *     expiry is counted from
      * @param webhookSecret the secret its webhooks are signed with (HMAC-SHA256)
      * @param methods the methods it supports: only these are routed to it
+     * @param circuitBreaker its circuit breaker (#137), which every call on it feeds and only the
+     *     router consults; by default the risk breaker's defaults
      */
     record Psp(
             URI url,
             @DefaultValue("7d") Duration authorizationExpiry,
             String webhookSecret,
-            Set<Method> methods) {
+            Set<Method> methods,
+            @DefaultValue CircuitBreakerSettings circuitBreaker) {
 
         Psp {
             Objects.requireNonNull(url, "url");
@@ -121,6 +129,7 @@ record OrchestratorProperties(
                 throw new IllegalArgumentException("each PSP needs the methods it supports");
             }
             methods = Set.copyOf(methods);
+            circuitBreaker = circuitBreaker == null ? CircuitBreakerSettings.DEFAULTS : circuitBreaker;
         }
 
         boolean supports(Method method) {
@@ -250,7 +259,11 @@ record OrchestratorProperties(
      * @param openFor how long it stays open before it lets one probe through
      */
     record CircuitBreakerSettings(
-            @DefaultValue("5") int failureThreshold, @DefaultValue("10s") Duration openFor) {}
+            @DefaultValue("5") int failureThreshold, @DefaultValue("10s") Duration openFor) {
+
+        /** The defaults above, for a breaker built outside configuration binding. */
+        static final CircuitBreakerSettings DEFAULTS = new CircuitBreakerSettings(5, Duration.ofSeconds(10));
+    }
 
     /**
      * The fallback policy (ADR 0012): card falls back to step up; ACH is approved up to {@code

@@ -100,9 +100,13 @@ plumb:
         authorization-expiry: 7d
         webhook-secret: ${PSP_B_WEBHOOK_SECRET:whsec_dev_only_psp_b}
         methods: card, ach
+    # Each PSP may set circuit-breaker.failure-threshold (default 5) and
+    # circuit-breaker.open-for (default 10s): its circuit opens after that many
+    # calls on it in a row with no answer that says what happened (#137).
     # Each method's PSPs, comma-separated, primary first (ADR 0008). The router
     # picks an attempt's PSP in T2, after its risk check: the first that
-    # supports the method. Every later call on the attempt stays with it.
+    # supports the method and whose circuit isn't open. Every later call on the
+    # attempt stays with it.
     # Startup fails if a method has no PSP, or names one that is unknown or
     # doesn't support it.
     routing:

@@ -107,7 +107,10 @@ import tools.jackson.databind.JsonNode;
             // A step waits this long for the facts PSP A emitted; some are dropped, and never come.
             "plumb.orchestrator.clock.fact-patience=200ms",
             // A risk decision that never comes is part of the plan: it must not open the breaker.
-            "plumb.orchestrator.risk.circuit-breaker.failure-threshold=1000000"
+            "plumb.orchestrator.risk.circuit-breaker.failure-threshold=1000000",
+            // Every payment goes to PSP A, whose chaos must not open its circuit and fail over to
+            // PSP B, which this test doesn't check yet (#140).
+            "plumb.orchestrator.psps.psp-a.circuit-breaker.failure-threshold=1000000"
         })
 class RandomApiSequencesTest extends OrchestratorTestBase {
 
