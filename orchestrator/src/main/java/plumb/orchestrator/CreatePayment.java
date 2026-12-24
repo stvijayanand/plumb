@@ -41,7 +41,10 @@ import tools.jackson.databind.json.JsonMapper;
  * {@code risk_declined}. A fallback that declines (an ACH payment over the cap) ends the attempt
  * {@code RISK_UNAVAILABLE}: it closes uncounted, the payment stays in <i>created</i>, and the reply
  * is a retryable 503 {@code risk_unavailable} that isn't saved, with the key's lock released; a
- * retry with the same key opens the next attempt on the same payment. Review authorizes a card
+ * retry with the same key opens the next attempt on the same payment. So does an attempt that would
+ * go on to a PSP call when every PSP for its method has its circuit open: it ends {@code
+ * PSP_UNAVAILABLE} before any PSP call, and the reply is a retryable 503 {@code psp_unavailable}
+ * (#138). Review authorizes a card
  * and holds it <i>in review</i> once authorized; an ACH payment in review, or with a step-up
  * outcome, which ACH treats as review, waits <i>in review</i> with no PSP call. An analyst's
  * decision moves either on ({@link DecideReview}).
@@ -163,12 +166,12 @@ class CreatePayment {
             return unavailable();
         }
         Payments.Attempt attempt = ready.attempt();
-        if (attempt.uncountedReason().filter(Payments.RISK_UNAVAILABLE::equals).isPresent()
-                && payments.payment(paymentId).orElseThrow().state() == State.CREATED) {
+        Optional<String> unavailable = attempt.uncountedReason().map(CreatePayment::unavailableError);
+        if (unavailable.isPresent() && payments.payment(paymentId).orElseThrow().state() == State.CREATED) {
             // A retryable 503 that isn't saved, and the lock released, so a retry with the same
             // key opens the next attempt on the same payment at once.
             release(request, resume.lockedUntil());
-            return error(503, "risk_unavailable", paymentId.toString(), true);
+            return error(503, unavailable.get(), paymentId.toString(), true);
         }
 
         // The PSP call, keyed <attempt id>:authorize or <attempt id>:submit: a resend after a
@@ -200,6 +203,15 @@ class CreatePayment {
             return unavailable();
         }
         return answered.get();
+    }
+
+    /** The retryable error an attempt closed uncounted for {@code reason} answers. */
+    private static String unavailableError(String reason) {
+        return switch (reason) {
+            case Payments.RISK_UNAVAILABLE -> "risk_unavailable";
+            case Payments.PSP_UNAVAILABLE -> "psp_unavailable";
+            default -> throw new IllegalStateException("Unknown uncounted reason " + reason);
+        };
     }
 
     /**

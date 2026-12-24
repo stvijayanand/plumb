@@ -78,6 +78,12 @@ class Payments {
     /** Why an attempt closed without counting toward the cap: the fallback declined it. */
     static final String RISK_UNAVAILABLE = "RISK_UNAVAILABLE";
 
+    /**
+     * Why an attempt closed without counting toward the cap: every PSP for its method had its
+     * circuit open, so it made no PSP call (#138).
+     */
+    static final String PSP_UNAVAILABLE = "PSP_UNAVAILABLE";
+
     /** An attempt. Its {@code psp} is null until T2 routes it, and stays null if it ends at risk. */
     record Attempt(
             UUID id,
@@ -317,7 +323,7 @@ class Payments {
 
     /**
      * Closes the attempt <i>declined</i> without counting it toward the cap, for {@code reason}
-     * ({@code RISK_UNAVAILABLE}), at {@code at} on the simulated clock: the payment stays in
+     * ({@code RISK_UNAVAILABLE} or {@code PSP_UNAVAILABLE}), at {@code at} on the simulated clock: the payment stays in
      * <i>created</i>, where the next attempt opens.
      */
     void closeUncounted(Attempt attempt, String reason, Instant at) {

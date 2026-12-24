@@ -21,7 +21,9 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>a card, declined: <i>voiding</i>, then the PSP void, keyed {@code <attempt id>:void}.
  *   <li>an ACH payment, approved: routed to its PSP (#136), <i>submitting</i>, then the PSP submit,
  *       keyed {@code <attempt id>:submit}; or <i>failed</i>, with no PSP call and no PSP, if the
- *       merchant's mandate for its token was revoked while it waited (#103).
+ *       merchant's mandate for its token was revoked while it waited (#103). With every PSP for
+ *       ACH down (its circuit open) the decision is not applied: a retryable 503 {@code
+ *       psp_unavailable} that saves nothing, and the payment stays <i>in review</i> (#138).
  *   <li>an ACH payment, declined: <i>canceled</i>. Nothing reached the PSP, so no PSP call.
  * </ul>
  *
@@ -191,7 +193,14 @@ class DecideReview {
                 }
                 Payments.Attempt attempt = payments.currentAttempt(payment.id());
                 if (next == State.SUBMITTING) {
-                    payments.route(attempt, router.route(payment.method()));
+                    Optional<String> psp = router.route(payment.method());
+                    if (psp.isEmpty()) {
+                        // Every PSP for ACH has its circuit open: the decision isn't applied, and
+                        // nothing is saved, so the analyst can send it again with the same key.
+                        status.setRollbackOnly();
+                        yield new Start.Answered(error(503, "psp_unavailable", payment.id().toString(), true));
+                    }
+                    payments.route(attempt, psp.get());
                 }
                 payments.transition(attempt, next);
                 idempotency.resource(merchantId, request.idempotencyKey(), payment.id().toString());
