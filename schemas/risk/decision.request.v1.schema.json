@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://plumb.example/schemas/risk/decision.request.v1.schema.json",
+  "title": "Risk decision request, v1",
+  "description": "What the orchestrator asks the risk service about one attempt (POST /v1/decisions). Additive within a major version. payer and payment_method are optional, and so is every field inside them: a rule whose inputs are missing is not evaluated.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["attempt_id", "payment_id", "merchant_id", "attempt_number", "method", "amount_cents", "psp_token"],
+  "properties": {
+    "attempt_id": { "type": "string", "format": "uuid" },
+    "payment_id": { "type": "string", "format": "uuid" },
+    "merchant_id": { "type": "string", "minLength": 1 },
+    "attempt_number": { "type": "integer", "minimum": 1 },
+    "method": { "enum": ["card", "ach"] },
+    "amount_cents": { "type": "integer", "minimum": 1, "description": "USD cents" },
+    "psp_token": { "type": "string", "minLength": 1 },
+    "payer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reference": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "country": { "type": "string", "pattern": "^[A-Z]{2}$" },
+        "ip": {
+          "type": "string",
+          "anyOf": [{ "format": "ipv4" }, { "format": "ipv6" }]
+        }
+      }
+    },
+    "payment_method": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fingerprint": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "country": { "type": "string", "pattern": "^[A-Z]{2}$" }
+      }
+    }
+  }
+}

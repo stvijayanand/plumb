@@ -1,0 +1,167 @@
+import asyncio
+import json
+import logging
+import time
+import uuid
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+
+import jsonschema
+import psycopg
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from psycopg_pool import AsyncConnectionPool
+
+from risk import log, rules
+from risk.config import Settings
+from risk.migrate import migrate
+
+logger = logging.getLogger("risk")
+
+UNAVAILABLE = (psycopg.OperationalError, psycopg.InterfaceError, TimeoutError)
+
+
+def _validator(settings: Settings, name: str) -> jsonschema.Draft202012Validator:
+    schema = json.loads((settings.schema_dir / name).read_text())
+    return jsonschema.Draft202012Validator(schema, format_checker=jsonschema.FormatChecker())
+
+
+def create_app(
+    settings: Settings, now: Callable[[], datetime] = lambda: datetime.now(UTC)
+) -> FastAPI:
+    request_schema = _validator(settings, "decision.request.v1.schema.json")
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if settings.migrator_database_url:
+            await asyncio.to_thread(migrate, settings.migrator_database_url)
+        # open without waiting: the service starts even if Postgres is down, and
+        # then answers 503 / not ready until it is back.
+        pool = AsyncConnectionPool(
+            settings.database_url,
+            min_size=1,
+            max_size=10,
+            timeout=settings.db_timeout_seconds,
+            open=False,
+            check=AsyncConnectionPool.check_connection,
+            kwargs={"connect_timeout": max(1, int(settings.db_timeout_seconds))},
+        )
+        await pool.open(wait=False)
+        app.state.pool = pool
+        try:
+            yield
+        finally:
+            await pool.close()
+
+    app = FastAPI(title="Plumb risk decision service", lifespan=lifespan)
+
+    def unavailable(what: str) -> JSONResponse:
+        return JSONResponse({"detail": f"{what} unavailable"}, status_code=503)
+
+    async def bounded(coro):
+        return await asyncio.wait_for(coro, settings.db_timeout_seconds)
+
+    @app.get("/health")
+    async def health(request: Request):
+        async def ping():
+            async with request.app.state.pool.connection() as conn:
+                await conn.execute("SELECT 1")
+
+        try:
+            await bounded(ping())
+        except UNAVAILABLE:
+            return JSONResponse({"status": "not_ready"}, status_code=503)
+        return {"status": "ready"}
+
+    async def logged_decision(request: Request, attempt_id: str) -> dict | None:
+        async with request.app.state.pool.connection() as conn:
+            return await log.find(conn, attempt_id)
+
+    @app.post("/v1/decisions")
+    async def decide(request: Request):
+        started = time.perf_counter()
+        try:
+            body = json.loads(await request.body())
+        except ValueError:
+            return JSONResponse({"detail": "body is not JSON"}, status_code=422)
+        errors = sorted(request_schema.iter_errors(body), key=lambda e: list(e.path))
+        if errors:
+            detail = [{"path": list(e.absolute_path), "message": e.message} for e in errors]
+            return JSONResponse({"detail": detail}, status_code=422)
+
+        try:
+            existing = await bounded(logged_decision(request, body["attempt_id"]))
+            if existing is None:
+                snapshot = {"request": body, "evaluated_at": now().isoformat()}
+                outcome = rules.evaluate(settings.rule_set, snapshot)
+                decided_at = now()
+                duration_ms = (time.perf_counter() - started) * 1000
+
+                async def write() -> dict | None:
+                    async with request.app.state.pool.connection() as conn:
+                        written = await log.record(
+                            conn,
+                            request=body,
+                            snapshot=snapshot,
+                            rule_set=settings.rule_set,
+                            decision=outcome.decision,
+                            reason_codes=outcome.reason_codes,
+                            rule_results=[r.as_json() for r in outcome.results],
+                            decided_at=decided_at,
+                            duration_ms=duration_ms,
+                        )
+                        # Lost a race on UNIQUE (attempt_id): answer with the winner's.
+                        return None if written else await log.find(conn, body["attempt_id"])
+
+                existing = await bounded(write())
+                if existing is None:
+                    return _reply_from(
+                        body["attempt_id"],
+                        outcome.decision,
+                        settings.rule_set,
+                        outcome.reason_codes,
+                        decided_at,
+                    )
+        except UNAVAILABLE:
+            logger.exception("decision log unavailable")
+            return unavailable("decision log")
+
+        if existing["request"] != body:
+            logger.warning(
+                "attempt %s asked again with a different body; returning the logged decision",
+                body["attempt_id"],
+            )
+        return _reply_from(
+            existing["attempt_id"],
+            existing["decision"],
+            existing["rule_set"],
+            existing["reason_codes"],
+            datetime.fromisoformat(existing["decided_at"]),
+        )
+
+    @app.get("/v1/decisions/{attempt_id}")
+    async def get_decision(attempt_id: str, request: Request):
+        try:
+            uuid.UUID(attempt_id)
+        except ValueError:
+            return JSONResponse({"detail": "not a valid attempt id"}, status_code=404)
+        try:
+            entry = await bounded(logged_decision(request, attempt_id))
+        except UNAVAILABLE:
+            return unavailable("decision log")
+        if entry is None:
+            return JSONResponse({"detail": "no decision logged for this attempt"}, status_code=404)
+        return entry
+
+    return app
+
+
+def _reply_from(attempt_id, decision, rule_set, reason_codes, decided_at: datetime) -> dict:
+    return {
+        "attempt_id": str(attempt_id),
+        "decision": decision,
+        "rule_set": rule_set,
+        "reason_codes": list(reason_codes),
+        "decided_at": decided_at.astimezone(UTC).isoformat(),
+    }

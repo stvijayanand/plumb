@@ -32,3 +32,22 @@ jobs:
             **/build/reports/tests/
             **/build/test-results/
           if-no-files-found: ignore
+
+  # The risk decision service (Python). Testcontainers uses the runner's Docker.
+  risk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: risk
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: risk/uv.lock
+
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
