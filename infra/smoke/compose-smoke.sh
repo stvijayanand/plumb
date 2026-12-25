@@ -41,7 +41,9 @@ decision=$(curl -fsS "$RISK/v1/decisions/$attempt_id")
 echo "ok: payment $payment_id captured; risk service logged $(echo "$decision" | jq -c '{decision, rule_set, reason_codes}') for attempt $attempt_id"
 
 # Card-testing burst (#149): ten attempts with one payment method inside the velocity
-# window; the tenth is declined VELOCITY_EXTREME and the create answers 402 risk_declined.
+# window. The payment API carries no payer yet (#146's payer-context ticket adds it), so this
+# exercises the payment-method rule; the payer rules are covered by the risk service's tests.
+# the tenth is declined VELOCITY_EXTREME and the create answers 402 risk_declined.
 for i in $(seq 1 10); do
   status=$(curl -sS -o /tmp/burst.json -w '%{http_code}' -X POST "$ORCH/payments" \
     -H "Authorization: Bearer $key" -H "Idempotency-Key: $(cat /proc/sys/kernel/random/uuid)" \
