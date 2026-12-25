@@ -39,8 +39,49 @@ def geo_mismatch(snapshot: dict) -> RuleResult:
     return RuleResult("geo_mismatch", NOT_FIRED)
 
 
+VELOCITY_EXTREME_PAYER_ATTEMPTS = 10
+VELOCITY_EXTREME_PAYER_METHODS = 5
+VELOCITY_EXTREME_METHOD_ATTEMPTS = 10
+VELOCITY_ELEVATED_ATTEMPTS = 4
+
+
+def _velocity(snapshot: dict) -> dict:
+    return snapshot["velocity"]
+
+
+def velocity_extreme(snapshot: dict) -> RuleResult:
+    """VELOCITY_EXTREME (card testing): 10 attempts by the payer, 5 distinct payment
+    methods by the payer, or 10 attempts with the payment method in the window."""
+    v = _velocity(snapshot)
+    payer_attempts, payer_methods = v["payer_attempts"], v["payer_distinct_methods"]
+    hit = (
+        v["method_attempts"] >= VELOCITY_EXTREME_METHOD_ATTEMPTS
+        or (payer_attempts is not None and payer_attempts >= VELOCITY_EXTREME_PAYER_ATTEMPTS)
+        or (payer_methods is not None and payer_methods >= VELOCITY_EXTREME_PAYER_METHODS)
+    )
+    if hit:
+        return RuleResult(
+            "velocity_extreme", FIRED, action="decline", reason_code="VELOCITY_EXTREME"
+        )
+    return RuleResult("velocity_extreme", NOT_FIRED)
+
+
+def velocity_elevated(snapshot: dict) -> RuleResult:
+    """VELOCITY_ELEVATED: 4 attempts by the payer or with the payment method in the window."""
+    v = _velocity(snapshot)
+    payer_attempts = v["payer_attempts"]
+    hit = v["method_attempts"] >= VELOCITY_ELEVATED_ATTEMPTS or (
+        payer_attempts is not None and payer_attempts >= VELOCITY_ELEVATED_ATTEMPTS
+    )
+    if hit:
+        return RuleResult(
+            "velocity_elevated", FIRED, action="step_up", reason_code="VELOCITY_ELEVATED"
+        )
+    return RuleResult("velocity_elevated", NOT_FIRED)
+
+
 RULE_SETS: dict[str, list[Rule]] = {
-    "rules-v1": [geo_mismatch],
+    "rules-v1": [geo_mismatch, velocity_extreme, velocity_elevated],
 }
 
 

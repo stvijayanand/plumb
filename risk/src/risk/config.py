@@ -11,10 +11,14 @@ class Settings:
 
     # The decision log, as the service's own role (infra/postgres/init/02-risk.sql).
     database_url: str
+    # Redis, for the velocity counts. Without it the service decides nothing.
+    redis_url: str
     # The live rule set (`plumb.risk.rule-set` in the spec).
     rule_set: str = "rules-v1"
     # Bounds every database call, so a Postgres that stops answering is a 503, not a hang.
     db_timeout_seconds: float = 2.0
+    # Bounds every Redis call, so a Redis that stops answering is a 503, not a hang.
+    redis_timeout_seconds: float = 0.5
     # If set, the service applies its migrations at start, as the migration role.
     migrator_database_url: str | None = None
     schema_dir: Path = field(default=DEFAULT_SCHEMA_DIR)
@@ -26,6 +30,8 @@ class Settings:
         env = os.environ
         return cls(
             database_url=env["RISK_DATABASE_URL"],
+            redis_url=env["RISK_REDIS_URL"],
+            redis_timeout_seconds=float(env.get("RISK_REDIS_TIMEOUT_SECONDS", "0.5")),
             rule_set=env.get("RISK_RULE_SET", "rules-v1"),
             db_timeout_seconds=float(env.get("RISK_DB_TIMEOUT_SECONDS", "2.0")),
             migrator_database_url=env.get("RISK_MIGRATOR_DATABASE_URL"),

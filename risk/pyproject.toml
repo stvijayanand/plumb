@@ -8,13 +8,14 @@ dependencies = [
     "uvicorn>=0.32",
     "psycopg[binary,pool]>=3.2",
     "jsonschema[format-nongpl]>=4.23",
+    "redis>=5.2",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8.3",
     "httpx>=0.28",
-    "testcontainers[postgres]>=4.9",
+    "testcontainers[postgres,redis]>=4.9",
     "ruff>=0.8",
 ]
 

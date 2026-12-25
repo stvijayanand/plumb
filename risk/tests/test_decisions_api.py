@@ -60,7 +60,7 @@ class TestGeography:
         assert risk.decide(body).json()["decision"] == "approve"
 
         entry = risk.client.get(f"/v1/decisions/{body['attempt_id']}").json()
-        [result] = entry["rule_results"]
+        result = entry["rule_results"][0]
         assert result["status"] == "not_evaluated"
 
     def test_never_evaluated_for_ach(self, risk):
@@ -106,14 +106,12 @@ class TestDecisionLog:
         assert entry["rule_set"] == "rules-v1"
         assert entry["request"] == body
         assert entry["snapshot"]["request"] == body
-        assert entry["rule_results"] == [
-            {
-                "rule": "geo_mismatch",
-                "status": "fired",
-                "action": "step_up",
-                "reason_code": "GEO_MISMATCH",
-            }
-        ]
+        assert entry["rule_results"][0] == {
+            "rule": "geo_mismatch",
+            "status": "fired",
+            "action": "step_up",
+            "reason_code": "GEO_MISMATCH",
+        }
         assert entry["decided_at"]
         assert entry["duration_ms"] >= 0
 
