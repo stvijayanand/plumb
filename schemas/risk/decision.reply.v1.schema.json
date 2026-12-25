@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://plumb.example/schemas/risk/decision.reply.v1.schema.json",
+  "title": "Risk decision reply, v1",
+  "description": "The risk service's answer for one attempt (200 from POST /v1/decisions). Additive within a major version.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["attempt_id", "decision", "rule_set", "reason_codes", "decided_at"],
+  "properties": {
+    "attempt_id": { "type": "string", "format": "uuid" },
+    "decision": { "enum": ["approve", "step_up", "review", "decline"] },
+    "rule_set": { "type": "string", "minLength": 1 },
+    "reason_codes": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+    "decided_at": { "type": "string", "format": "date-time" }
+  }
+}

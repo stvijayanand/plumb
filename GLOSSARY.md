@@ -232,6 +232,14 @@ _Avoid_: Rules config, policy version, ruleset (when meaning the merchant risk p
 A stable code recording why a risk outcome was reached: one for each rule that fired, one for the model's score band, or why the fallback was used.
 _Avoid_: Decline code, reason, flag
 
+**Feature snapshot**:
+The facts about an attempt that the risk service's rules read when it decides: the request, the counts and history it looked up, and when it looked. A rule reads nothing else, so a logged snapshot is enough to re-run a decision.
+_Avoid_: Feature vector, context, input
+
+**Decision log**:
+The risk service's permanent record of every risk decision it made: the attempt, the feature snapshot, the rule set, every rule's result, the reason codes and the decision. Asked again about a logged attempt, the service returns the logged decision.
+_Avoid_: Audit log, decision history, score log
+
 **Merchant risk policy**:
 The deterministic rules that move merchants between tiers and escalation levels, based on the merchant's account age, its refund, chargeback and payer ACH return rates, and events such as a covered shortfall, a written-off debt or a payout return.
 _Avoid_: Merchant scoring, merchant model, underwriting model
