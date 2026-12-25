@@ -6,6 +6,7 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 /**
@@ -20,19 +21,29 @@ import org.springframework.stereotype.Component;
  * unscripted run keeps nothing.
  */
 @Component
+@ConditionalOnProperty(name = "plumb.orchestrator.risk.client", havingValue = "stub")
 class RiskStub implements RiskClient {
+
+    /** The rule set the stub names. */
+    static final String RULE_SET = "stub-rules";
 
     /** A decision the stub made for an attempt. */
     record LoggedDecision(RiskRequest request, RiskDecision decision) {}
 
     private final Map<String, Function<RiskRequest, Optional<RiskDecision>>> scripts =
             new ConcurrentHashMap<>();
+    private final Map<String, List<String>> reasonCodes = new ConcurrentHashMap<>();
     private final List<RiskRequest> requests = new CopyOnWriteArrayList<>();
     private final List<LoggedDecision> decisions = new CopyOnWriteArrayList<>();
 
     /** Answers the merchant's risk requests with {@code script} from now on. */
     void script(String merchantId, Function<RiskRequest, Optional<RiskDecision>> script) {
         scripts.put(merchantId, script);
+    }
+
+    /** Every decision the stub makes for the merchant's attempts from now on carries these codes. */
+    void reasonCodes(String merchantId, List<String> codes) {
+        reasonCodes.put(merchantId, List.copyOf(codes));
     }
 
     /** The merchant's risk requests so far, oldest first. */
@@ -46,14 +57,18 @@ class RiskStub implements RiskClient {
     }
 
     @Override
-    public Optional<RiskDecision> decide(RiskRequest request) {
+    public Optional<RiskReply> decide(RiskRequest request) {
         Function<RiskRequest, Optional<RiskDecision>> script = scripts.get(request.merchantId());
         if (script == null) {
-            return Optional.of(RiskDecision.APPROVE);
+            return Optional.of(reply(request, RiskDecision.APPROVE));
         }
         requests.add(request);
         Optional<RiskDecision> decision = script.apply(request);
         decision.ifPresent(d -> decisions.add(new LoggedDecision(request, d)));
-        return decision;
+        return decision.map(d -> reply(request, d));
+    }
+
+    private RiskReply reply(RiskRequest request, RiskDecision decision) {
+        return new RiskReply(decision, RULE_SET, reasonCodes.getOrDefault(request.merchantId(), List.of()));
     }
 }

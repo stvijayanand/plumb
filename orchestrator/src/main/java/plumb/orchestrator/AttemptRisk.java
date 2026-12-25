@@ -73,8 +73,10 @@ class AttemptRisk {
                                 attempt.id(),
                                 paymentId,
                                 payment.merchantId(),
+                                attempt.number(),
                                 payment.method(),
-                                payment.amount()));
+                                payment.amount(),
+                                payment.pspToken()));
 
         // T2: the risk outcome, which never changes after, and the new state. A fallback that
         // declines closes the attempt uncounted and leaves the payment in created, and so does an

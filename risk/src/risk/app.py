@@ -12,14 +12,17 @@ import psycopg
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from psycopg_pool import AsyncConnectionPool
+from redis import RedisError
+from redis.asyncio import Redis
 
-from risk import log, rules
+from risk import log, replay, rule_sets
 from risk.config import Settings
 from risk.migrate import migrate
+from risk.velocity import Velocity
 
 logger = logging.getLogger("risk")
 
-UNAVAILABLE = (psycopg.OperationalError, psycopg.InterfaceError, TimeoutError)
+UNAVAILABLE = (psycopg.OperationalError, psycopg.InterfaceError, TimeoutError, RedisError)
 
 
 def _validator(settings: Settings, name: str) -> jsonschema.Draft202012Validator:
@@ -50,9 +53,16 @@ def create_app(
         )
         await pool.open(wait=False)
         app.state.pool = pool
+        redis = Redis.from_url(
+            settings.redis_url,
+            socket_timeout=settings.redis_timeout_seconds,
+            socket_connect_timeout=settings.redis_timeout_seconds,
+        )
+        app.state.velocity = Velocity(redis, now)
         try:
             yield
         finally:
+            await redis.aclose()
             await pool.close()
 
     app = FastAPI(title="Plumb risk decision service", lifespan=lifespan)
@@ -71,6 +81,7 @@ def create_app(
 
         try:
             await bounded(ping())
+            await bounded(request.app.state.velocity.ping())
         except UNAVAILABLE:
             return JSONResponse({"status": "not_ready"}, status_code=503)
         return {"status": "ready"}
@@ -94,8 +105,14 @@ def create_app(
         try:
             existing = await bounded(logged_decision(request, body["attempt_id"]))
             if existing is None:
-                snapshot = {"request": body, "evaluated_at": now().isoformat()}
-                outcome = rules.evaluate(settings.rule_set, snapshot)
+                # Counted before the rules read: the attempt is in its own counts.
+                counts = await bounded(request.app.state.velocity.count(body))
+                snapshot = {
+                    "request": body,
+                    "evaluated_at": now().isoformat(),
+                    "velocity": counts.as_features(),
+                }
+                outcome = rule_sets.evaluate(settings.rule_set, snapshot)
                 decided_at = now()
                 duration_ms = (time.perf_counter() - started) * 1000
 
@@ -155,6 +172,25 @@ def create_app(
         if entry is None:
             return JSONResponse({"detail": "no decision logged for this attempt"}, status_code=404)
         return entry
+
+    @app.post("/v1/decisions/{attempt_id}/replay")
+    async def replay_decision(attempt_id: str, request: Request):
+        try:
+            uuid.UUID(attempt_id)
+        except ValueError:
+            return JSONResponse({"detail": "not a valid attempt id"}, status_code=404)
+        try:
+            entry = await bounded(logged_decision(request, attempt_id))
+        except UNAVAILABLE:
+            return unavailable("decision log")
+        if entry is None:
+            return JSONResponse({"detail": "no decision logged for this attempt"}, status_code=404)
+        try:
+            return replay.replay_entry(entry)
+        except rule_sets.UnknownRuleSet:
+            return JSONResponse(
+                {"detail": f"this build has no rule set {entry['rule_set']}"}, status_code=409
+            )
 
     return app
 

@@ -17,7 +17,7 @@ def test_an_attempt_with_nothing_to_flag_is_approved(risk):
     assert reply.status_code == 200
     assert reply.json()["attempt_id"] == body["attempt_id"]
     assert reply.json()["decision"] == "approve"
-    assert reply.json()["rule_set"] == "rules-v1"
+    assert reply.json()["rule_set"] == "rules-v2"
     assert reply.json()["reason_codes"] == []
 
 
@@ -60,7 +60,7 @@ class TestGeography:
         assert risk.decide(body).json()["decision"] == "approve"
 
         entry = risk.client.get(f"/v1/decisions/{body['attempt_id']}").json()
-        [result] = entry["rule_results"]
+        result = entry["rule_results"][0]
         assert result["status"] == "not_evaluated"
 
     def test_never_evaluated_for_ach(self, risk):
@@ -81,7 +81,7 @@ class TestDecisionLog:
             "SELECT decision, reason_codes, rule_set FROM decision WHERE attempt_id = %s",
             (body["attempt_id"],),
         ).fetchall()
-        assert rows == [("step_up", ["GEO_MISMATCH"], "rules-v1")]
+        assert rows == [("step_up", ["GEO_MISMATCH"], "rules-v2")]
 
         outbox = admin.execute(
             "SELECT topic, aggregate_id, aggregate_version, payload->>'decision' "
@@ -103,17 +103,15 @@ class TestDecisionLog:
         assert entry["merchant_id"] == "merchant-1"
         assert entry["decision"] == "step_up"
         assert entry["reason_codes"] == ["GEO_MISMATCH"]
-        assert entry["rule_set"] == "rules-v1"
+        assert entry["rule_set"] == "rules-v2"
         assert entry["request"] == body
         assert entry["snapshot"]["request"] == body
-        assert entry["rule_results"] == [
-            {
-                "rule": "geo_mismatch",
-                "status": "fired",
-                "action": "step_up",
-                "reason_code": "GEO_MISMATCH",
-            }
-        ]
+        assert entry["rule_results"][0] == {
+            "rule": "geo_mismatch",
+            "status": "fired",
+            "action": "step_up",
+            "reason_code": "GEO_MISMATCH",
+        }
         assert entry["decided_at"]
         assert entry["duration_ms"] >= 0
 

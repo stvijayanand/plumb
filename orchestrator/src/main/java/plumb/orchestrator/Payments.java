@@ -57,16 +57,22 @@ class Payments {
      * @param value approve, decline, review or step up
      * @param reason why the fallback was used ({@code RISK_TIMEOUT}, {@code RISK_ERROR}, {@code
      *     RISK_CIRCUIT_OPEN}); null for a risk decision
+     * @param reasonCodes the risk service's reason codes; empty for a fallback
      */
     record RiskOutcome(
-            RiskDecision value, boolean fallback, String ruleSet, String fallbackPolicy, String reason) {
+            RiskDecision value,
+            boolean fallback,
+            String ruleSet,
+            String fallbackPolicy,
+            String reason,
+            List<String> reasonCodes) {
 
-        static RiskOutcome decided(RiskDecision value) {
-            return new RiskOutcome(value, false, null, null, null);
+        static RiskOutcome decided(RiskClient.RiskReply reply) {
+            return new RiskOutcome(reply.decision(), false, reply.ruleSet(), null, null, reply.reasonCodes());
         }
 
         static RiskOutcome fallback(RiskDecision value, String fallbackPolicy, String reason) {
-            return new RiskOutcome(value, true, null, fallbackPolicy, reason);
+            return new RiskOutcome(value, true, null, fallbackPolicy, reason, List.of());
         }
 
         /** A fallback that declined: the attempt ends {@code RISK_UNAVAILABLE} and doesn't count. */
@@ -118,11 +124,13 @@ class Payments {
 
     /**
      * The major schema version of each event type's payload. {@code attempt.updated} and {@code
-     * payment.updated} are at 2: an attempt's PSP may be null (#136).
+     * payment.updated} are at 2: an attempt's PSP may be null (#136); {@code attempt.updated} is at 3,
+     * which adds the risk decision's reason codes (#148).
      */
     private static int schemaVersion(String type) {
         return switch (type) {
-            case "attempt.updated", "payment.updated" -> 2;
+            case "attempt.updated" -> 3;
+            case "payment.updated" -> 2;
             default -> 1;
         };
     }
@@ -710,7 +718,7 @@ class Payments {
                                 """
                                 UPDATE attempt
                                 SET risk_outcome = ?, risk_fallback = ?, risk_rule_set = ?,
-                                    risk_fallback_policy = ?, risk_reason = ?
+                                    risk_fallback_policy = ?, risk_reason = ?, risk_reason_codes = ?
                                 WHERE id = ? AND risk_outcome IS NULL
                                 """)
                         .params(
@@ -719,6 +727,7 @@ class Payments {
                                 outcome.ruleSet(),
                                 outcome.fallbackPolicy(),
                                 outcome.reason(),
+                                outcome.reasonCodes().toArray(new String[0]),
                                 attempt.id())
                         .update();
         if (updated != 1) {
@@ -785,7 +794,7 @@ class Payments {
     private static final String SELECT_ATTEMPT =
             """
             SELECT id, payment_id, number, psp, state, risk_outcome, risk_fallback, risk_rule_set,
-                   risk_fallback_policy, risk_reason, psp_reference, authorized_amount,
+                   risk_fallback_policy, risk_reason, risk_reason_codes, psp_reference, authorized_amount,
                    captured_amount, uncounted_reason
             FROM attempt
             """;
@@ -814,7 +823,8 @@ class Payments {
                                         row.getBoolean("risk_fallback"),
                                         row.getString("risk_rule_set"),
                                         row.getString("risk_fallback_policy"),
-                                        row.getString("risk_reason")));
+                                        row.getString("risk_reason"),
+                                        codes(row.getArray("risk_reason_codes"))));
         return new Attempt(
                 row.getObject("id", UUID.class),
                 row.getObject("payment_id", UUID.class),
@@ -826,5 +836,9 @@ class Payments {
                 row.getLong("authorized_amount"),
                 row.getLong("captured_amount"),
                 Optional.ofNullable(row.getString("uncounted_reason")));
+    }
+
+    private static List<String> codes(java.sql.Array array) throws SQLException {
+        return array == null ? List.of() : List.of((String[]) array.getArray());
     }
 }

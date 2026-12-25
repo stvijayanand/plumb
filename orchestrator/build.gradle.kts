@@ -12,6 +12,8 @@ dependencies {
     implementation(libs.spring.boot.starter.actuator)
     implementation(libs.spring.boot.starter.jdbc)
     implementation(libs.spring.boot.starter.flyway)
+    // Validates the risk service's replies, and in tests what the client sends, against schemas/risk.
+    implementation(libs.json.schema.validator)
     runtimeOnly(libs.flyway.database.postgresql)
     runtimeOnly(libs.postgresql)
 
@@ -22,4 +24,12 @@ dependencies {
     // The gate evidence (#105): a jqwik property test that checks the ledger's invariants.
     testImplementation(libs.jqwik)
     testImplementation(testFixtures(project(":ledger")))
+}
+
+// The risk request and reply schemas have one home, schemas/risk at the repository root, shared with
+// the risk service; the client loads them from the classpath.
+tasks.processResources {
+    from(layout.settingsDirectory.dir("schemas/risk")) {
+        into("risk-schemas")
+    }
 }
