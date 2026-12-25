@@ -76,7 +76,9 @@ class AttemptRisk {
                                 attempt.number(),
                                 payment.method(),
                                 payment.amount(),
-                                payment.pspToken()));
+                                payment.pspToken(),
+                                payment.payer(),
+                                riskPaymentMethod(payment)));
 
         // T2: the risk outcome, which never changes after, and the new state. A fallback that
         // declines closes the attempt uncounted and leaves the payment in created, and so does an
@@ -113,6 +115,14 @@ class AttemptRisk {
                             return payments.attempt(attempt.id()).orElseThrow();
                         });
         return new BeforePsp(payment, decided);
+    }
+
+    /** The payment method as risk is told of it: an ACH one has no country. */
+    private static PayerContext.PaymentMethod riskPaymentMethod(Payments.Payment payment) {
+        PayerContext.PaymentMethod method = payment.paymentMethod();
+        return method != null && payment.method() == Method.ACH
+                ? new PayerContext.PaymentMethod(method.fingerprint(), null)
+                : method;
     }
 
     /**

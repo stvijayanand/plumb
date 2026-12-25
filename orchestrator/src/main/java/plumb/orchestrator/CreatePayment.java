@@ -88,7 +88,9 @@ class CreatePayment {
             Method method,
             long amount,
             String pspToken,
-            String invoiceReference) {}
+            String invoiceReference,
+            PayerContext.Payer payer,
+            PayerContext.PaymentMethod paymentMethod) {}
 
     /**
      * How T1 ended: with an answer already, or with the key this request's, locked until {@code
@@ -280,7 +282,9 @@ class CreatePayment {
                         request.method(),
                         request.amount(),
                         request.pspToken(),
-                        request.invoiceReference());
+                        request.invoiceReference(),
+                        request.payer(),
+                        request.paymentMethod());
                 idempotency.resource(
                         request.merchantId(), request.idempotencyKey(), paymentId.toString());
                 yield new Start.Resume(paymentId, claimed.lockedUntil());

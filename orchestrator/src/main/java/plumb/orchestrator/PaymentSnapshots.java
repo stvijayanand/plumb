@@ -1,5 +1,7 @@
 package plumb.orchestrator;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -119,6 +121,9 @@ final class PaymentSnapshots {
             Transition transition,
             PaymentAmounts amounts,
             List<AttemptView> attempts,
+            @JsonInclude(JsonInclude.Include.NON_NULL) PayerContext.Payer payer,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty("payment_method")
+                    PayerContext.PaymentMethod paymentMethod,
             long version) {}
 
     /** A {@code refund.updated} event's payload. */
@@ -244,6 +249,8 @@ final class PaymentSnapshots {
                 Transition.of(transition),
                 PaymentAmounts.of(attempts, refunded),
                 attempts.stream().map(AttemptView::of).toList(),
+                payment.payer(),
+                payment.paymentMethod(),
                 version);
     }
 
@@ -305,7 +312,10 @@ final class PaymentSnapshots {
             String invoiceReference,
             String state,
             PaymentAmounts amounts,
-            List<ApiAttemptView> attempts) {}
+            List<ApiAttemptView> attempts,
+            @JsonInclude(JsonInclude.Include.NON_NULL) PayerContext.Payer payer,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty("payment_method")
+                    PayerContext.PaymentMethod paymentMethod) {}
 
     static PaymentView view(Payments.Payment payment, List<Payments.Attempt> attempts, long refunded) {
         return new PaymentView(
@@ -316,7 +326,9 @@ final class PaymentSnapshots {
                 payment.invoiceReference(),
                 payment.state().wireName(),
                 PaymentAmounts.of(attempts, refunded),
-                attempts.stream().map(ApiAttemptView::of).toList());
+                attempts.stream().map(ApiAttemptView::of).toList(),
+                payment.payer(),
+                payment.paymentMethod());
     }
 
     /** A refund as {@code GET /payments/{id}/refunds/{refundId}} and the refund's response show it. */

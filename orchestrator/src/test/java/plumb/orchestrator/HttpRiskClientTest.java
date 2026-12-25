@@ -158,6 +158,32 @@ class HttpRiskClientTest {
     }
 
     @Test
+    void payerAndPaymentMethodAreSentInTheSchemasShape() throws IOException {
+        answer = r -> new Answer(200, reply(r.attemptId(), "approve", "[]"));
+        client.decide(
+                new RiskClient.RiskRequest(
+                        UUID.randomUUID(),
+                        UUID.randomUUID(),
+                        "m",
+                        2,
+                        Method.CARD,
+                        1_000,
+                        "card_ok",
+                        new PayerContext.Payer("acct-9", "US", "2001:db8::1"),
+                        new PayerContext.PaymentMethod("fp-1", "GB")));
+
+        JsonNode sent = JSON.readTree(received.getFirst());
+        assertThat(HttpRiskClient.schema("decision.request.v1.schema.json").validate(sent)).isEmpty();
+        assertThat(sent.path("attempt_number").asInt()).isEqualTo(2);
+        assertThat(sent.path("psp_token").asString()).isEqualTo("card_ok");
+        assertThat(sent.path("payer").path("reference").asString()).isEqualTo("acct-9");
+        assertThat(sent.path("payer").path("country").asString()).isEqualTo("US");
+        assertThat(sent.path("payer").path("ip").asString()).isEqualTo("2001:db8::1");
+        assertThat(sent.path("payment_method").path("fingerprint").asString()).isEqualTo("fp-1");
+        assertThat(sent.path("payment_method").path("country").asString()).isEqualTo("GB");
+    }
+
+    @Test
     void theSchemasExampleRepliesParse() throws IOException {
         JsonNode schema = JSON.readTree(Files.readString(SCHEMAS.resolve("decision.reply.v1.schema.json")));
         assertThat(schema.path("examples")).isNotEmpty();

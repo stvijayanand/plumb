@@ -1,0 +1,232 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "payment.updated v3",
+  "description": "A payment changed state (topic payments, keyed by payment id): a fat snapshot of the payment and its attempts after the change.",
+  "type": "object",
+  "required": [
+    "payment_id",
+    "merchant_id",
+    "method",
+    "amount",
+    "currency",
+    "invoice_reference",
+    "state",
+    "transition",
+    "amounts",
+    "attempts",
+    "version"
+  ],
+  "properties": {
+    "payment_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "merchant_id": {
+      "type": "string"
+    },
+    "method": {
+      "description": "card or ach",
+      "type": "string"
+    },
+    "amount": {
+      "description": "In cents",
+      "type": "integer"
+    },
+    "currency": {
+      "type": "string"
+    },
+    "invoice_reference": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "transition": {
+      "description": "The payment's state change",
+      "type": "object",
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "description": "The state before, or null for the first",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "amounts": {
+      "description": "In cents",
+      "type": "object",
+      "required": [
+        "authorized",
+        "captured",
+        "refunded"
+      ],
+      "properties": {
+        "authorized": {
+          "type": "integer"
+        },
+        "captured": {
+          "type": "integer"
+        },
+        "refunded": {
+          "description": "What the payment's succeeded refunds add up to",
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "attempts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "number",
+          "state",
+          "psp",
+          "risk_outcome",
+          "amounts",
+          "counted",
+          "uncounted_reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          },
+          "psp": {
+            "description": "The PSP the attempt was routed to in T2, after its risk check; null before then, and for an attempt that made no PSP call",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "risk_outcome": {
+            "description": "The risk outcome the attempt acted on, or null before risk answered",
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "value",
+              "fallback",
+              "rule_set",
+              "fallback_policy",
+              "reason"
+            ],
+            "properties": {
+              "value": {
+                "description": "approve, decline, review or step_up",
+                "type": "string"
+              },
+              "fallback": {
+                "type": "boolean"
+              },
+              "rule_set": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "fallback_policy": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "description": "Why the fallback was used; null for a risk decision",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "amounts": {
+            "description": "In cents",
+            "type": "object",
+            "required": [
+              "authorized",
+              "captured"
+            ],
+            "properties": {
+              "authorized": {
+                "type": "integer"
+              },
+              "captured": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": false
+          },
+          "counted": {
+            "type": "boolean"
+          },
+          "uncounted_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "payer": {
+      "description": "The payer details the merchant sent, as sent; absent if it sent none",
+      "type": "object",
+      "properties": {
+        "reference": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "country": {
+          "type": "string",
+          "description": "ISO 3166-1 alpha-2"
+        },
+        "ip": {
+          "type": "string",
+          "description": "IPv4 or IPv6"
+        }
+      },
+      "additionalProperties": false
+    },
+    "payment_method": {
+      "description": "The payment-method details the merchant sent, as sent; absent if it sent none",
+      "type": "object",
+      "properties": {
+        "fingerprint": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "country": {
+          "type": "string",
+          "description": "ISO 3166-1 alpha-2; the card's issuing country"
+        }
+      },
+      "additionalProperties": false
+    },
+    "version": {
+      "description": "The payment's version after this change, equal to the event's aggregate_version",
+      "type": "integer"
+    }
+  },
+  "additionalProperties": false
+}
