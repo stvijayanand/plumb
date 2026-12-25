@@ -39,3 +39,15 @@ risk_outcome=$(echo "$payment" | jq -r '.attempts[0].riskOutcome | "\(.value) fa
 decision=$(curl -fsS "$RISK/v1/decisions/$attempt_id")
 [ "$(echo "$decision" | jq -r .decision)" = approve ] || { echo "risk service logged: $decision"; exit 1; }
 echo "ok: payment $payment_id captured; risk service logged $(echo "$decision" | jq -c '{decision, rule_set, reason_codes}') for attempt $attempt_id"
+
+# Card-testing burst (#149): ten attempts with one payment method inside the velocity
+# window; the tenth is declined VELOCITY_EXTREME and the create answers 402 risk_declined.
+for i in $(seq 1 10); do
+  status=$(curl -sS -o /tmp/burst.json -w '%{http_code}' -X POST "$ORCH/payments" \
+    -H "Authorization: Bearer $key" -H "Idempotency-Key: $(cat /proc/sys/kernel/random/uuid)" \
+    -H 'Content-Type: application/json' \
+    -d "{\"amount\":1000,\"method\":\"card\",\"pspToken\":\"card_burst\",\"invoiceReference\":\"inv-burst-$i\"}")
+done
+[ "$status" = 402 ] && [ "$(jq -r '.error // .code // empty' /tmp/burst.json)" = risk_declined ] \
+  || { echo "tenth burst attempt: HTTP $status $(cat /tmp/burst.json), expected 402 risk_declined"; exit 1; }
+echo "ok: tenth attempt of the burst ended risk_declined"
