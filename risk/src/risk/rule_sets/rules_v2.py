@@ -7,7 +7,6 @@ from risk.rules import FIRED, NOT_FIRED, RuleResult
 VERSION = "rules-v2"
 
 CONFIG = {
-    "geo_mismatch_action": "step_up",
     "velocity_extreme_payer_attempts": 10,
     "velocity_extreme_payer_methods": 5,
     "velocity_extreme_method_attempts": 10,
