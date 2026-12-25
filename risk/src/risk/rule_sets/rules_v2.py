@@ -25,10 +25,7 @@ def velocity_extreme(snapshot: dict) -> RuleResult:
             payer_attempts is not None
             and payer_attempts >= CONFIG["velocity_extreme_payer_attempts"]
         )
-        or (
-            payer_methods is not None
-            and payer_methods >= CONFIG["velocity_extreme_payer_methods"]
-        )
+        or (payer_methods is not None and payer_methods >= CONFIG["velocity_extreme_payer_methods"])
     )
     if hit:
         return RuleResult(
