@@ -228,6 +228,10 @@ _Avoid_: Feature vector, context, input
 The risk service's permanent record of every risk decision it made: the attempt, the feature snapshot, the rule set, every rule's result, the reason codes and the decision. Asked again about a logged attempt, the service returns the logged decision.
 _Avoid_: Audit log, decision history, score log
 
+**Replay**:
+Re-running a logged risk decision's rule set, the version named in its log entry, on its logged feature snapshot, and comparing the result with the logged decision and reason codes. A mismatch means the log row or the released rule set changed.
+_Avoid_: Re-score, re-decide, backtest
+
 **Merchant risk policy**:
 The deterministic rules that move merchants between tiers and escalation levels, based on the merchant's account age, its refund, chargeback and payer ACH return rates, and events such as a covered shortfall, a written-off debt or a payout return.
 _Avoid_: Merchant scoring, merchant model, underwriting model

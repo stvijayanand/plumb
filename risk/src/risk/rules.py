@@ -27,23 +27,6 @@ class RuleResult:
 Rule = Callable[[dict], RuleResult]
 
 
-def geo_mismatch(snapshot: dict) -> RuleResult:
-    """GEO_MISMATCH: a card whose issuing country differs from the payer's country."""
-    request = snapshot["request"]
-    payer_country = (request.get("payer") or {}).get("country")
-    card_country = (request.get("payment_method") or {}).get("country")
-    if request["method"] != "card" or payer_country is None or card_country is None:
-        return RuleResult("geo_mismatch", NOT_EVALUATED)
-    if card_country != payer_country:
-        return RuleResult("geo_mismatch", FIRED, action="step_up", reason_code="GEO_MISMATCH")
-    return RuleResult("geo_mismatch", NOT_FIRED)
-
-
-RULE_SETS: dict[str, list[Rule]] = {
-    "rules-v1": [geo_mismatch],
-}
-
-
 @dataclass(frozen=True)
 class RuleSetResult:
     decision: str
@@ -51,10 +34,10 @@ class RuleSetResult:
     results: list[RuleResult]
 
 
-def evaluate(rule_set: str, snapshot: dict) -> RuleSetResult:
-    """Every rule of the rule set on the snapshot; the most restrictive action
-    fired wins, and approve if none did."""
-    results = [rule(snapshot) for rule in RULE_SETS[rule_set]]
+def evaluate(rule_list: list[Rule], snapshot: dict) -> RuleSetResult:
+    """Every rule of a rule set on the snapshot; the most restrictive action
+    fired wins, and approve if none did. Rule sets live in risk.rule_sets."""
+    results = [rule(snapshot) for rule in rule_list]
     fired = [r for r in results if r.status == FIRED]
     actions = {r.action for r in fired}
     decision = next((a for a in ACTIONS_BY_SEVERITY if a in actions), "approve")

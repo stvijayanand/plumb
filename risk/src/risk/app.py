@@ -13,7 +13,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from psycopg_pool import AsyncConnectionPool
 
-from risk import log, rules
+from risk import log, replay, rule_sets
 from risk.config import Settings
 from risk.migrate import migrate
 
@@ -95,7 +95,7 @@ def create_app(
             existing = await bounded(logged_decision(request, body["attempt_id"]))
             if existing is None:
                 snapshot = {"request": body, "evaluated_at": now().isoformat()}
-                outcome = rules.evaluate(settings.rule_set, snapshot)
+                outcome = rule_sets.evaluate(settings.rule_set, snapshot)
                 decided_at = now()
                 duration_ms = (time.perf_counter() - started) * 1000
 
@@ -155,6 +155,25 @@ def create_app(
         if entry is None:
             return JSONResponse({"detail": "no decision logged for this attempt"}, status_code=404)
         return entry
+
+    @app.post("/v1/decisions/{attempt_id}/replay")
+    async def replay_decision(attempt_id: str, request: Request):
+        try:
+            uuid.UUID(attempt_id)
+        except ValueError:
+            return JSONResponse({"detail": "not a valid attempt id"}, status_code=404)
+        try:
+            entry = await bounded(logged_decision(request, attempt_id))
+        except UNAVAILABLE:
+            return unavailable("decision log")
+        if entry is None:
+            return JSONResponse({"detail": "no decision logged for this attempt"}, status_code=404)
+        try:
+            return replay.replay_entry(entry)
+        except rule_sets.UnknownRuleSet:
+            return JSONResponse(
+                {"detail": f"this build has no rule set {entry['rule_set']}"}, status_code=409
+            )
 
     return app
 

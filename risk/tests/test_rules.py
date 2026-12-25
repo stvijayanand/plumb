@@ -1,5 +1,5 @@
 """The rule loop as a table: rules are pure functions of the snapshot, so this is
-their interface. Fake rule sets are registered for the multi-rule cases."""
+their interface. Fake rule lists stand in for the multi-rule cases."""
 
 import pytest
 
@@ -34,12 +34,8 @@ def blind(snapshot):
         ([fires("review", "B"), quiet, blind], "review", ["B"]),
     ],
 )
-def test_the_most_restrictive_action_fired_wins_whatever_the_rule_order(
-    monkeypatch, rule_set, decision, codes
-):
-    monkeypatch.setitem(rules.RULE_SETS, "test", rule_set)
-
-    result = rules.evaluate("test", {"request": {}})
+def test_the_most_restrictive_action_fired_wins_whatever_the_rule_order(rule_set, decision, codes):
+    result = rules.evaluate(rule_set, {"request": {}})
 
     assert result.decision == decision
     assert result.reason_codes == codes
