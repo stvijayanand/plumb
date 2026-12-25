@@ -12,5 +12,9 @@
     "rule_set": { "type": "string", "minLength": 1 },
     "reason_codes": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
     "decided_at": { "type": "string", "format": "date-time" }
-  }
+  },
+  "examples": [
+    { "attempt_id": "6f1b6a0e-3f5e-4a43-9d0a-0d0c2a8f6a11", "decision": "approve", "rule_set": "rules-v1", "reason_codes": [], "decided_at": "2026-01-05T10:15:30.123456+00:00" },
+    { "attempt_id": "0b7c2c52-8e0e-4d0f-8b7a-4f8a3c9e1d22", "decision": "step_up", "rule_set": "rules-v1", "reason_codes": ["GEO_MISMATCH"], "decided_at": "2026-01-05T10:16:00Z" }
+  ]
 }

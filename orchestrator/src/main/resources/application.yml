@@ -154,7 +154,10 @@ plumb:
     # retry, and apply the fallback policy without one. The breaker opens after
     # this many failures in a row and probes again after open-for. The policy's
     # version is recorded with every fallback: give a changed policy a new one.
+    # client is http (the risk service at url) in the service, stub in tests.
     risk:
+      client: http
+      url: http://localhost:8090
       deadline: 100ms
       circuit-breaker:
         failure-threshold: 5
