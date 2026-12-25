@@ -5,6 +5,7 @@ import asyncio
 import json
 import sys
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import jsonschema
@@ -12,6 +13,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from testcontainers.community.postgres import PostgresContainer
+from testcontainers.community.redis import RedisContainer
 
 from risk.app import create_app
 from risk.config import Settings
@@ -47,15 +49,55 @@ def migrated(postgres):
     return postgres
 
 
+@pytest.fixture(scope="session")
+def redis():
+    with RedisContainer("redis:8") as container:
+        yield container
+
+
+def redis_url(container) -> str:
+    return f"redis://{container.get_container_host_ip()}:{container.get_exposed_port(6379)}"
+
+
 @pytest.fixture
-def settings(migrated) -> Settings:
-    return Settings(database_url=_dsn(migrated, "risk_app"), db_timeout_seconds=2.0)
+def settings(migrated, redis) -> Settings:
+    redis.get_client().flushall()  # velocity counts are per test
+    return Settings(
+        database_url=_dsn(migrated, "risk_app"),
+        redis_url=redis_url(redis),
+        db_timeout_seconds=2.0,
+    )
 
 
 @pytest.fixture
 def client(settings):
     with TestClient(create_app(settings)) as c:
         yield c
+
+
+class Clock:
+    """A wall clock the test moves."""
+
+    def __init__(self):
+        self.t = datetime.now(UTC)
+
+    def __call__(self) -> datetime:
+        return self.t
+
+    def advance(self, **delta) -> None:
+        self.t += timedelta(**delta)
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def timed_risk(settings, clock):
+    """The risk API on an injected wall clock."""
+    with TestClient(create_app(settings, now=clock)) as c:
+        yield Risk(c)
 
 
 @pytest.fixture
@@ -103,7 +145,7 @@ def attempt(**overrides) -> dict:
         "attempt_number": 1,
         "method": "card",
         "amount_cents": 12_500,
-        "psp_token": "tok_visa",
+        "psp_token": f"tok_{uuid.uuid4().hex}",
     }
     body.update(overrides)
     return body

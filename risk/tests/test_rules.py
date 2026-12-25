@@ -3,7 +3,7 @@ their interface. Fake rule lists stand in for the multi-rule cases."""
 
 import pytest
 
-from risk import rules
+from risk import rule_sets, rules
 from risk.rules import FIRED, NOT_EVALUATED, NOT_FIRED, RuleResult
 
 
@@ -40,3 +40,31 @@ def test_the_most_restrictive_action_fired_wins_whatever_the_rule_order(rule_set
     assert result.decision == decision
     assert result.reason_codes == codes
     assert len(result.results) == len(rule_set)
+
+
+def velocity(**counts) -> dict:
+    features = {"window_seconds": 600, "method_attempts": 1, "payer_attempts": None}
+    features |= {"payer_distinct_methods": None} | counts
+    return {"request": {"method": "ach"}, "velocity": features}
+
+
+@pytest.mark.parametrize(
+    ("counts", "decision", "codes"),
+    [
+        ({}, "approve", []),
+        ({"payer_attempts": 3, "method_attempts": 3}, "approve", []),
+        ({"payer_attempts": 4}, "step_up", ["VELOCITY_ELEVATED"]),
+        ({"method_attempts": 4}, "step_up", ["VELOCITY_ELEVATED"]),
+        ({"payer_attempts": 9, "payer_distinct_methods": 4}, "step_up", ["VELOCITY_ELEVATED"]),
+        ({"payer_attempts": 10}, "decline", ["VELOCITY_EXTREME", "VELOCITY_ELEVATED"]),
+        ({"method_attempts": 10}, "decline", ["VELOCITY_EXTREME", "VELOCITY_ELEVATED"]),
+        ({"payer_attempts": 3, "payer_distinct_methods": 5}, "decline", ["VELOCITY_EXTREME"]),
+        # no payer reference: the payer rules are not evaluated, the method rules still are
+        ({"method_attempts": 9}, "step_up", ["VELOCITY_ELEVATED"]),
+    ],
+)
+def test_velocity_rules_read_only_the_snapshot_counts(counts, decision, codes):
+    result = rule_sets.evaluate("rules-v2", velocity(**counts))
+
+    assert result.decision == decision
+    assert result.reason_codes == codes

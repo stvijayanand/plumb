@@ -1,0 +1,4 @@
+   Building risk @ file:///C:/Users/test.LAPTOP-GJAAATM6/Downloads/Claude/plumb/risk
+      Built risk @ file:///C:/Users/test.LAPTOP-GJAAATM6/Downloads/Claude/plumb/risk
+Uninstalled 1 package in 4ms
+Installed 2 packages in 130ms

@@ -68,6 +68,21 @@ services:
       timeout: 10s
       retries: 12
 
+  # Online features for the risk service: its velocity counts (#149). Nothing is
+  # kept on disk: after a restart the counts start empty, and Postgres (the
+  # decision log) stays the record. Containers reach it at redis:6379.
+  redis:
+    # Keep in step with the Redis image in the risk tests (risk/tests/conftest.py).
+    image: redis:8
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   # PSP A and PSP B (ADR 0008): one image, each instance with its own name,
   # port, webhook URL and secret. See psp-simulator/README.md.
   psp-a:

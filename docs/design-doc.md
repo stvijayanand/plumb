@@ -674,7 +674,7 @@ Nothing here blocks Phase 2's ledger and core work, except where marked. Each is
 ### Payer risk, model and features (Phases 3–4)
 
 - LightGBM vs XGBoost; the feature set; merchant context as features; the same feature definitions online (Redis) and offline (Parquet/DuckDB).
-- Whether the risk service counts each attempt in Redis during the call, so a card-testing burst can't be scored before its first attempt is counted.
+- ~~Whether the risk service counts each attempt in Redis during the call~~ Settled (#149): it does. One Lua call marks the attempt (`NX`), counts it and returns the counts before the rules read them, so a card-testing burst is declined at its threshold; a re-ask only reads.
 - Launch rule thresholds; the model's share of the risk budget (about 20 ms); how its top three feature contributions are computed within it.
 - Fallback outcomes excluded from training and the cost curve, or treated separately.
 - **Shadow mode:** comparison window and label maturity for the go-live test; rule changes go through shadow mode too.

@@ -232,6 +232,10 @@ _Avoid_: Audit log, decision history, score log
 Re-running a logged risk decision's rule set, the version named in its log entry, on its logged feature snapshot, and comparing the result with the logged decision and reason codes. A mismatch means the log row or the released rule set changed.
 _Avoid_: Re-score, re-decide, backtest
 
+**Velocity window**:
+The span of wall-clock time, ten minutes, over which the risk service counts a payer's attempts, the payment methods they used and the attempts made with a payment method. The counts include the attempt being decided, and are recorded in the feature snapshot with the window.
+_Avoid_: Rate limit, time bucket
+
 **Merchant risk policy**:
 The deterministic rules that move merchants between tiers and escalation levels, based on the merchant's account age, its refund, chargeback and payer ACH return rates, and events such as a covered shortfall, a written-off debt or a payout return.
 _Avoid_: Merchant scoring, merchant model, underwriting model
