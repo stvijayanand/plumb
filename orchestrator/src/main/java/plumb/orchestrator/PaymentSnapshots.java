@@ -40,6 +40,43 @@ final class PaymentSnapshots {
         }
     }
 
+    /**
+     * An {@code attempt.updated} event's risk outcome: {@link RiskOutcome} and the risk decision's
+     * reason codes (v3).
+     */
+    record RiskOutcomeWithCodes(
+            String value,
+            boolean fallback,
+            String ruleSet,
+            String fallbackPolicy,
+            String reason,
+            List<String> reasonCodes) {
+
+        static RiskOutcomeWithCodes of(Payments.Attempt attempt) {
+            return attempt.riskOutcome()
+                    .map(
+                            o ->
+                                    new RiskOutcomeWithCodes(
+                                            o.value().wireName(),
+                                            o.fallback(),
+                                            o.ruleSet(),
+                                            o.fallbackPolicy(),
+                                            o.reason(),
+                                            o.reasonCodes()))
+                    .orElse(null);
+        }
+    }
+
+    /** What a payment's response says of an attempt's risk outcome: never the rule set or reason codes. */
+    record ApiRiskOutcome(String value, boolean fallback, String fallbackPolicy, String reason) {
+
+        static ApiRiskOutcome of(Payments.Attempt attempt) {
+            return attempt.riskOutcome()
+                    .map(o -> new ApiRiskOutcome(o.value().wireName(), o.fallback(), o.fallbackPolicy(), o.reason()))
+                    .orElse(null);
+        }
+    }
+
     record PaymentAmounts(long authorized, long captured, long refunded) {
 
         /** {@code refunded}: what the payment's succeeded refunds add up to. */
@@ -64,7 +101,7 @@ final class PaymentSnapshots {
             Transition transition,
             String psp,
             String pspReference,
-            RiskOutcome riskOutcome,
+            RiskOutcomeWithCodes riskOutcome,
             AttemptAmounts amounts,
             boolean counted,
             String uncountedReason,
@@ -183,7 +220,7 @@ final class PaymentSnapshots {
                 Transition.of(transition),
                 attempt.psp(),
                 attempt.pspReference().orElse(null),
-                RiskOutcome.of(attempt),
+                RiskOutcomeWithCodes.of(attempt),
                 new AttemptAmounts(attempt.authorizedAmount(), attempt.capturedAmount()),
                 attempt.counted(),
                 attempt.uncountedReason().orElse(null),
@@ -235,6 +272,30 @@ final class PaymentSnapshots {
         }
     }
 
+    /** An attempt as a payment's response shows it. */
+    record ApiAttemptView(
+            UUID id,
+            int number,
+            String state,
+            String psp,
+            ApiRiskOutcome riskOutcome,
+            AttemptAmounts amounts,
+            boolean counted,
+            String uncountedReason) {
+
+        static ApiAttemptView of(Payments.Attempt attempt) {
+            return new ApiAttemptView(
+                    attempt.id(),
+                    attempt.number(),
+                    attempt.state().wireName(),
+                    attempt.psp(),
+                    ApiRiskOutcome.of(attempt),
+                    new AttemptAmounts(attempt.authorizedAmount(), attempt.capturedAmount()),
+                    attempt.counted(),
+                    attempt.uncountedReason().orElse(null));
+        }
+    }
+
     /** A payment as {@code GET /payments/{id}} and the create's response show it. */
     record PaymentView(
             UUID id,
@@ -244,7 +305,7 @@ final class PaymentSnapshots {
             String invoiceReference,
             String state,
             PaymentAmounts amounts,
-            List<AttemptView> attempts) {}
+            List<ApiAttemptView> attempts) {}
 
     static PaymentView view(Payments.Payment payment, List<Payments.Attempt> attempts, long refunded) {
         return new PaymentView(
@@ -255,7 +316,7 @@ final class PaymentSnapshots {
                 payment.invoiceReference(),
                 payment.state().wireName(),
                 PaymentAmounts.of(attempts, refunded),
-                attempts.stream().map(AttemptView::of).toList());
+                attempts.stream().map(ApiAttemptView::of).toList());
     }
 
     /** A refund as {@code GET /payments/{id}/refunds/{refundId}} and the refund's response show it. */

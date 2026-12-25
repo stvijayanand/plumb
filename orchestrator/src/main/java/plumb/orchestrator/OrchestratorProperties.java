@@ -235,12 +235,17 @@ record OrchestratorProperties(
     /**
      * The risk call (ADRs 0010 and 0012).
      *
+     * @param client {@code http}: the risk service at {@code url}; {@code stub}: the in-process
+     *     stub, for tests
+     * @param url where the risk service is, for the {@code http} client
      * @param deadline how long the orchestrator waits for a risk decision before the fallback
      *     applies; the call is never retried
      * @param circuitBreaker the circuit breaker around the call
      * @param fallbackPolicy the fallback policy
      */
     record Risk(
+            @DefaultValue("http") String client,
+            @DefaultValue("http://localhost:8090") URI url,
             @DefaultValue("100ms") Duration deadline,
             @DefaultValue CircuitBreakerSettings circuitBreaker,
             @DefaultValue FallbackPolicy fallbackPolicy) {

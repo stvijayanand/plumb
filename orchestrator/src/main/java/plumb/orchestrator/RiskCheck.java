@@ -50,8 +50,8 @@ class RiskCheck {
         if (!breaker.allows()) {
             return fallback(request, RISK_CIRCUIT_OPEN);
         }
-        Future<Optional<RiskDecision>> call = calls.submit(() -> client.decide(request));
-        Optional<RiskDecision> decision;
+        Future<Optional<RiskClient.RiskReply>> call = calls.submit(() -> client.decide(request));
+        Optional<RiskClient.RiskReply> decision;
         try {
             decision = call.get(properties.deadline().toNanos(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {

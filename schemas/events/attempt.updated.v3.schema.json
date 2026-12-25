@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "attempt.updated v3",
+  "description": "A payment attempt changed state (topic payments, keyed by payment id): the attempt as it is after the change.",
+  "type": "object",
+  "required": [
+    "payment_id",
+    "attempt_id",
+    "number",
+    "state",
+    "transition",
+    "psp",
+    "psp_reference",
+    "risk_outcome",
+    "amounts",
+    "counted",
+    "uncounted_reason",
+    "version"
+  ],
+  "properties": {
+    "payment_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "attempt_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "number": {
+      "description": "1 for the payment's first attempt",
+      "type": "integer"
+    },
+    "state": {
+      "type": "string"
+    },
+    "transition": {
+      "description": "The attempt's state change",
+      "type": "object",
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "description": "The state before, or null for the first",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "psp": {
+      "description": "The PSP the attempt was routed to in T2, after its risk check; null before then, and for an attempt that made no PSP call",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "psp_reference": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "risk_outcome": {
+      "description": "The risk outcome the attempt acted on, or null before risk answered",
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "value",
+        "fallback",
+        "rule_set",
+        "fallback_policy",
+        "reason",
+        "reason_codes"
+      ],
+      "properties": {
+        "value": {
+          "description": "approve, decline, review or step_up",
+          "type": "string"
+        },
+        "fallback": {
+          "type": "boolean"
+        },
+        "rule_set": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The risk service's rule set version that made the decision; null for a fallback"
+        },
+        "fallback_policy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why the fallback was used; null for a risk decision",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason_codes": {
+          "description": "The reason codes of the risk decision, as the risk service gave them; empty for a fallback",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "amounts": {
+      "description": "In cents",
+      "type": "object",
+      "required": [
+        "authorized",
+        "captured"
+      ],
+      "properties": {
+        "authorized": {
+          "type": "integer"
+        },
+        "captured": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "counted": {
+      "description": "Whether the attempt counts toward the cap of 3",
+      "type": "boolean"
+    },
+    "uncounted_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "version": {
+      "description": "The payment's version after this change, equal to the event's aggregate_version",
+      "type": "integer"
+    }
+  },
+  "additionalProperties": false
+}
