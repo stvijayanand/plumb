@@ -3,10 +3,24 @@
 import json
 import uuid
 from datetime import datetime
+from pathlib import Path
 
+import jsonschema
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+
+EVENT_SCHEMA = (
+    Path(__file__).resolve().parents[3] / "schemas" / "events" / "risk.decision.v1.schema.json"
+)
+
+
+def event_validator(schema_dir: Path | None = None) -> jsonschema.Draft202012Validator:
+    path = (schema_dir / "risk.decision.v1.schema.json") if schema_dir else EVENT_SCHEMA
+    return jsonschema.Draft202012Validator(
+        json.loads(path.read_text()), format_checker=jsonschema.FormatChecker()
+    )
+
 
 # Stable namespace, so an attempt's outbox event id is the same however often it is derived.
 EVENT_NAMESPACE = uuid.UUID("7c0a1d7e-3c1b-5a53-9d4e-0f5b2a6c9a10")
@@ -44,6 +58,7 @@ async def record(
     rule_results: list[dict],
     decided_at: datetime,
     duration_ms: float,
+    event_schema: jsonschema.Draft202012Validator,
 ) -> bool:
     """Writes the decision and its outbox row in one transaction. Returns False,
     writing nothing, if the attempt id is already in the log."""
@@ -84,11 +99,16 @@ async def record(
             "attempt_id": request["attempt_id"],
             "payment_id": payment_id,
             "merchant_id": request["merchant_id"],
+            "attempt_number": request["attempt_number"],
+            "method": request["method"],
+            "amount_cents": request["amount_cents"],
             "rule_set": rule_set,
             "decision": decision,
             "reason_codes": reason_codes,
+            "rule_results": rule_results,
             "decided_at": decided_at.isoformat(),
         }
+        event_schema.validate(payload)  # a payload breaking its schema rolls back (ADR 0009)
         await conn.execute(
             "INSERT INTO outbox (event_id, topic, type, schema_version, aggregate_type,"
             " aggregate_id, aggregate_version, occurred_at, payload)"

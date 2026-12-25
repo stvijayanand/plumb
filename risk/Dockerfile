@@ -27,6 +27,7 @@ RUN uv sync --locked --no-dev --no-install-project
 COPY risk/src ./src
 RUN uv sync --locked --no-dev
 COPY schemas/risk /app/schemas/risk
-ENV RISK_SCHEMA_DIR=/app/schemas/risk PATH="/app/risk/.venv/bin:$PATH"
+COPY schemas/events/risk.decision.v1.schema.json /app/schemas/events/risk.decision.v1.schema.json
+ENV RISK_SCHEMA_DIR=/app/schemas/risk RISK_EVENT_SCHEMA_DIR=/app/schemas/events PATH="/app/risk/.venv/bin:$PATH"
 EXPOSE 8090
 CMD ["uvicorn", "risk.main:app", "--host", "0.0.0.0", "--port", "8090"]

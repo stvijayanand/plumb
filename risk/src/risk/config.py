@@ -18,6 +18,8 @@ class Settings:
     # If set, the service applies its migrations at start, as the migration role.
     migrator_database_url: str | None = None
     schema_dir: Path = field(default=DEFAULT_SCHEMA_DIR)
+    # Where risk.decision.v1.schema.json is (schemas/events in the repository).
+    event_schema_dir: Path | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -28,4 +30,5 @@ class Settings:
             db_timeout_seconds=float(env.get("RISK_DB_TIMEOUT_SECONDS", "2.0")),
             migrator_database_url=env.get("RISK_MIGRATOR_DATABASE_URL"),
             schema_dir=Path(env.get("RISK_SCHEMA_DIR", str(DEFAULT_SCHEMA_DIR))),
+            event_schema_dir=Path(d) if (d := env.get("RISK_EVENT_SCHEMA_DIR")) else None,
         )

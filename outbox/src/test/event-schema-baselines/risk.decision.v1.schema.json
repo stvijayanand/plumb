@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "risk.decision v1",
+  "description": "The risk service logged a decision for an attempt (topic risk.decisions, keyed by payment id). Written to the risk database's outbox; relayed in Phase 4.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "attempt_id",
+    "payment_id",
+    "merchant_id",
+    "attempt_number",
+    "method",
+    "amount_cents",
+    "rule_set",
+    "decision",
+    "reason_codes",
+    "rule_results",
+    "decided_at"
+  ],
+  "properties": {
+    "attempt_id": { "type": "string", "format": "uuid" },
+    "payment_id": { "type": "string", "format": "uuid" },
+    "merchant_id": { "type": "string" },
+    "attempt_number": { "type": "integer", "minimum": 1 },
+    "method": { "enum": ["card", "ach"] },
+    "amount_cents": { "type": "integer", "minimum": 1 },
+    "rule_set": { "type": "string" },
+    "decision": { "enum": ["approve", "step_up", "review", "decline"] },
+    "reason_codes": { "type": "array", "items": { "type": "string" } },
+    "rule_results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["rule", "status"],
+        "properties": {
+          "rule": { "type": "string" },
+          "status": { "enum": ["fired", "not_fired", "not_evaluated"] },
+          "action": { "enum": ["decline", "review", "step_up"] },
+          "reason_code": { "type": "string" }
+        }
+      }
+    },
+    "decided_at": { "type": "string", "format": "date-time" }
+  }
+}

@@ -31,6 +31,7 @@ def create_app(
     settings: Settings, now: Callable[[], datetime] = lambda: datetime.now(UTC)
 ) -> FastAPI:
     request_schema = _validator(settings, "decision.request.v1.schema.json")
+    event_schema = log.event_validator(settings.event_schema_dir)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -110,6 +111,7 @@ def create_app(
                             rule_results=[r.as_json() for r in outcome.results],
                             decided_at=decided_at,
                             duration_ms=duration_ms,
+                            event_schema=event_schema,
                         )
                         # Lost a race on UNIQUE (attempt_id): answer with the winner's.
                         return None if written else await log.find(conn, body["attempt_id"])
