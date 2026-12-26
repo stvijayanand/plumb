@@ -244,6 +244,10 @@ _Avoid_: Decline code, reason, flag
 The facts about an attempt that the risk service's rules read when it decides: the request, the counts and history it looked up, and when it looked. A rule reads nothing else, so a logged snapshot is enough to re-run a decision.
 _Avoid_: Feature vector, context, input
 
+**Payer history**:
+What the risk service has learned about a payer, within a merchant, from payments that went through (a card payment *captured*, an ACH payment *succeeded*): the payment methods they have paid with and a sample of their last 50 amounts. A declined or failed attempt adds nothing. The features consumer writes it from the `payments` topic, and a decision reads it into the feature snapshot.
+_Avoid_: Payer profile, payer score, features
+
 **Decision log**:
 The risk service's permanent record of every risk decision it made: the attempt, the feature snapshot, the rule set, every rule's result, the reason codes and the decision. Asked again about a logged attempt, the service returns the logged decision.
 _Avoid_: Audit log, decision history, score log

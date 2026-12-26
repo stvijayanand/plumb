@@ -32,7 +32,7 @@ def test_replay_of_a_logged_decision_matches(risk):
     assert out["match"] is True
     assert out["original"]["decision"] == out["replayed"]["decision"] == "step_up"
     assert out["original"]["reason_codes"] == out["replayed"]["reason_codes"] == ["GEO_MISMATCH"]
-    assert out["original"]["rule_set"] == out["replayed"]["rule_set"] == "rules-v2"
+    assert out["original"]["rule_set"] == out["replayed"]["rule_set"] == "rules-v3"
 
 
 def test_replay_of_an_unknown_attempt_is_404(risk):
@@ -59,7 +59,7 @@ def test_old_decisions_replay_under_their_version_after_the_live_one_moves(setti
         return rules.RuleResult("always_decline", rules.FIRED, "decline", "TEST_DECLINE")
 
     monkeypatch.setitem(
-        rule_sets.REGISTRY, "rules-v3", rule_sets.RuleSet("rules-v3", [always_decline], {})
+        rule_sets.REGISTRY, "rules-v4", rule_sets.RuleSet("rules-v4", [always_decline], {})
     )
     old = attempt(**CARD_GEO_MISMATCH)
     new = attempt()
@@ -67,15 +67,15 @@ def test_old_decisions_replay_under_their_version_after_the_live_one_moves(setti
         Risk(c).decide(old)
     from dataclasses import replace
 
-    with TestClient(create_app(replace(settings, rule_set="rules-v3"))) as c:
+    with TestClient(create_app(replace(settings, rule_set="rules-v4"))) as c:
         risk = Risk(c)
         decided = risk.decide(new).json()
-        assert decided["rule_set"] == "rules-v3"
+        assert decided["rule_set"] == "rules-v4"
         assert decided["decision"] == "decline"
 
         replayed_old = _replay(c, old["attempt_id"]).json()
         assert replayed_old["match"] is True
-        assert replayed_old["replayed"]["rule_set"] == "rules-v2"
+        assert replayed_old["replayed"]["rule_set"] == "rules-v3"
         assert replayed_old["replayed"]["reason_codes"] == ["GEO_MISMATCH"]
         assert _replay(c, new["attempt_id"]).json()["match"] is True
 

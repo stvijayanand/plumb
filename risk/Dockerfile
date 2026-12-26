@@ -3,8 +3,9 @@
 #   docker build -f risk/Dockerfile -t plumb/risk .
 # Configured by environment: RISK_DATABASE_URL (the service's role),
 # RISK_MIGRATOR_DATABASE_URL (to apply its migrations at start), RISK_REDIS_URL
-# (the velocity counts), and optionally RISK_RULE_SET, RISK_DB_TIMEOUT_SECONDS and
-# RISK_REDIS_TIMEOUT_SECONDS.
+# (the velocity counts and the payer's history), RISK_KAFKA_BOOTSTRAP_SERVERS (for
+# the features consumer: `risk consume`, `risk redrive`), and optionally
+# RISK_RULE_SET, RISK_DB_TIMEOUT_SECONDS and RISK_REDIS_TIMEOUT_SECONDS.
 
 FROM python:3.13-slim
 COPY --from=ghcr.io/astral-sh/uv:0.8 /uv /usr/local/bin/uv
