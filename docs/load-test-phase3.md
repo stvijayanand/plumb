@@ -2,7 +2,7 @@
 
 The Phase 3 gate ([#146](https://github.com/stvijayanand/plumb/issues/146), [#155](https://github.com/stvijayanand/plumb/issues/155)) asks for two things: p99 within budget under load, and any decision replayable.
 
-**Result: the gate stays open.** Replay is met: batch replay over the whole decision log exits 0. The latency budgets are not met at any rate that held steady on this machine. At the lowest rate (10 payments/s) the risk server p99 was under 50 ms in all three runs (24, 26 and 48 ms) and the payment API p99 under 250 ms in two of three (91, 109 and 275 ms); from 25/s up the p99s are over budget in most runs, and from 50/s the orchestrator's risk circuit breaker opens in most runs, so the risk service stops being asked and the fallback policy decides.
+**Result: the gate stays open.** Replay is met: batch replay over the whole decision log exits 0. The latency budgets are not met at any rate that held steady on this machine. At the lowest rate (10 payments/s), which I take as the chosen rate for this report, the payment API p99 was under 250 ms in two of three runs (91, 109 and 275 ms), so the API budget is not met, and the risk server p99 was 24, 26 and 48 ms (but only run 1's risk sample count matches the API's, so only that run is clean evidence); from 25/s up the p99s are over budget in most runs, and from 50/s the orchestrator's risk circuit breaker opens in most runs, so the risk service stops being asked and the fallback policy decides.
 
 These are **relative measurements in a stated reference environment**, not absolute capacity: this is a laptop with Docker Desktop's small VM, not the t4g.xlarge the design doc plans (section 13), and everything including k6 shares it.
 
@@ -19,14 +19,14 @@ These are **relative measurements in a stated reference environment**, not absol
 | Orchestrator | Spring Boot 4.2.0, Java 21 (`eclipse-temurin:21-jre`), virtual threads, default heap, 1 instance |
 | Risk service | Python 3.13, FastAPI under one uvicorn worker, rule set `rules-v3`, 1 instance |
 | Load generator | `grafana/k6:1.4.0`, `constant-arrival-rate` executors |
-| Code | branch `risk/154-replay-property-test` plus this change (the histogram metrics and `loadtest/`) |
+| Code | commit 4c45868 on branch `risk/154-replay-property-test` (parent 60f34fc) |
 
 The 1.9 GiB VM memory is the most important caveat: the stack used about 1.1 GiB idle, so memory pressure and a small page cache probably cost more here than on the planned 16 GB host. Co-locating k6 and sharing a laptop's cores inflate p99; localhost networking, no replication and a single broker deflate it.
 
 ## Method
 
 - **Seeding** ([`loadtest/k6/seed.js`](../loadtest/k6/seed.js)): 4 merchants and their API keys through the admin API, then 3,000 returning payers, each with 3 real card payments that went through (authorized, then captured by the capture worker), so the features consumer learned each payer's payment method and amounts from the `payments` topic. The run waits for the consumer to catch up before measuring.
-- **Mix** ([`loadtest/k6/payments.js`](../loadtest/k6/payments.js)): mostly genuine payers, card (70%) and ACH (30%), with some foreign cards (GEO_MISMATCH), some large amounts, returning payers with an anomalous amount or a new payment method (AMOUNT_ANOMALY, NEW_PAYMENT_METHOD_LARGE_AMOUNT), plus card-testing bursts of 12 attempts on one card at one burst per 50 genuine payments. In the 10/s runs the decisions include approve, step_up, review and decline (table below), and the reason codes seen include VELOCITY_ELEVATED, VELOCITY_EXTREME, GEO_MISMATCH and NEW_PAYMENT_METHOD_LARGE_AMOUNT; AMOUNT_ANOMALY fires rarely (5 to 13 review decisions per run).
+- **Mix** ([`loadtest/k6/payments.js`](../loadtest/k6/payments.js)): mostly genuine payers, card (70%) and ACH (30%), with some foreign cards (GEO_MISMATCH), some large amounts, returning payers with an anomalous amount or a new payment method (AMOUNT_ANOMALY, NEW_PAYMENT_METHOD_LARGE_AMOUNT), plus card-testing bursts of 12 attempts on one card at one burst per 50 genuine payments (clamped to one burst per 10 s at 10/s, so about one per 100 genuine payments there). In the 10/s runs the decisions include approve, step_up, review and decline (table below), and the reason codes seen include VELOCITY_ELEVATED, VELOCITY_EXTREME, GEO_MISMATCH and NEW_PAYMENT_METHOD_LARGE_AMOUNT; AMOUNT_ANOMALY fires rarely (5 to 13 review decisions per run).
 - **Rates**: a constant arrival rate of 10, 25, 50, 75, 100 and 150 genuine payments/s (plus the bursts), 60 s per run, 3 rounds over all rates, and a 60 s warm-up at 25/s that is not measured. Each run's figures are the difference between metric scrapes before and after it.
 - **Latencies** come from the services' own metrics, never k6's client timings:
   - *Payment API excluding PSP time*: the orchestrator's `payments.create.duration` (its create request minus its `PspGateway` calls), a Micrometer timer with a percentile histogram on `/actuator/prometheus`.
@@ -98,7 +98,7 @@ Latency first bends between 10 and 25 payments/s, where the p95 starts to move (
 
 ### What saturated first
 
-Postgres, the orchestrator and Kafka together, not a single container: from 25/s Postgres peaked at 167 to 266% CPU, the orchestrator at 120 to 215% and Kafka at 155 to 238%, on an 8-thread laptop that also runs k6 and the Docker VM. The risk service itself peaked at only 40 to 90% of one core, but it is a single uvicorn worker, so a stall in its event loop (the decision-log insert, a Redis call) shows up as a risk server p99 of 100 ms or more, and the orchestrator's 100 ms deadline then times the call out. Repeated timeouts open the circuit (ADR 0012), after which payments are decided by the fallback policy until it closes; that is why the risk decision count collapses from 50/s up. I did not isolate whether Postgres lock contention (the hot-account question of design doc section 13) or plain CPU contention is the first cause; T3's span and Postgres statement statistics would show it, and that is the next measurement to take.
+Postgres, the orchestrator and Kafka together, not a single container: from 25/s Postgres peaked at 167 to 266% CPU, the orchestrator at 120 to 215% and Kafka at 155 to 238%, on an 8-thread laptop that also runs k6 and the Docker VM. The risk service itself peaked at 11 to 86% of one core (and from 100/s it was mostly bypassed, circuit open), but it is a single uvicorn worker, so a stall in its event loop (the decision-log insert, a Redis call) shows up as a risk server p99 of 100 ms or more, and the orchestrator's 100 ms deadline then times the call out. Repeated timeouts open the circuit (ADR 0012), after which payments are decided by the fallback policy until it closes; that is why the risk decision count collapses from 50/s up. I did not isolate whether Postgres lock contention (the hot-account question of design doc section 13) or plain CPU contention is the first cause; T3's span and Postgres statement statistics would show it, and that is the next measurement to take.
 
 ## The card-testing scenario
 
@@ -106,14 +106,14 @@ Each burst is 12 attempts on one card, so attempts 10 to 12 are over the velocit
 
 ## Replay
 
-After the three rounds, `python -m risk.replay` over the whole decision log (23,198 decisions, including those from seeding and trial runs on this stack) exited 0: `0 mismatched decision(s)`. Rule set `rules-v3` evaluated on every logged snapshot gave the logged decision and reason codes.
+After the three rounds, `python -m risk.replay` over the whole decision log (23,198 decisions, counted by hand with `SELECT count(*) FROM risk.decision` after the run, because the count query in `run.py` used the wrong schema and `decisions_in_log` in the JSON is empty; the log includes seeding and trial runs on this stack) exited 0: `0 mismatched decision(s)`. Rule set `rules-v3` evaluated on every logged snapshot gave the logged decision and reason codes.
 
 ## Gate
 
 | Criterion | Result |
 | --- | --- |
 | Payment API p99 excluding PSP time under 250 ms at the chosen rate | **Not met.** Best case, 10/s: 91, 109, 275 ms |
-| Risk server p99 under 50 ms | Met at 10/s only (24, 26, 48 ms); not at 25/s and above |
+| Risk server p99 under 50 ms | Run 1 at 10/s only (24 ms, clean sample count); runs 2 and 3 (26, 48 ms) have risk sample counts above the API's, so they are not clean evidence; not met at 25/s and above |
 | Card-testing bursts declined after the threshold under load | Met at 10/s and in the first 50/s run; not where the risk service timed out |
 | Replay over the whole decision log exits 0 | **Met** |
 

@@ -245,7 +245,7 @@ def main() -> int:
     print("replaying the whole decision log...")
     replay = sh("docker", "compose", "exec", "-T", "risk", "python", "-m", "risk.replay", check=False)
     report["replay"] = {"exit_code": replay.returncode, "stdout": replay.stdout.strip()[:2000], "stderr": replay.stderr.strip()[-500:]}
-    count = sh("docker", "compose", "exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "risk", "-Atc", "SELECT count(*) FROM decision", check=False)
+    count = sh("docker", "compose", "exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "risk", "-Atc", "SELECT count(*) FROM risk.decision", check=False)
     report["replay"]["decisions_in_log"] = count.stdout.strip()
     (out / "report.json").write_text(json.dumps(report, indent=2))
     print(f"replay exit code {replay.returncode}: {replay.stderr.strip()}")
