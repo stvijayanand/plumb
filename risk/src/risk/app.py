@@ -10,13 +10,14 @@ from datetime import UTC, datetime
 import jsonschema
 import psycopg
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from psycopg_pool import AsyncConnectionPool
 from redis import RedisError
 from redis.asyncio import Redis
 
 from risk import log, replay, rule_sets
 from risk.config import Settings
+from risk.metrics import Metrics
 from risk.migrate import migrate
 from risk.velocity import Velocity
 
@@ -33,6 +34,7 @@ def _validator(settings: Settings, name: str) -> jsonschema.Draft202012Validator
 def create_app(
     settings: Settings, now: Callable[[], datetime] = lambda: datetime.now(UTC)
 ) -> FastAPI:
+    metrics = Metrics()
     request_schema = _validator(settings, "decision.request.v1.schema.json")
     event_schema = log.event_validator(settings.event_schema_dir)
 
@@ -90,9 +92,19 @@ def create_app(
         async with request.app.state.pool.connection() as conn:
             return await log.find(conn, attempt_id)
 
+    @app.get("/metrics")
+    async def scrape():
+        return Response(metrics.exposition(), media_type="text/plain; version=0.0.4")
+
     @app.post("/v1/decisions")
     async def decide(request: Request):
         started = time.perf_counter()
+        response = await decision(request, started)
+        if isinstance(response, dict):  # a decision; error replies are JSONResponses
+            metrics.decision_duration.observe(time.perf_counter() - started)
+        return response
+
+    async def decision(request: Request, started: float):
         try:
             body = json.loads(await request.body())
         except ValueError:
@@ -135,6 +147,7 @@ def create_app(
 
                 existing = await bounded(write())
                 if existing is None:
+                    metrics.decided(outcome.decision, outcome.reason_codes)
                     return _reply_from(
                         body["attempt_id"],
                         outcome.decision,

@@ -32,6 +32,7 @@ class PaymentApi {
     static final String IDEMPOTENCY_KEY = "Idempotency-Key";
 
     private final CreatePayment createPayment;
+    private final CreateLatency createLatency;
     private final VoidPayment voidPayment;
     private final CancelPayment cancelPayment;
     private final RefundPayment refundPayment;
@@ -41,6 +42,7 @@ class PaymentApi {
 
     PaymentApi(
             CreatePayment createPayment,
+            CreateLatency createLatency,
             VoidPayment voidPayment,
             CancelPayment cancelPayment,
             RefundPayment refundPayment,
@@ -48,6 +50,7 @@ class PaymentApi {
             Refunds refunds,
             JsonMapper json) {
         this.createPayment = createPayment;
+        this.createLatency = createLatency;
         this.voidPayment = voidPayment;
         this.cancelPayment = cancelPayment;
         this.refundPayment = refundPayment;
@@ -101,7 +104,7 @@ class PaymentApi {
             return ApiError.invalid(context.error());
         }
         Reply reply =
-                createPayment.create(
+                createLatency.measure(() -> createPayment.create(
                         new CreatePayment.Request(
                                 merchantId,
                                 idempotencyKey,
@@ -111,7 +114,7 @@ class PaymentApi {
                                 pspToken,
                                 invoiceReference,
                                 context.payer(),
-                                context.paymentMethod()));
+                                context.paymentMethod())));
         return answer(reply);
     }
 
