@@ -48,6 +48,7 @@ class RiskCheck {
                 Timer.builder(CLIENT_METRIC)
                         .description("The risk client's latency per call")
                         .publishPercentiles(0.5, 0.95, 0.99)
+                        .publishPercentileHistogram()
                         .register(registry);
         this.properties = properties.risk();
         this.breaker =

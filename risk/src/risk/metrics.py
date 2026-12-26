@@ -13,7 +13,11 @@ One registry per app, so two apps in a process (tests) don't share counts.
 
 from prometheus_client import CollectorRegistry, Counter, Histogram, generate_latest
 
-LATENCY_BUCKETS = (0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0)
+# Fine enough around the 50 ms budget for the load test (loadtest/) to read p99.9 from.
+LATENCY_BUCKETS = (
+    0.001, 0.0025, 0.005, 0.0075, 0.01, 0.015, 0.02, 0.025, 0.03, 0.035, 0.04, 0.045, 0.05,
+    0.06, 0.075, 0.1, 0.15, 0.25, 0.5, 1.0,
+)
 
 
 class Metrics:
