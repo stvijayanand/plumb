@@ -14,6 +14,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -88,17 +89,23 @@ class HttpRiskClient implements RiskClient {
         return reply(request, response.body());
     }
 
-    /** What is sent: the request schema's required fields (payer and payment method aren't known here). */
+    /** What is sent, in the shape of the request schema; payer and payment_method only when the merchant sent them. */
     static String body(RiskRequest request) {
-        return JSON.writeValueAsString(
-                Map.of(
-                        "attempt_id", request.attemptId().toString(),
-                        "payment_id", request.paymentId().toString(),
-                        "merchant_id", request.merchantId(),
-                        "attempt_number", request.attemptNumber(),
-                        "method", request.method().wireName(),
-                        "amount_cents", request.amount(),
-                        "psp_token", request.pspToken()));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("attempt_id", request.attemptId().toString());
+        body.put("payment_id", request.paymentId().toString());
+        body.put("merchant_id", request.merchantId());
+        body.put("attempt_number", request.attemptNumber());
+        body.put("method", request.method().wireName());
+        body.put("amount_cents", request.amount());
+        body.put("psp_token", request.pspToken());
+        if (request.payer() != null) {
+            body.put("payer", request.payer());
+        }
+        if (request.paymentMethod() != null) {
+            body.put("payment_method", request.paymentMethod());
+        }
+        return JSON.writeValueAsString(body);
     }
 
     /** The decision in a 200's body, if it is one for this attempt. */

@@ -18,6 +18,14 @@ _Avoid_: Seller, client, customer
 A business that pays a merchant's invoice through the platform.
 _Avoid_: Customer, buyer, cardholder
 
+**Payer reference**:
+The merchant's own id for a payer, sent with a payment as `payer.reference`. Opaque to the platform and scoped to the merchant; the risk service counts a payer's attempts by it.
+_Avoid_: Payer id, customer id
+
+**Payment-method fingerprint**:
+The PSP's stable id for a card or bank account, the same across tokens, sent with a payment as `payment_method.fingerprint`. The risk service counts a payment method's attempts by it, or by the PSP token when there is none.
+_Avoid_: Card hash, token
+
 **Agent of payee**:
 The platform's role towards each merchant: it collects payments on the merchant's behalf under a written agreement, so a payer has paid the merchant once the platform receives the funds.
 _Avoid_: Collection agent, intermediary

@@ -13,7 +13,11 @@ import java.util.UUID;
  */
 interface RiskClient {
 
-    /** What the risk service scores: the attempt, which it may be asked about again. */
+    /**
+     * What the risk service scores: the attempt, which it may be asked about again, and the payer
+     * and payment-method details the merchant sent, null if it sent none. A payment method's
+     * country is ignored for ACH, so it is not sent.
+     */
     record RiskRequest(
             UUID attemptId,
             UUID paymentId,
@@ -21,7 +25,22 @@ interface RiskClient {
             int attemptNumber,
             Method method,
             long amount,
-            String pspToken) {}
+            String pspToken,
+            PayerContext.Payer payer,
+            PayerContext.PaymentMethod paymentMethod) {
+
+        /** A request without payer or payment-method details. */
+        RiskRequest(
+                UUID attemptId,
+                UUID paymentId,
+                String merchantId,
+                int attemptNumber,
+                Method method,
+                long amount,
+                String pspToken) {
+            this(attemptId, paymentId, merchantId, attemptNumber, method, amount, pspToken, null, null);
+        }
+    }
 
     /** The risk service's decision: the rule set that made it and the reason codes it logged. */
     record RiskReply(RiskDecision decision, String ruleSet, List<String> reasonCodes) {}

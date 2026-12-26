@@ -46,6 +46,8 @@ class Payments {
             long amount,
             String pspToken,
             String invoiceReference,
+            PayerContext.Payer payer,
+            PayerContext.PaymentMethod paymentMethod,
             State state,
             long version) {}
 
@@ -125,12 +127,13 @@ class Payments {
     /**
      * The major schema version of each event type's payload. {@code attempt.updated} and {@code
      * payment.updated} are at 2: an attempt's PSP may be null (#136); {@code attempt.updated} is at 3,
-     * which adds the risk decision's reason codes (#148).
+     * which adds the risk decision's reason codes (#148), and {@code payment.updated} at 3, which
+     * adds the payer and payment method (#151).
      */
     private static int schemaVersion(String type) {
         return switch (type) {
             case "attempt.updated" -> 3;
-            case "payment.updated" -> 2;
+            case "payment.updated" -> 3;
             default -> 1;
         };
     }
@@ -281,12 +284,14 @@ class Payments {
             Method method,
             long amount,
             String pspToken,
-            String invoiceReference) {
+            String invoiceReference,
+            PayerContext.Payer payer,
+            PayerContext.PaymentMethod paymentMethod) {
         jdbc.sql(
                         """
                         INSERT INTO payment (id, merchant_id, idempotency_key, method, amount,
-                                             psp_token, invoice_reference, state)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                                             psp_token, invoice_reference, payer, payment_method, state)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?)
                         """)
                 .params(
                         paymentId,
@@ -296,6 +301,8 @@ class Payments {
                         amount,
                         pspToken,
                         invoiceReference,
+                        PayerContext.json(payer),
+                        PayerContext.json(paymentMethod),
                         State.CREATED.wireName())
                 .update();
         UUID attemptId = UUID.randomUUID();
@@ -787,7 +794,7 @@ class Payments {
     private static final String SELECT_PAYMENT =
             """
             SELECT id, merchant_id, idempotency_key, method, amount, psp_token, invoice_reference,
-                   state, version
+                   payer, payment_method, state, version
             FROM payment
             """;
 
@@ -808,6 +815,8 @@ class Payments {
                 row.getLong("amount"),
                 row.getString("psp_token"),
                 row.getString("invoice_reference"),
+                PayerContext.payer(row.getString("payer")),
+                PayerContext.paymentMethod(row.getString("payment_method")),
                 State.fromWireName(row.getString("state")),
                 row.getLong("version"));
     }

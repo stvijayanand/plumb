@@ -383,6 +383,20 @@ stateDiagram-v2
 
 Not drawn: *debit failed* can arrive in *submitting*, *submit unknown*, *canceling* and *cancel unknown*, and *succeeded* in *submit unknown* and *cancel unknown*; *cancel unknown* also goes back to *processing* when a resend finds it too late to cancel.
 
+### Payer and payment-method details
+
+`POST /payments` takes two optional objects, which the billing client already has from tokenizing at the PSP. Every field in them is optional, and a rule whose inputs are missing isn't evaluated.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `payer.reference` | string, ≤ 128 | the merchant's own id for the payer (**payer reference**, see the glossary) |
+| `payer.country` | ISO 3166-1 alpha-2 | as the billing client knows it |
+| `payer.ip` | IPv4 or IPv6 | logged in the snapshot; no rule reads it at launch |
+| `payment_method.fingerprint` | string, ≤ 128 | the PSP's stable id for the card or account (**payment-method fingerprint**) |
+| `payment_method.country` | ISO 3166-1 alpha-2 | the card's issuing country; ignored for ACH (not sent to risk) |
+
+A wrong type, an unknown field, an unassigned country, a malformed IP or a string over 128 characters is a 400 before anything is saved. Both objects are stored on the payment as sent, shown as sent by `GET /payments/{id}`, part of the idempotency request hash, carried by `payment.updated` v3 (absent when not sent), and sent to the risk service in `RiskRequest` in the shape of `schemas/risk/decision.request.v1.schema.json`.
+
 ### Idempotency
 
 Three layers, each making one thing happen once ([ADR 0007](adr/0007-api-idempotency-keys.md)):

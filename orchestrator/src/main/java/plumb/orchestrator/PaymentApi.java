@@ -58,7 +58,8 @@ class PaymentApi {
 
     /**
      * Creates a payment: {@code amount} (USD cents), {@code method}, {@code pspToken} and {@code
-     * invoiceReference}, with a required {@code Idempotency-Key}. A request that fails validation
+     * invoiceReference}, and optional {@code payer} and {@code payment_method} objects
+     * ({@link PayerContext}), with a required {@code Idempotency-Key}. A request that fails validation
      * is a 400 and saves nothing, so the key can be used again with a fixed body.
      */
     @PostMapping("/payments")
@@ -95,6 +96,10 @@ class PaymentApi {
         if (invoiceReference == null || invoiceReference.length() > 255) {
             return ApiError.invalid("invoice_reference_required");
         }
+        PayerContext.Read context = PayerContext.read(request);
+        if (!context.valid()) {
+            return ApiError.invalid(context.error());
+        }
         Reply reply =
                 createPayment.create(
                         new CreatePayment.Request(
@@ -104,7 +109,9 @@ class PaymentApi {
                                 method.get(),
                                 amount.asLong(),
                                 pspToken,
-                                invoiceReference));
+                                invoiceReference,
+                                context.payer(),
+                                context.paymentMethod()));
         return answer(reply);
     }
 
