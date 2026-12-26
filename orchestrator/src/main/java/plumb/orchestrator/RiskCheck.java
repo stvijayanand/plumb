@@ -1,5 +1,7 @@
 package plumb.orchestrator;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import jakarta.annotation.PreDestroy;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
@@ -29,15 +31,24 @@ class RiskCheck {
     static final String RISK_ERROR = "RISK_ERROR";
     static final String RISK_CIRCUIT_OPEN = "RISK_CIRCUIT_OPEN";
 
+    /** The risk client's latency per call, in seconds, with percentiles; a late call counts when it ends. */
+    static final String CLIENT_METRIC = "risk.client.duration";
+
     private static final Logger log = LoggerFactory.getLogger(RiskCheck.class);
 
     private final RiskClient client;
     private final OrchestratorProperties.Risk properties;
     private final CircuitBreaker breaker;
+    private final Timer clientTimer;
     private final ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor();
 
-    RiskCheck(RiskClient client, OrchestratorProperties properties) {
+    RiskCheck(RiskClient client, OrchestratorProperties properties, MeterRegistry registry) {
         this.client = client;
+        this.clientTimer =
+                Timer.builder(CLIENT_METRIC)
+                        .description("The risk client's latency per call")
+                        .publishPercentiles(0.5, 0.95, 0.99)
+                        .register(registry);
         this.properties = properties.risk();
         this.breaker =
                 new CircuitBreaker(
@@ -50,7 +61,7 @@ class RiskCheck {
         if (!breaker.allows()) {
             return fallback(request, RISK_CIRCUIT_OPEN);
         }
-        Future<Optional<RiskClient.RiskReply>> call = calls.submit(() -> client.decide(request));
+        Future<Optional<RiskClient.RiskReply>> call = calls.submit(() -> clientTimer.recordCallable(() -> client.decide(request)));
         Optional<RiskClient.RiskReply> decision;
         try {
             decision = call.get(properties.deadline().toNanos(), TimeUnit.NANOSECONDS);

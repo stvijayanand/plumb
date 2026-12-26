@@ -49,13 +49,14 @@ class PspCalls {
             Refunds refunds,
             PspFacts facts,
             PspGateway psps,
+            CreateLatency createLatency,
             Retries retries,
             PspCircuits circuits,
             OrchestratorProperties properties) {
         this.payments = payments;
         this.refunds = refunds;
         this.facts = facts;
-        this.psps = psps;
+        this.psps = createLatency.timed(psps);
         this.retries = retries;
         this.circuits = circuits;
         this.properties = properties;
