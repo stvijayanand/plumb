@@ -57,7 +57,7 @@ class Counts:
         }
 
 
-def _digest(value: str) -> str:
+def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()[:32]
 
 
@@ -78,13 +78,13 @@ class Velocity:
         merchant = request["merchant_id"]
         method_id = (request.get("payment_method") or {}).get("fingerprint") or request["psp_token"]
         payer = (request.get("payer") or {}).get("reference")
-        prefix = f"velocity:{_digest(merchant)}"
+        prefix = f"velocity:{digest(merchant)}"
         keys = [
             f"{prefix}:attempt:{request['attempt_id']}",
-            f"{prefix}:method:{_digest(method_id)}",
+            f"{prefix}:method:{digest(method_id)}",
         ]
         if payer:
-            keys += [f"{prefix}:payer:{_digest(payer)}", f"{prefix}:payer-methods:{_digest(payer)}"]
+            keys += [f"{prefix}:payer:{digest(payer)}", f"{prefix}:payer-methods:{digest(payer)}"]
         now_ms = int(self._now().timestamp() * 1000)
         raw = await self._script(
             keys=keys,
@@ -93,7 +93,7 @@ class Velocity:
                 WINDOW_SECONDS * 1000,
                 MARKER_TTL_SECONDS * 1000,
                 request["attempt_id"],
-                _digest(method_id),
+                digest(method_id),
             ],
         )
         method, payer_attempts, distinct = (int(n) for n in raw)

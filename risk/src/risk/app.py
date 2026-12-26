@@ -17,6 +17,7 @@ from redis.asyncio import Redis
 
 from risk import log, replay, rule_sets
 from risk.config import Settings
+from risk.history import History
 from risk.metrics import Metrics
 from risk.migrate import migrate
 from risk.velocity import Velocity
@@ -61,6 +62,7 @@ def create_app(
             socket_connect_timeout=settings.redis_timeout_seconds,
         )
         app.state.velocity = Velocity(redis, now)
+        app.state.history = History(redis)
         try:
             yield
         finally:
@@ -119,10 +121,12 @@ def create_app(
             if existing is None:
                 # Counted before the rules read: the attempt is in its own counts.
                 counts = await bounded(request.app.state.velocity.count(body))
+                history = await bounded(request.app.state.history.read(body))
                 snapshot = {
                     "request": body,
                     "evaluated_at": now().isoformat(),
                     "velocity": counts.as_features(),
+                    "history": history,
                 }
                 outcome = rule_sets.evaluate(settings.rule_set, snapshot)
                 decided_at = now()

@@ -68,3 +68,73 @@ def test_velocity_rules_read_only_the_snapshot_counts(counts, decision, codes):
 
     assert result.decision == decision
     assert result.reason_codes == codes
+
+
+def history_snapshot(amount_cents: int, *, paid_before=False, amounts=(), request=None) -> dict:
+    """A snapshot with the payer's history; `paid_before` and `amounts` are None
+    when the payer or the payment method is unknown to the call."""
+    return {
+        "request": {"method": "card", "amount_cents": amount_cents} | (request or {}),
+        "velocity": velocity()["velocity"],
+        "history": {
+            "payment_method_paid_before": paid_before,
+            "payer_amounts_cents": None if amounts is None else list(amounts),
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("amount_cents", "paid_before", "decision", "codes"),
+    [
+        (100_000, False, "step_up", ["NEW_PAYMENT_METHOD_LARGE_AMOUNT"]),
+        (250_000, False, "step_up", ["NEW_PAYMENT_METHOD_LARGE_AMOUNT"]),
+        (99_999, False, "approve", []),  # below $1,000
+        (100_000, True, "approve", []),  # a familiar payment method
+        (100_000, None, "approve", []),  # no payer reference, or no fingerprint: not evaluated
+    ],
+)
+def test_new_payment_method_with_a_large_amount_steps_up(
+    amount_cents, paid_before, decision, codes
+):
+    snapshot = history_snapshot(amount_cents, paid_before=paid_before, amounts=None)
+
+    result = rule_sets.evaluate("rules-v3", snapshot)
+
+    assert (result.decision, result.reason_codes) == (decision, codes)
+    rule = next(r for r in result.results if r.rule == "new_payment_method_large_amount")
+    assert (rule.status == NOT_EVALUATED) == (paid_before is None)
+
+
+@pytest.mark.parametrize(
+    ("amount_cents", "amounts", "decision", "codes"),
+    [
+        (50_001, [10_000, 10_000, 10_000], "review", ["AMOUNT_ANOMALY"]),
+        (50_000, [10_000, 10_000, 10_000], "approve", []),  # not above 5 x the median
+        (50_001, [10_000, 10_000], "approve", []),  # fewer than 3 payments: not evaluated
+        (50_001, None, "approve", []),  # no payer reference: not evaluated
+        # the median, not the mean: one large payment does not hide an anomaly
+        (50_001, [10_000, 10_000, 10_000, 900_000], "review", ["AMOUNT_ANOMALY"]),
+        # an even sample's median is the middle pair's mean: (10_000 + 30_000) / 2 = 20_000
+        (100_001, [10_000, 10_000, 30_000, 900_000], "review", ["AMOUNT_ANOMALY"]),
+        (100_000, [10_000, 10_000, 30_000, 900_000], "approve", []),
+    ],
+)
+def test_an_amount_over_five_times_the_payers_median_goes_to_review(
+    amount_cents, amounts, decision, codes
+):
+    snapshot = history_snapshot(amount_cents, paid_before=None, amounts=amounts)
+
+    result = rule_sets.evaluate("rules-v3", snapshot)
+
+    assert (result.decision, result.reason_codes) == (decision, codes)
+    rule = next(r for r in result.results if r.rule == "amount_anomaly")
+    assert (rule.status == NOT_EVALUATED) == (amounts is None or len(amounts) < 3)
+
+
+def test_review_outranks_step_up_when_both_new_rules_fire():
+    snapshot = history_snapshot(600_000, paid_before=False, amounts=[10_000] * 3)
+
+    result = rule_sets.evaluate("rules-v3", snapshot)
+
+    assert result.decision == "review"
+    assert result.reason_codes == ["NEW_PAYMENT_METHOD_LARGE_AMOUNT", "AMOUNT_ANOMALY"]

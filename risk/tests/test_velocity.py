@@ -152,6 +152,8 @@ def test_the_snapshot_holds_the_counts_and_the_window(risk):
         "geo_mismatch",
         "velocity_extreme",
         "velocity_elevated",
+        "new_payment_method_large_amount",
+        "amount_anomaly",
     ]
 
 

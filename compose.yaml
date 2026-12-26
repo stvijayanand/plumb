@@ -1,5 +1,5 @@
 # Local development stack: Postgres, Kafka, the two PSP simulator instances, the
-# risk decision service and the payment orchestrator. Each spec adds the services it needs (Redis, ...).
+# risk decision service, its features consumer and the payment orchestrator. Each spec adds the services it needs (Redis, ...).
 #
 # Roles and schema come from infra/postgres/init/01-roles.sql, which runs only
 # when the volume is empty. After changing it: docker compose down -v
@@ -146,6 +146,30 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+
+  # The risk features consumer (#153): the same image as `risk`, another command. It
+  # reads `payments` (a consumer group on the orchestrator's outbox topic) and learns
+  # each payer's history from payments that went through: the paid-with payment
+  # methods and the last 50 amounts the new-payment-method and amount-anomaly rules
+  # read. It waits for `risk` to be healthy, which has applied the migrations. The
+  # relay creates the topic, so until the orchestrator is up it just waits for it.
+  # `docker compose run --rm risk-features risk redrive` replays the events it parked.
+  risk-features:
+    build:
+      context: .
+      dockerfile: risk/Dockerfile
+    image: plumb/risk
+    command: ["risk", "consume"]
+    restart: unless-stopped
+    environment:
+      RISK_DATABASE_URL: postgresql://risk_app:risk_app@postgres:5432/risk
+      RISK_REDIS_URL: redis://redis:6379
+      RISK_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    depends_on:
+      kafka:
+        condition: service_healthy
+      risk:
+        condition: service_healthy
 
   # The payment orchestrator (#93), against Postgres, Kafka and both PSPs: each
   # attempt is routed, after its risk check, to the first PSP configured for its
