@@ -2,6 +2,8 @@
 
 Plumb's risk decision service ([#146](https://github.com/stvijayanand/plumb/issues/146)): a Python FastAPI service. `POST /v1/decisions` decides an attempt, `GET /v1/decisions/{attempt_id}` reads the logged decision and `POST /v1/decisions/{attempt_id}/replay` replays it. Run its tests from this directory with `uv run python -m pytest`.
 
+The property test (`tests/test_decisions_replay_property.py`) drives the API with random sequences and checks that every logged decision replays, is the most restrictive action fired and counted its attempt once. It runs a bounded, deterministic 100 examples and fails if any rule, decision value or re-ask goes unreached; run it with `--hypothesis-show-statistics` to see the counts.
+
 ## Metrics
 
 `GET /metrics` serves Prometheus text. Each app keeps its own registry.
