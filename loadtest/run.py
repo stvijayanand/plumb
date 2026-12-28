@@ -2,8 +2,19 @@
 """The Phase 3 load test (#155): seeds, warms up, runs stepped arrival rates and reads the latencies
 from the services' own metrics, then replays the whole decision log.
 
-Needs the Compose stack up (`docker compose up -d --build --wait`), Docker for k6 (the
-grafana/k6 image, run on the stack's network) and Python 3.10+ (standard library only).
+Needs the Compose stack up (`docker compose up -d --build --wait`) and Python 3.10+ (standard
+library only). Two placements:
+
+- Same box (the default): run here, next to the stack; k6 runs from the grafana/k6 image on the
+  stack's network.
+- Off-box (design doc section 13, rule 2): run on the load-generator machine, with the k6 binary
+  installed there, and reach the stack's host over SSH (key-based, non-interactive) for its
+  `docker` commands and over HTTP for its metrics:
+
+      python loadtest/run.py --stack-ssh ubuntu@10.0.1.20 --stack-dir ~/plumb \
+          --stack-url http://10.0.1.20 --k6 binary
+
+  The stack host's ports 8080 and 8090 must be reachable from this machine.
 
     python loadtest/run.py                      # seed, warm up, 3 rounds over the default steps
     python loadtest/run.py --steps 50,100 --runs 3 --duration 60 --skip-seed
@@ -16,19 +27,73 @@ Each run is one k6 invocation at a constant arrival rate. Latencies are the hist
 
 import argparse
 import json
+import os
+import platform
 import re
+import shlex
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ORCH = "http://localhost:8080"
-RISK = "http://localhost:8090"
 K6_IMAGE = "grafana/k6:1.4.0"
+
+
+@dataclass(frozen=True)
+class Placement:
+    """Where the stack and k6 are, and how to reach each."""
+
+    stack_url: str = "http://localhost"  # the stack's host, as this machine reaches it
+    stack_ssh: str | None = None  # an ssh destination for the stack's host; None: it is this machine
+    stack_dir: str = "~/plumb"  # the repository on the stack's host, with --stack-ssh
+    k6_mode: str = "docker"  # docker: grafana/k6 on the stack's network; binary: the k6 on PATH here
+
+    @property
+    def orch(self) -> str:
+        return f"{self.stack_url}:8080"
+
+    @property
+    def risk(self) -> str:
+        return f"{self.stack_url}:8090"
+
+    @property
+    def k6_base_url(self) -> str:
+        """The orchestrator as k6 reaches it."""
+        return "http://orchestrator:8080" if self.k6_mode == "docker" else self.orch
+
+    def stack_command(self, *args: str) -> list[str]:
+        """A command to run on the stack's host, in its repository."""
+        if self.stack_ssh is None:
+            return list(args)
+        # ~ stays unquoted so the remote shell expands it.
+        directory = self.stack_dir if self.stack_dir.startswith("~") else shlex.quote(self.stack_dir)
+        return ["ssh", "-o", "BatchMode=yes", self.stack_ssh, f"cd {directory} && {shlex.join(args)}"]
+
+    def k6_command(self, script: str, env: dict, summary: Path | None, network: str | None = None) -> list[str]:
+        env = {"BASE_URL": self.k6_base_url, **env}
+        if self.k6_mode == "docker":
+            cmd = ["docker", "run", "--rm", "--network", network, "-v", f"{HERE}:/loadtest"]
+            for key, value in env.items():
+                cmd += ["-e", f"{key}={value}"]
+            cmd += [K6_IMAGE, "run", "--quiet", "--no-usage-report", f"/loadtest/k6/{script}"]
+            if summary:
+                cmd += [f"--summary-export=/loadtest/{summary.relative_to(HERE).as_posix()}"]
+            return cmd
+        cmd = ["k6", "run", "--quiet", "--no-usage-report"]
+        for key, value in env.items():
+            cmd += ["-e", f"{key}={value}"]
+        cmd += [str(HERE / "k6" / script)]
+        if summary:
+            cmd += [f"--summary-export={summary}"]
+        return cmd
+
+
+PLACE = Placement()
 
 HISTOGRAMS = {
     "payment_api": ("orch", "payments_create_duration_seconds"),
@@ -56,7 +121,7 @@ def parse(text: str) -> dict:
 
 
 def snapshot() -> dict:
-    return {"orch": parse(get(f"{ORCH}/actuator/prometheus")), "risk": parse(get(f"{RISK}/metrics")), "at": time.time()}
+    return {"orch": parse(get(f"{PLACE.orch}/actuator/prometheus")), "risk": parse(get(f"{PLACE.risk}/metrics")), "at": time.time()}
 
 
 def buckets(samples: dict, base: str) -> list[tuple[float, float]]:
@@ -108,7 +173,8 @@ def counter_delta(before: dict, after: dict, source: str, name: str) -> dict:
 
 
 def sh(*args: str, check=True) -> subprocess.CompletedProcess:
-    return subprocess.run(args, capture_output=True, text=True, check=check, cwd=HERE.parent)
+    """Runs a command on the stack's host, in its repository."""
+    return subprocess.run(PLACE.stack_command(*args), capture_output=True, text=True, check=check, cwd=HERE.parent)
 
 
 def network() -> str:
@@ -118,12 +184,8 @@ def network() -> str:
 
 
 def k6(script: str, env: dict, summary: Path | None = None) -> subprocess.CompletedProcess:
-    cmd = ["docker", "run", "--rm", "--network", network(), "-v", f"{HERE}:/loadtest"]
-    for key, value in env.items():
-        cmd += ["-e", f"{key}={value}"]
-    cmd += [K6_IMAGE, "run", "--quiet", "--no-usage-report", f"/loadtest/k6/{script}"]
-    if summary:
-        cmd += [f"--summary-export=/loadtest/{summary.relative_to(HERE).as_posix()}"]
+    """Runs k6 here: in Docker on the stack's network, or the k6 binary (off-box)."""
+    cmd = PLACE.k6_command(script, env, summary, network() if PLACE.k6_mode == "docker" else None)
     return subprocess.run(cmd, capture_output=True, text=True, cwd=HERE.parent)
 
 
@@ -137,7 +199,7 @@ class CpuSampler(threading.Thread):
 
     def run(self):
         while not self.stopped.is_set():
-            out = subprocess.run(["docker", "stats", "--no-stream", "--format", "{{.Name}} {{.CPUPerc}}"], capture_output=True, text=True).stdout
+            out = sh("docker", "stats", "--no-stream", "--format", "{{.Name}} {{.CPUPerc}}", check=False).stdout
             for line in out.splitlines():
                 name, _, pct = line.partition(" ")
                 try:
@@ -169,6 +231,8 @@ def environment() -> dict:
         "docker_cpus": info["NCPU"], "docker_memory_gib": round(info["MemTotal"] / 2**30, 1),
         "docker_server": info["ServerVersion"], "docker_os": info["OperatingSystem"], "docker_kernel": info["KernelVersion"],
         "images": images.strip(),
+        "placement": {"stack_url": PLACE.stack_url, "stack_ssh": PLACE.stack_ssh, "k6": PLACE.k6_mode,
+                      "k6_off_box": PLACE.stack_ssh is not None, "k6_host": platform.node(), "k6_host_cpus": os.cpu_count()},
     }
 
 
@@ -210,7 +274,16 @@ def main() -> int:
     ap.add_argument("--warmup", type=int, default=45, help="seconds of warm-up, not measured")
     ap.add_argument("--warmup-rate", type=int, default=50)
     ap.add_argument("--skip-seed", action="store_true")
+    ap.add_argument("--stack-url", default="http://localhost", help="the stack's host as this machine reaches it (metrics, and k6 with --k6 binary)")
+    ap.add_argument("--stack-ssh", help="ssh destination of the stack's host, when it is not this machine")
+    ap.add_argument("--stack-dir", default="~/plumb", help="the repository on the stack's host (with --stack-ssh)")
+    ap.add_argument("--k6", choices=["docker", "binary"], default="docker",
+                    help="docker: grafana/k6 on the stack's network (same box); binary: the k6 on PATH here (off-box)")
     args = ap.parse_args()
+    if args.stack_ssh and args.k6 == "docker":
+        ap.error("--stack-ssh needs --k6 binary: k6 in Docker joins the stack's network, which is on this box only")
+    global PLACE
+    PLACE = Placement(stack_url=args.stack_url.rstrip("/"), stack_ssh=args.stack_ssh, stack_dir=args.stack_dir, k6_mode=args.k6)
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = HERE / "results" / stamp
