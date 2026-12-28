@@ -1,0 +1,1683 @@
+{
+  "started": "20261226T204548Z",
+  "environment": {
+    "docker_cpus": 8,
+    "docker_memory_gib": 1.9,
+    "docker_server": "29.10.1",
+    "docker_os": "Docker Desktop",
+    "docker_kernel": "7.0.14-linuxkit",
+    "images": "[{\"ID\":\"sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f\",\"ContainerName\":\"plumb-kafka-1\",\"Repository\":\"apache/kafka\",\"Tag\":\"4.4.0\",\"Platform\":\"linux/amd64\",\"Size\":704685405,\"Created\":\"2026-10-07T08:05:58.026651054Z\",\"LastTagTime\":\"2026-12-20T23:56:05.2937644Z\"},{\"ID\":\"sha256:063adb9aa8749458ced351c854831853f2e31059fedb9c34ca13eb03fca0207e\",\"ContainerName\":\"plumb-risk-1\",\"Repository\":\"plumb/risk\",\"Tag\":\"latest\",\"Platform\":\"linux/amd64\",\"Size\":340194743,\"Created\":\"2026-12-26T20:02:16.4391863Z\",\"LastTagTime\":\"2026-12-26T20:02:16.6720913Z\"},{\"ID\":\"sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328\",\"ContainerName\":\"plumb-postgres-1\",\"Repository\":\"postgres\",\"Tag\":\"18\",\"Platform\":\"linux/amd64\",\"Size\":669601165,\"Created\":\"2026-11-24T04:30:03.428500343Z\",\"LastTagTime\":\"2026-12-13T19:19:05.0946217Z\"},{\"ID\":\"sha256:1a83f8503a70bf0197c8a1dbf96a12ade5954714e9170955cc6e9159431b7a71\",\"ContainerName\":\"plumb-redis-1\",\"Repository\":\"redis\",\"Tag\":\"8\",\"Platform\":\"linux/amd64\",\"Size\":222851355,\"Created\":\"2026-12-19T02:39:42.187825243Z\",\"LastTagTime\":\"2026-12-25T02:49:53.3356673Z\"},{\"ID\":\"sha256:0a78402028df07bc822ecd04f584945ee6237a9286647359006028f6ef61bbb7\",\"ContainerName\":\"plumb-psp-a-1\",\"Repository\":\"plumb/psp-simulator\",\"Tag\":\"latest\",\"Platform\":\"linux/amd64\",\"Size\":499356449,\"Created\":\"2026-12-21T00:02:55.4480605Z\",\"LastTagTime\":\"2026-12-21T00:02:56.3261521Z\"},{\"ID\":\"sha256:0a78402028df07bc822ecd04f584945ee6237a9286647359006028f6ef61bbb7\",\"ContainerName\":\"plumb-psp-b-1\",\"Repository\":\"plumb/psp-simulator\",\"Tag\":\"latest\",\"Platform\":\"linux/amd64\",\"Size\":499356449,\"Created\":\"2026-12-21T00:02:55.4480605Z\",\"LastTagTime\":\"2026-12-21T00:02:56.3261521Z\"},{\"ID\":\"sha256:f6040daa85724b3d23b172c0478e5c0ebfc2b0c789884d7beacf2f9a7765d6aa\",\"ContainerName\":\"plumb-orchestrator-1\",\"Repository\":\"plumb/orchestrator\",\"Tag\":\"latest\",\"Platform\":\"linux/amd64\",\"Size\":553692919,\"Created\":\"2026-12-26T20:02:08.7641509Z\",\"LastTagTime\":\"2026-12-26T20:02:10.676126Z\"},{\"ID\":\"sha256:063adb9aa8749458ced351c854831853f2e31059fedb9c34ca13eb03fca0207e\",\"ContainerName\":\"plumb-risk-features-1\",\"Repository\":\"plumb/risk\",\"Tag\":\"latest\",\"Platform\":\"linux/amd64\",\"Size\":340194743,\"Created\":\"2026-12-26T20:02:16.4391863Z\",\"LastTagTime\":\"2026-12-26T20:02:16.6720913Z\"}]"
+  },
+  "args": {
+    "steps": "10,25,50,75,100,150",
+    "runs": 3,
+    "duration": 60,
+    "warmup": 60,
+    "warmup_rate": 25,
+    "skip_seed": true
+  },
+  "runs": [
+    {
+      "rate": 10,
+      "label": "rate10-run1",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 757,
+          "p50": 0.03291056858223684,
+          "p95": 0.06861182291093748,
+          "p99": 0.09140227240599977,
+          "p99.9": 0.12857312596766707
+        },
+        "risk_client": {
+          "count": 757,
+          "p50": 0.00910782241826923,
+          "p95": 0.020342374187499998,
+          "p99": 0.027696386762499976,
+          "p99.9": 0.051690600415000294
+        },
+        "risk_server": {
+          "count": 757,
+          "p50": 0.007208850931677019,
+          "p95": 0.015429999999999996,
+          "p99": 0.02412777777777775,
+          "p99.9": 0.038107500000000134
+        }
+      },
+      "k6": {
+        "genuine_sent": 601,
+        "genuine_2xx": 601,
+        "genuine_429_503": 0,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 0,
+        "burst_before_threshold": 117,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 39,
+        "burst_after_threshold_declined": 39
+      },
+      "risk_decisions": {
+        "approve": 599,
+        "step_up": 114,
+        "decline": 39,
+        "review": 5
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 127,
+        "VELOCITY_EXTREME": 39,
+        "GEO_MISMATCH": 13,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 20,
+        "AMOUNT_ANOMALY": 5
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 13.9,
+          "max": 48.8
+        },
+        "plumb-risk-1": {
+          "mean": 8.9,
+          "max": 20.4
+        },
+        "plumb-orchestrator-1": {
+          "mean": 34.2,
+          "max": 65.1
+        },
+        "plumb-psp-b-1": {
+          "mean": 1.5,
+          "max": 9.7
+        },
+        "plumb-postgres-1": {
+          "mean": 33.7,
+          "max": 131.2
+        },
+        "plumb-redis-1": {
+          "mean": 1.7,
+          "max": 9.9
+        },
+        "plumb-kafka-1": {
+          "mean": 43.1,
+          "max": 216.4
+        },
+        "plumb-psp-a-1": {
+          "mean": 5.8,
+          "max": 61.8
+        },
+        "wizardly_keller": {
+          "mean": 3.5,
+          "max": 21.6
+        }
+      },
+      "run": 1
+    },
+    {
+      "rate": 25,
+      "label": "rate25-run1",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 1868,
+          "p50": 0.0392435904117647,
+          "p95": 0.0835132527333333,
+          "p99": 0.16235373919111093,
+          "p99.9": 0.5486820710200054
+        },
+        "risk_client": {
+          "count": 1556,
+          "p50": 0.011602423584415584,
+          "p95": 0.022112672662162155,
+          "p99": 0.09009364957750007,
+          "p99.9": 0.10967266035774995
+        },
+        "risk_server": {
+          "count": 1556,
+          "p50": 0.009201858108108108,
+          "p95": 0.0190813953488372,
+          "p99": 0.08600000000000137,
+          "p99.9": 0.198133333333332
+        }
+      },
+      "k6": {
+        "genuine_sent": 1496,
+        "genuine_2xx": 1496,
+        "genuine_429_503": 0,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 4,
+        "burst_before_threshold": 279,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 93,
+        "burst_after_threshold_declined": 75
+      },
+      "risk_decisions": {
+        "approve": 1252,
+        "step_up": 222,
+        "decline": 75,
+        "review": 7
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 234,
+        "VELOCITY_EXTREME": 75,
+        "GEO_MISMATCH": 38,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 31,
+        "AMOUNT_ANOMALY": 7
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 33.4,
+          "max": 61.0
+        },
+        "plumb-risk-1": {
+          "mean": 21.5,
+          "max": 37.9
+        },
+        "plumb-orchestrator-1": {
+          "mean": 85.6,
+          "max": 161.5
+        },
+        "plumb-psp-b-1": {
+          "mean": 1.8,
+          "max": 9.4
+        },
+        "plumb-postgres-1": {
+          "mean": 77.8,
+          "max": 167.1
+        },
+        "plumb-redis-1": {
+          "mean": 2.9,
+          "max": 9.7
+        },
+        "plumb-kafka-1": {
+          "mean": 70.4,
+          "max": 228.1
+        },
+        "plumb-psp-a-1": {
+          "mean": 10.4,
+          "max": 58.0
+        },
+        "determined_driscoll": {
+          "mean": 5.8,
+          "max": 13.0
+        }
+      },
+      "run": 1
+    },
+    {
+      "rate": 50,
+      "label": "rate50-run1",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 3720,
+          "p50": 0.04884684079651163,
+          "p95": 0.10795289836318409,
+          "p99": 0.157581553377778,
+          "p99.9": 0.36626526626667266
+        },
+        "risk_client": {
+          "count": 3716,
+          "p50": 0.013953215751491053,
+          "p95": 0.02961150303030302,
+          "p99": 0.04645424520000013,
+          "p99.9": 0.1071745759510771
+        },
+        "risk_server": {
+          "count": 3716,
+          "p50": 0.01153485254691689,
+          "p95": 0.02465822784810126,
+          "p99": 0.03972380952380956,
+          "p99.9": 0.12677500000000066
+        }
+      },
+      "k6": {
+        "genuine_sent": 3000,
+        "genuine_2xx": 3000,
+        "genuine_429_503": 0,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 0,
+        "burst_before_threshold": 540,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 180,
+        "burst_after_threshold_declined": 179
+      },
+      "risk_decisions": {
+        "approve": 2991,
+        "step_up": 524,
+        "decline": 179,
+        "review": 22
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 539,
+        "VELOCITY_EXTREME": 179,
+        "GEO_MISMATCH": 64,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 110,
+        "AMOUNT_ANOMALY": 22
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 4.4,
+          "max": 46.6
+        },
+        "plumb-risk-1": {
+          "mean": 52.9,
+          "max": 71.7
+        },
+        "plumb-orchestrator-1": {
+          "mean": 141.5,
+          "max": 175.7
+        },
+        "plumb-psp-b-1": {
+          "mean": 2.1,
+          "max": 9.4
+        },
+        "plumb-postgres-1": {
+          "mean": 137.3,
+          "max": 230.4
+        },
+        "plumb-redis-1": {
+          "mean": 4.2,
+          "max": 10.7
+        },
+        "plumb-kafka-1": {
+          "mean": 44.2,
+          "max": 214.0
+        },
+        "plumb-psp-a-1": {
+          "mean": 20.1,
+          "max": 58.8
+        },
+        "serene_lamport": {
+          "mean": 10.0,
+          "max": 12.9
+        }
+      },
+      "run": 1
+    },
+    {
+      "rate": 75,
+      "label": "rate75-run1",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 5096,
+          "p50": 0.061762521952,
+          "p95": 0.21583076361612896,
+          "p99": 0.408566544247826,
+          "p99.9": 0.6913107761099898
+        },
+        "risk_client": {
+          "count": 1875,
+          "p50": 0.02886289458786611,
+          "p95": 0.09488852920923913,
+          "p99": 0.12862532175000002,
+          "p99.9": 0.43173369112500004
+        },
+        "risk_server": {
+          "count": 1872,
+          "p50": 0.024183673469387757,
+          "p95": 0.0849999999999999,
+          "p99": 0.19799999999999993,
+          "p99.9": 0.2447999999999998
+        }
+      },
+      "k6": {
+        "genuine_sent": 4104,
+        "genuine_2xx": 4104,
+        "genuine_429_503": 0,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 357,
+        "burst_before_threshold": 743,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 246,
+        "burst_after_threshold_declined": 60
+      },
+      "risk_decisions": {
+        "approve": 1571,
+        "step_up": 231,
+        "decline": 63,
+        "review": 7
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 215,
+        "VELOCITY_EXTREME": 63,
+        "GEO_MISMATCH": 37,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 47,
+        "AMOUNT_ANOMALY": 7
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 43.5,
+          "max": 159.8
+        },
+        "plumb-risk-1": {
+          "mean": 31.4,
+          "max": 86.1
+        },
+        "plumb-orchestrator-1": {
+          "mean": 146.7,
+          "max": 205.1
+        },
+        "plumb-psp-b-1": {
+          "mean": 1.9,
+          "max": 11.2
+        },
+        "plumb-postgres-1": {
+          "mean": 164.2,
+          "max": 229.9
+        },
+        "plumb-redis-1": {
+          "mean": 3.7,
+          "max": 12.9
+        },
+        "plumb-kafka-1": {
+          "mean": 75.2,
+          "max": 238.1
+        },
+        "plumb-psp-a-1": {
+          "mean": 14.9,
+          "max": 35.8
+        },
+        "exciting_stonebraker": {
+          "mean": 14.4,
+          "max": 23.1
+        }
+      },
+      "run": 1
+    },
+    {
+      "rate": 100,
+      "label": "rate100-run1",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 7391,
+          "p50": 0.0648756965520362,
+          "p95": 0.4363335050183982,
+          "p99": 0.7101673942315221,
+          "p99.9": 1.350743353404609
+        },
+        "risk_client": {
+          "count": 6,
+          "p50": 0.10625570075,
+          "p95": 0.17224608269999997,
+          "p99": 0.17761479173999997,
+          "p99.9": 0.178822751274
+        },
+        "risk_server": {
+          "count": 6,
+          "p50": 0.5,
+          "p95": 0.95,
+          "p99": 0.99,
+          "p99.9": 0.9989999999999999
+        }
+      },
+      "k6": {
+        "genuine_sent": 5952,
+        "genuine_2xx": 5951,
+        "genuine_429_503": 1,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 50,
+        "burst_before_threshold": 1080,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 360,
+        "burst_after_threshold_declined": 0
+      },
+      "risk_decisions": {
+        "approve": 6,
+        "step_up": 0,
+        "decline": 0,
+        "review": 0
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 0,
+        "VELOCITY_EXTREME": 0,
+        "GEO_MISMATCH": 0,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 0,
+        "AMOUNT_ANOMALY": 0
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 29.7,
+          "max": 49.4
+        },
+        "plumb-risk-1": {
+          "mean": 2.5,
+          "max": 15.5
+        },
+        "plumb-orchestrator-1": {
+          "mean": 167.6,
+          "max": 206.7
+        },
+        "plumb-psp-b-1": {
+          "mean": 2.7,
+          "max": 15.1
+        },
+        "plumb-postgres-1": {
+          "mean": 175.8,
+          "max": 233.6
+        },
+        "plumb-redis-1": {
+          "mean": 2.9,
+          "max": 9.6
+        },
+        "plumb-kafka-1": {
+          "mean": 65.8,
+          "max": 184.9
+        },
+        "plumb-psp-a-1": {
+          "mean": 23.8,
+          "max": 71.5
+        },
+        "happy_moore": {
+          "mean": 20.2,
+          "max": 25.6
+        }
+      },
+      "run": 1
+    },
+    {
+      "rate": 150,
+      "label": "rate150-run1",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 7779,
+          "p50": 1.1241161620701337,
+          "p95": 3.20458414423855,
+          "p99": 4.967037312779436,
+          "p99.9": 6.230207976338696
+        },
+        "risk_client": {
+          "count": 7,
+          "p50": 0.10905190337500001,
+          "p95": 0.13160793788333333,
+          "p99": 0.13369576917666667,
+          "p99.9": 0.13416553121766667
+        },
+        "risk_server": {
+          "count": 6,
+          "p50": 1.0,
+          "p95": ">1.0",
+          "p99": ">1.0",
+          "p99.9": ">1.0"
+        }
+      },
+      "k6": {
+        "genuine_sent": 8736,
+        "genuine_2xx": 4481,
+        "genuine_429_503": 4255,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 307,
+        "burst_before_threshold": 1278,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 426,
+        "burst_after_threshold_declined": 0
+      },
+      "risk_decisions": {
+        "approve": 6,
+        "step_up": 0,
+        "decline": 0,
+        "review": 0
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 0,
+        "VELOCITY_EXTREME": 0,
+        "GEO_MISMATCH": 0,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 0,
+        "AMOUNT_ANOMALY": 0
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 35.7,
+          "max": 63.5
+        },
+        "plumb-risk-1": {
+          "mean": 2.3,
+          "max": 11.8
+        },
+        "plumb-orchestrator-1": {
+          "mean": 171.8,
+          "max": 214.5
+        },
+        "plumb-psp-b-1": {
+          "mean": 2.4,
+          "max": 11.4
+        },
+        "plumb-postgres-1": {
+          "mean": 160.8,
+          "max": 217.0
+        },
+        "plumb-redis-1": {
+          "mean": 1.1,
+          "max": 9.2
+        },
+        "plumb-kafka-1": {
+          "mean": 61.8,
+          "max": 169.4
+        },
+        "plumb-psp-a-1": {
+          "mean": 14.8,
+          "max": 48.2
+        },
+        "infallible_wing": {
+          "mean": 33.4,
+          "max": 57.5
+        }
+      },
+      "run": 1
+    },
+    {
+      "rate": 10,
+      "label": "rate10-run2",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 757,
+          "p50": 0.0479319199738806,
+          "p95": 0.08304316649492753,
+          "p99": 0.10892141391916657,
+          "p99.9": 0.16202316590300114
+        },
+        "risk_client": {
+          "count": 1239,
+          "p50": 0.013137661084862385,
+          "p95": 0.02154399671153846,
+          "p99": 0.02864429940999989,
+          "p99.9": 0.06577227848799982
+        },
+        "risk_server": {
+          "count": 1239,
+          "p50": 0.010577601410934744,
+          "p95": 0.01804619565217391,
+          "p99": 0.0256099999999999,
+          "p99.9": 0.06570749999999975
+        }
+      },
+      "k6": {
+        "genuine_sent": 601,
+        "genuine_2xx": 601,
+        "genuine_429_503": 0,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 0,
+        "burst_before_threshold": 117,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 39,
+        "burst_after_threshold_declined": 39
+      },
+      "risk_decisions": {
+        "approve": 1042,
+        "step_up": 147,
+        "decline": 39,
+        "review": 10
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 118,
+        "VELOCITY_EXTREME": 39,
+        "GEO_MISMATCH": 32,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 40,
+        "AMOUNT_ANOMALY": 10
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 55.7,
+          "max": 63.8
+        },
+        "plumb-risk-1": {
+          "mean": 20.1,
+          "max": 46.1
+        },
+        "plumb-orchestrator-1": {
+          "mean": 77.0,
+          "max": 105.1
+        },
+        "plumb-psp-b-1": {
+          "mean": 2.3,
+          "max": 11.2
+        },
+        "plumb-postgres-1": {
+          "mean": 69.5,
+          "max": 182.0
+        },
+        "plumb-redis-1": {
+          "mean": 2.8,
+          "max": 10.3
+        },
+        "plumb-kafka-1": {
+          "mean": 77.0,
+          "max": 207.0
+        },
+        "plumb-psp-a-1": {
+          "mean": 8.7,
+          "max": 37.7
+        },
+        "frosty_murdock": {
+          "mean": 3.1,
+          "max": 7.3
+        }
+      },
+      "run": 2
+    },
+    {
+      "rate": 25,
+      "label": "rate25-run2",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 1859,
+          "p50": 0.06302591125663717,
+          "p95": 0.2657790631499999,
+          "p99": 0.4452807337540003,
+          "p99.9": 0.839338016461669
+        },
+        "risk_client": {
+          "count": 895,
+          "p50": 0.019756247125,
+          "p95": 0.07941215555,
+          "p99": 0.11044098467903223,
+          "p99.9": 0.1913161846025002
+        },
+        "risk_server": {
+          "count": 892,
+          "p50": 0.015921658986175116,
+          "p95": 0.06318749999999998,
+          "p99": 0.25222222222222335,
+          "p99.9": 0.47522222222222077
+        }
+      },
+      "k6": {
+        "genuine_sent": 1499,
+        "genuine_2xx": 1499,
+        "genuine_429_503": 0,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 2,
+        "burst_before_threshold": 270,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 90,
+        "burst_after_threshold_declined": 35
+      },
+      "risk_decisions": {
+        "approve": 728,
+        "step_up": 119,
+        "decline": 35,
+        "review": 10
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 114,
+        "VELOCITY_EXTREME": 35,
+        "GEO_MISMATCH": 16,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 27,
+        "AMOUNT_ANOMALY": 10
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 43.1,
+          "max": 60.6
+        },
+        "plumb-risk-1": {
+          "mean": 19.6,
+          "max": 46.0
+        },
+        "plumb-orchestrator-1": {
+          "mean": 88.0,
+          "max": 121.4
+        },
+        "plumb-psp-b-1": {
+          "mean": 5.9,
+          "max": 49.2
+        },
+        "plumb-postgres-1": {
+          "mean": 95.4,
+          "max": 187.4
+        },
+        "plumb-redis-1": {
+          "mean": 2.3,
+          "max": 10.7
+        },
+        "plumb-kafka-1": {
+          "mean": 79.5,
+          "max": 215.9
+        },
+        "plumb-psp-a-1": {
+          "mean": 9.8,
+          "max": 23.4
+        },
+        "romantic_mclean": {
+          "mean": 6.6,
+          "max": 9.2
+        }
+      },
+      "run": 2
+    },
+    {
+      "rate": 50,
+      "label": "rate50-run2",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 3728,
+          "p50": 0.06704495076571429,
+          "p95": 0.2742651148712121,
+          "p99": 0.40905586620444406,
+          "p99.9": 0.5914783521314276
+        },
+        "risk_client": {
+          "count": 883,
+          "p50": 0.02853950260326087,
+          "p95": 0.0996552817141975,
+          "p99": 0.10940954114283949,
+          "p99.9": 0.11160424951428394
+        },
+        "risk_server": {
+          "count": 880,
+          "p50": 0.023857142857142858,
+          "p95": 0.11379310344827587,
+          "p99": 0.9500000000000028,
+          "p99.9": ">1.0"
+        }
+      },
+      "k6": {
+        "genuine_sent": 2996,
+        "genuine_2xx": 2996,
+        "genuine_429_503": 0,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 5,
+        "burst_before_threshold": 549,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 183,
+        "burst_after_threshold_declined": 31
+      },
+      "risk_decisions": {
+        "approve": 727,
+        "step_up": 117,
+        "decline": 32,
+        "review": 4
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 105,
+        "VELOCITY_EXTREME": 32,
+        "GEO_MISMATCH": 21,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 25,
+        "AMOUNT_ANOMALY": 4
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 33.6,
+          "max": 52.1
+        },
+        "plumb-risk-1": {
+          "mean": 16.7,
+          "max": 72.2
+        },
+        "plumb-orchestrator-1": {
+          "mean": 123.3,
+          "max": 163.2
+        },
+        "plumb-psp-b-1": {
+          "mean": 2.2,
+          "max": 13.1
+        },
+        "plumb-postgres-1": {
+          "mean": 126.3,
+          "max": 200.2
+        },
+        "plumb-redis-1": {
+          "mean": 2.8,
+          "max": 10.5
+        },
+        "plumb-kafka-1": {
+          "mean": 63.7,
+          "max": 187.5
+        },
+        "plumb-psp-a-1": {
+          "mean": 16.6,
+          "max": 68.2
+        },
+        "beautiful_khorana": {
+          "mean": 12.2,
+          "max": 15.6
+        }
+      },
+      "run": 2
+    },
+    {
+      "rate": 75,
+      "label": "rate75-run2",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 5566,
+          "p50": 0.08749228113762486,
+          "p95": 0.35418232705156943,
+          "p99": 0.5812011089971432,
+          "p99.9": 0.9077294051633392
+        },
+        "risk_client": {
+          "count": 135,
+          "p50": 0.07717519345,
+          "p95": 0.10941270371370967,
+          "p99": 0.11136102554274194,
+          "p99.9": 0.1117993979542742
+        },
+        "risk_server": {
+          "count": 135,
+          "p50": 0.0675,
+          "p95": 0.7403846153846154,
+          "p99": 0.9480769230769233,
+          "p99.9": 0.9948076923076927
+        }
+      },
+      "k6": {
+        "genuine_sent": 4474,
+        "genuine_2xx": 4474,
+        "genuine_429_503": 0,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 27,
+        "burst_before_threshold": 819,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 273,
+        "burst_after_threshold_declined": 0
+      },
+      "risk_decisions": {
+        "approve": 119,
+        "step_up": 16,
+        "decline": 0,
+        "review": 0
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 4,
+        "VELOCITY_EXTREME": 0,
+        "GEO_MISMATCH": 8,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 4,
+        "AMOUNT_ANOMALY": 0
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 33.5,
+          "max": 61.1
+        },
+        "plumb-risk-1": {
+          "mean": 5.3,
+          "max": 39.3
+        },
+        "plumb-orchestrator-1": {
+          "mean": 132.1,
+          "max": 180.5
+        },
+        "plumb-psp-b-1": {
+          "mean": 2.6,
+          "max": 11.7
+        },
+        "plumb-postgres-1": {
+          "mean": 141.6,
+          "max": 210.2
+        },
+        "plumb-redis-1": {
+          "mean": 1.9,
+          "max": 10.2
+        },
+        "plumb-kafka-1": {
+          "mean": 59.5,
+          "max": 172.0
+        },
+        "plumb-psp-a-1": {
+          "mean": 16.1,
+          "max": 36.1
+        },
+        "confident_hoover": {
+          "mean": 16.8,
+          "max": 20.4
+        }
+      },
+      "run": 2
+    },
+    {
+      "rate": 100,
+      "label": "rate100-run2",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 5918,
+          "p50": 1.0095786318226858,
+          "p95": 2.8636556770201906,
+          "p99": 4.1674725451372945,
+          "p99.9": 5.661244114398345
+        },
+        "risk_client": {
+          "count": 8,
+          "p50": 0.10226112557142857,
+          "p95": 0.17000912059999998,
+          "p99": 0.17716739932,
+          "p99.9": 0.178778012032
+        },
+        "risk_server": {
+          "count": 8,
+          "p50": 0.75,
+          "p95": ">1.0",
+          "p99": ">1.0",
+          "p99.9": ">1.0"
+        }
+      },
+      "k6": {
+        "genuine_sent": 5684,
+        "genuine_2xx": 3977,
+        "genuine_429_503": 1707,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 335,
+        "burst_before_threshold": 909,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 303,
+        "burst_after_threshold_declined": 0
+      },
+      "risk_decisions": {
+        "approve": 7,
+        "step_up": 1,
+        "decline": 0,
+        "review": 0
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 0,
+        "VELOCITY_EXTREME": 0,
+        "GEO_MISMATCH": 0,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 1,
+        "AMOUNT_ANOMALY": 0
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 25.0,
+          "max": 48.1
+        },
+        "plumb-risk-1": {
+          "mean": 2.7,
+          "max": 12.8
+        },
+        "plumb-orchestrator-1": {
+          "mean": 143.8,
+          "max": 208.9
+        },
+        "plumb-psp-b-1": {
+          "mean": 1.5,
+          "max": 13.6
+        },
+        "plumb-postgres-1": {
+          "mean": 150.3,
+          "max": 252.6
+        },
+        "plumb-redis-1": {
+          "mean": 1.8,
+          "max": 12.1
+        },
+        "plumb-kafka-1": {
+          "mean": 53.5,
+          "max": 154.9
+        },
+        "plumb-psp-a-1": {
+          "mean": 14.8,
+          "max": 49.1
+        },
+        "festive_panini": {
+          "mean": 23.8,
+          "max": 35.7
+        }
+      },
+      "run": 2
+    },
+    {
+      "rate": 150,
+      "label": "rate150-run2",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 7621,
+          "p50": 1.1032821119952076,
+          "p95": 3.411017250278571,
+          "p99": 5.210455434588922,
+          "p99.9": 6.476363289433429
+        },
+        "risk_client": {
+          "count": 6,
+          "p50": 0.1029002576,
+          "p95": 0.33107039549999995,
+          "p99": 0.3525452319,
+          "p99.9": 0.35737707008999997
+        },
+        "risk_server": {
+          "count": 5,
+          "p50": 0.9166666666666667,
+          "p95": ">1.0",
+          "p99": ">1.0",
+          "p99.9": ">1.0"
+        }
+      },
+      "k6": {
+        "genuine_sent": 8700,
+        "genuine_2xx": 4117,
+        "genuine_429_503": 4583,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 341,
+        "burst_before_threshold": 1269,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 423,
+        "burst_after_threshold_declined": 0
+      },
+      "risk_decisions": {
+        "approve": 4,
+        "step_up": 1,
+        "decline": 0,
+        "review": 0
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 0,
+        "VELOCITY_EXTREME": 0,
+        "GEO_MISMATCH": 1,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 0,
+        "AMOUNT_ANOMALY": 0
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 26.8,
+          "max": 61.1
+        },
+        "plumb-risk-1": {
+          "mean": 3.0,
+          "max": 13.2
+        },
+        "plumb-orchestrator-1": {
+          "mean": 147.4,
+          "max": 199.5
+        },
+        "plumb-psp-b-1": {
+          "mean": 4.7,
+          "max": 14.7
+        },
+        "plumb-postgres-1": {
+          "mean": 145.6,
+          "max": 208.2
+        },
+        "plumb-redis-1": {
+          "mean": 2.6,
+          "max": 10.1
+        },
+        "plumb-kafka-1": {
+          "mean": 38.2,
+          "max": 110.2
+        },
+        "plumb-psp-a-1": {
+          "mean": 14.2,
+          "max": 36.4
+        },
+        "eloquent_curie": {
+          "mean": 35.3,
+          "max": 62.8
+        }
+      },
+      "run": 2
+    },
+    {
+      "rate": 10,
+      "label": "rate10-run3",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 757,
+          "p50": 0.052428797875,
+          "p95": 0.10834834271451611,
+          "p99": 0.2748480807583326,
+          "p99.9": 0.4135248194275023
+        },
+        "risk_client": {
+          "count": 1533,
+          "p50": 0.014098708278061225,
+          "p95": 0.027251937733552625,
+          "p99": 0.0540645763375001,
+          "p99.9": 0.1729954650035011
+        },
+        "risk_server": {
+          "count": 1532,
+          "p50": 0.011715542521994134,
+          "p95": 0.022745762711864397,
+          "p99": 0.04768000000000006,
+          "p99.9": 0.19893333333333582
+        }
+      },
+      "k6": {
+        "genuine_sent": 601,
+        "genuine_2xx": 601,
+        "genuine_429_503": 0,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 0,
+        "burst_before_threshold": 117,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 39,
+        "burst_after_threshold_declined": 39
+      },
+      "risk_decisions": {
+        "approve": 1320,
+        "step_up": 158,
+        "decline": 39,
+        "review": 13
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 119,
+        "VELOCITY_EXTREME": 39,
+        "GEO_MISMATCH": 40,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 47,
+        "AMOUNT_ANOMALY": 13
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 52.6,
+          "max": 64.7
+        },
+        "plumb-risk-1": {
+          "mean": 24.4,
+          "max": 41.8
+        },
+        "plumb-orchestrator-1": {
+          "mean": 68.8,
+          "max": 96.2
+        },
+        "plumb-psp-b-1": {
+          "mean": 3.3,
+          "max": 20.9
+        },
+        "plumb-postgres-1": {
+          "mean": 77.0,
+          "max": 169.6
+        },
+        "plumb-redis-1": {
+          "mean": 3.7,
+          "max": 11.1
+        },
+        "plumb-kafka-1": {
+          "mean": 77.3,
+          "max": 215.9
+        },
+        "plumb-psp-a-1": {
+          "mean": 10.1,
+          "max": 56.5
+        },
+        "awesome_knuth": {
+          "mean": 3.5,
+          "max": 6.0
+        }
+      },
+      "run": 3
+    },
+    {
+      "rate": 25,
+      "label": "rate25-run3",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 1872,
+          "p50": 0.048558444414634146,
+          "p95": 0.16374562671999984,
+          "p99": 0.36041933857999975,
+          "p99.9": 1.4774687494479746
+        },
+        "risk_client": {
+          "count": 921,
+          "p50": 0.014637877418103448,
+          "p95": 0.02853598335526314,
+          "p99": 0.0916874850737499,
+          "p99.9": 0.12391651652949946
+        },
+        "risk_server": {
+          "count": 921,
+          "p50": 0.012238372093023257,
+          "p95": 0.024210784313725486,
+          "p99": 0.0947499999999991,
+          "p99.9": ">1.0"
+        }
+      },
+      "k6": {
+        "genuine_sent": 1500,
+        "genuine_2xx": 1500,
+        "genuine_429_503": 0,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 1,
+        "burst_before_threshold": 279,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 93,
+        "burst_after_threshold_declined": 45
+      },
+      "risk_decisions": {
+        "approve": 741,
+        "step_up": 131,
+        "decline": 45,
+        "review": 4
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 135,
+        "VELOCITY_EXTREME": 45,
+        "GEO_MISMATCH": 20,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 23,
+        "AMOUNT_ANOMALY": 4
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 54.5,
+          "max": 66.2
+        },
+        "plumb-risk-1": {
+          "mean": 15.8,
+          "max": 41.0
+        },
+        "plumb-orchestrator-1": {
+          "mean": 93.1,
+          "max": 151.9
+        },
+        "plumb-psp-b-1": {
+          "mean": 2.4,
+          "max": 15.9
+        },
+        "plumb-postgres-1": {
+          "mean": 88.8,
+          "max": 168.8
+        },
+        "plumb-redis-1": {
+          "mean": 2.9,
+          "max": 10.2
+        },
+        "plumb-kafka-1": {
+          "mean": 74.1,
+          "max": 225.2
+        },
+        "plumb-psp-a-1": {
+          "mean": 10.4,
+          "max": 20.8
+        },
+        "quirky_lamport": {
+          "mean": 6.9,
+          "max": 10.4
+        }
+      },
+      "run": 3
+    },
+    {
+      "rate": 50,
+      "label": "rate50-run3",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 3664,
+          "p50": 0.04182773118041237,
+          "p95": 0.23562667553333308,
+          "p99": 0.5639701093142863,
+          "p99.9": 0.9098172364799905
+        },
+        "risk_client": {
+          "count": 12,
+          "p50": 0.111848106,
+          "p95": 0.21027443839999996,
+          "p99": 0.22101185648,
+          "p99.9": 0.223427775548
+        },
+        "risk_server": {
+          "count": 12,
+          "p50": 0.39285714285714285,
+          "p95": 0.8999999999999997,
+          "p99": 0.9799999999999998,
+          "p99.9": 0.998
+        }
+      },
+      "k6": {
+        "genuine_sent": 2932,
+        "genuine_2xx": 2932,
+        "genuine_429_503": 0,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 68,
+        "burst_before_threshold": 549,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 183,
+        "burst_after_threshold_declined": 0
+      },
+      "risk_decisions": {
+        "approve": 12,
+        "step_up": 0,
+        "decline": 0,
+        "review": 0
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 0,
+        "VELOCITY_EXTREME": 0,
+        "GEO_MISMATCH": 0,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 0,
+        "AMOUNT_ANOMALY": 0
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 45.2,
+          "max": 63.5
+        },
+        "plumb-risk-1": {
+          "mean": 2.9,
+          "max": 14.0
+        },
+        "plumb-orchestrator-1": {
+          "mean": 106.0,
+          "max": 151.6
+        },
+        "plumb-psp-b-1": {
+          "mean": 2.6,
+          "max": 12.2
+        },
+        "plumb-postgres-1": {
+          "mean": 111.2,
+          "max": 205.1
+        },
+        "plumb-redis-1": {
+          "mean": 2.6,
+          "max": 10.0
+        },
+        "plumb-kafka-1": {
+          "mean": 73.9,
+          "max": 197.5
+        },
+        "plumb-psp-a-1": {
+          "mean": 13.7,
+          "max": 61.5
+        },
+        "festive_elgamal": {
+          "mean": 12.0,
+          "max": 16.2
+        }
+      },
+      "run": 3
+    },
+    {
+      "rate": 75,
+      "label": "rate75-run3",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 5593,
+          "p50": 0.04796688880761719,
+          "p95": 0.15328466339009422,
+          "p99": 0.29259464694999937,
+          "p99.9": 0.47816024219928766
+        },
+        "risk_client": {
+          "count": 6,
+          "p50": 0.1029002576,
+          "p95": 0.12750684069999998,
+          "p99": 0.13287554974,
+          "p99.9": 0.134083509274
+        },
+        "risk_server": {
+          "count": 6,
+          "p50": 0.375,
+          "p95": 0.9249999999999998,
+          "p99": 0.9849999999999999,
+          "p99.9": 0.9984999999999999
+        }
+      },
+      "k6": {
+        "genuine_sent": 4501,
+        "genuine_2xx": 4501,
+        "genuine_429_503": 0,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 0,
+        "burst_before_threshold": 819,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 273,
+        "burst_after_threshold_declined": 0
+      },
+      "risk_decisions": {
+        "approve": 6,
+        "step_up": 0,
+        "decline": 0,
+        "review": 0
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 0,
+        "VELOCITY_EXTREME": 0,
+        "GEO_MISMATCH": 0,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 0,
+        "AMOUNT_ANOMALY": 0
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 42.3,
+          "max": 60.1
+        },
+        "plumb-risk-1": {
+          "mean": 2.3,
+          "max": 11.3
+        },
+        "plumb-orchestrator-1": {
+          "mean": 135.2,
+          "max": 175.4
+        },
+        "plumb-psp-b-1": {
+          "mean": 1.9,
+          "max": 11.1
+        },
+        "plumb-postgres-1": {
+          "mean": 145.0,
+          "max": 227.0
+        },
+        "plumb-redis-1": {
+          "mean": 2.3,
+          "max": 10.6
+        },
+        "plumb-kafka-1": {
+          "mean": 68.7,
+          "max": 168.4
+        },
+        "plumb-psp-a-1": {
+          "mean": 13.3,
+          "max": 27.3
+        },
+        "jovial_hugle": {
+          "mean": 17.3,
+          "max": 27.1
+        }
+      },
+      "run": 3
+    },
+    {
+      "rate": 100,
+      "label": "rate100-run3",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 7262,
+          "p50": 0.09538915721544715,
+          "p95": 0.4677807379392855,
+          "p99": 0.8562196239650005,
+          "p99.9": 1.428182674165115
+        },
+        "risk_client": {
+          "count": 7,
+          "p50": 0.1006632955,
+          "p95": 0.19349722265,
+          "p99": 0.19976071653,
+          "p99.9": 0.201170002653
+        },
+        "risk_server": {
+          "count": 6,
+          "p50": 0.125,
+          "p95": 0.4249999999999998,
+          "p99": 0.4849999999999999,
+          "p99.9": 0.49849999999999994
+        }
+      },
+      "k6": {
+        "genuine_sent": 5810,
+        "genuine_2xx": 5807,
+        "genuine_429_503": 3,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 191,
+        "burst_before_threshold": 1089,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 363,
+        "burst_after_threshold_declined": 0
+      },
+      "risk_decisions": {
+        "approve": 6,
+        "step_up": 0,
+        "decline": 0,
+        "review": 0
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 0,
+        "VELOCITY_EXTREME": 0,
+        "GEO_MISMATCH": 0,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 0,
+        "AMOUNT_ANOMALY": 0
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 41.4,
+          "max": 60.1
+        },
+        "plumb-risk-1": {
+          "mean": 3.2,
+          "max": 14.1
+        },
+        "plumb-orchestrator-1": {
+          "mean": 152.0,
+          "max": 189.7
+        },
+        "plumb-psp-b-1": {
+          "mean": 2.0,
+          "max": 13.3
+        },
+        "plumb-postgres-1": {
+          "mean": 180.0,
+          "max": 265.9
+        },
+        "plumb-redis-1": {
+          "mean": 2.6,
+          "max": 11.8
+        },
+        "plumb-kafka-1": {
+          "mean": 70.3,
+          "max": 229.2
+        },
+        "plumb-psp-a-1": {
+          "mean": 26.2,
+          "max": 136.0
+        },
+        "dazzling_hoover": {
+          "mean": 21.4,
+          "max": 30.1
+        }
+      },
+      "run": 3
+    },
+    {
+      "rate": 150,
+      "label": "rate150-run3",
+      "duration_s": 60,
+      "latency": {
+        "payment_api": {
+          "count": 2460,
+          "p50": 1.5101456643421052,
+          "p95": 19.602671248269232,
+          "p99": ">30.0",
+          "p99.9": ">30.0"
+        },
+        "risk_client": {
+          "count": 36,
+          "p50": 0.10246729719354838,
+          "p95": 0.6442450929999995,
+          "p99": 3.80820433324,
+          "p99.9": 3.9241684501239993
+        },
+        "risk_server": {
+          "count": 32,
+          "p50": 0.8947368421052632,
+          "p95": ">1.0",
+          "p99": ">1.0",
+          "p99.9": ">1.0"
+        }
+      },
+      "k6": {
+        "genuine_sent": 2939,
+        "genuine_2xx": 1322,
+        "genuine_429_503": 1617,
+        "genuine_402": 0,
+        "genuine_other": 0,
+        "dropped_iterations": 4791,
+        "burst_before_threshold": 322,
+        "burst_before_threshold_declined": 0,
+        "burst_after_threshold": 57,
+        "burst_after_threshold_declined": 0
+      },
+      "risk_decisions": {
+        "approve": 32,
+        "step_up": 0,
+        "decline": 0,
+        "review": 0
+      },
+      "rules_fired": {
+        "VELOCITY_ELEVATED": 0,
+        "VELOCITY_EXTREME": 0,
+        "GEO_MISMATCH": 0,
+        "NEW_PAYMENT_METHOD_LARGE_AMOUNT": 0,
+        "AMOUNT_ANOMALY": 0
+      },
+      "cpu_percent": {
+        "plumb-risk-features-1": {
+          "mean": 21.7,
+          "max": 47.2
+        },
+        "plumb-risk-1": {
+          "mean": 4.9,
+          "max": 19.3
+        },
+        "plumb-orchestrator-1": {
+          "mean": 78.3,
+          "max": 147.4
+        },
+        "plumb-psp-b-1": {
+          "mean": 3.5,
+          "max": 10.5
+        },
+        "plumb-postgres-1": {
+          "mean": 88.7,
+          "max": 200.4
+        },
+        "plumb-redis-1": {
+          "mean": 4.5,
+          "max": 10.6
+        },
+        "plumb-kafka-1": {
+          "mean": 50.5,
+          "max": 192.7
+        },
+        "plumb-psp-a-1": {
+          "mean": 8.1,
+          "max": 15.4
+        },
+        "naughty_mayer": {
+          "mean": 30.4,
+          "max": 52.4
+        }
+      },
+      "run": 3
+    }
+  ],
+  "replay": {
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": "0 mismatched decision(s)",
+    "decisions_in_log": ""
+  }
+}

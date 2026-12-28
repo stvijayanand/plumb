@@ -31,6 +31,7 @@ class CreateLatency {
                 Timer.builder(METRIC)
                         .description("Create-payment latency, excluding PspGateway time")
                         .publishPercentiles(0.5, 0.95, 0.99)
+                        .publishPercentileHistogram()
                         .register(registry);
     }
 

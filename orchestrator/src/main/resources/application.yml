@@ -43,7 +43,7 @@ management:
       exposure:
         # metrics carries the outbox relay lag, outbox.oldest_unpublished_age
         # (ADR 0009, #129), among the rest.
-        include: health, metrics
+        include: health, metrics, prometheus
 
 plumb:
   # The outbox relay (ADR 0009, #125), run by the orchestrator as one more

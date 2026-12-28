@@ -24,6 +24,7 @@ postgresql = { module = "org.postgresql:postgresql" }
 jackson-databind = { module = "tools.jackson.core:jackson-databind" }
 kafka-clients = { module = "org.apache.kafka:kafka-clients" }
 micrometer-core = { module = "io.micrometer:micrometer-core" }
+micrometer-registry-prometheus = { module = "io.micrometer:micrometer-registry-prometheus" }
 json-schema-validator = { module = "com.networknt:json-schema-validator", version.ref = "json-schema-validator" }
 
 spring-boot-starter-test = { module = "org.springframework.boot:spring-boot-starter-test" }

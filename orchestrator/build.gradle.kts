@@ -11,6 +11,8 @@ dependencies {
     implementation(libs.spring.boot.starter.webmvc)
     implementation(libs.spring.boot.starter.actuator)
     implementation(libs.spring.boot.starter.jdbc)
+    // /actuator/prometheus: the latency timers' histograms, which the load test (loadtest/) reads.
+    runtimeOnly(libs.micrometer.registry.prometheus)
     implementation(libs.spring.boot.starter.flyway)
     // Validates the risk service's replies, and in tests what the client sends, against schemas/risk.
     implementation(libs.json.schema.validator)
