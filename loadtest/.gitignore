@@ -1,1 +1,2 @@
 results/*/k6-*.json
+__pycache__/
