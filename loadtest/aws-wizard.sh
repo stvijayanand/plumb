@@ -231,7 +231,8 @@ KNOWN_HOSTS=loadtest/.aws-known-hosts
 TAG='{Key=project,Value=plumb}'
 
 # On Windows aws.exe can end its text output with \r\n: strip the \r, or it lands in ids and the key.
-aws_() { aws --profile "$AWS_PROFILE" --region "$REGION" "$@" | tr -d '\r'; }
+# MSYS_NO_PATHCONV: Git Bash would turn /aws/service/... into C:/Program Files/Git/aws/...
+aws_() { MSYS_NO_PATHCONV=1 aws --profile "$AWS_PROFILE" --region "$REGION" "$@" | tr -d '\r'; }
 ssh_() { local ip="$1"; shift; ssh -i "$KEY_FILE" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$KNOWN_HOSTS" -o ConnectTimeout=10 "ubuntu@$ip" "$@"; }
 scp_() { scp -i "$KEY_FILE" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$KNOWN_HOSTS" "$@"; }
 die()  { warn "$1"; exit 1; }
