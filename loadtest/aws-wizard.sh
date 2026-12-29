@@ -376,6 +376,9 @@ if [[ -z "${SG_ID:-}" ]] || ! aws_ ec2 describe-security-groups --group-ids "$SG
   aws_ ec2 authorize-security-group-ingress --group-id "$SG_ID" \
     --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$MY_IP/32,Description=wizard-operator}]" \
                      "IpProtocol=-1,UserIdGroupPairs=[{GroupId=$SG_ID,Description=between-load-test-hosts}]" >/dev/null
+else  # a rerun from another network: let the current IP in too (a duplicate rule just errors)
+  aws_ ec2 authorize-security-group-ingress --group-id "$SG_ID" \
+    --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$MY_IP/32,Description=wizard-operator}]" >/dev/null 2>&1 || true
 fi
 write_env SG_ID "$SG_ID"
 step "security group $SG_ID: SSH from $MY_IP/32, all traffic between its members"
@@ -480,7 +483,7 @@ if ssh_ "$K6_PUBLIC" "pgrep -f 'loadtest/[r]un.py' >/dev/null"; then
 elif ssh_ "$K6_PUBLIC" "test -f plumb/run.log" && ! confirm "A run finished before. Start a new one?"; then
   say "Keeping the earlier run."
 else
-  ssh_ "$K6_PUBLIC" "cd plumb && nohup python3 -u loadtest/run.py --k6 binary --stack-url http://$STACK_PRIVATE --stack-ssh ubuntu@$STACK_PRIVATE --stack-dir '~/plumb' --steps 10,25,50,75,100,150 --runs 3 --duration 60 --warmup 60 --warmup-rate 25 > run.log 2>&1 < /dev/null &"
+  ssh_ "$K6_PUBLIC" "cd plumb || exit 1; nohup python3 -u loadtest/run.py --k6 binary --stack-url http://$STACK_PRIVATE --stack-ssh ubuntu@$STACK_PRIVATE --stack-dir '~/plumb' --steps 10,25,50,75,100,150 --runs 3 --duration 60 --warmup 60 --warmup-rate 25 > run.log 2>&1 < /dev/null &"
   step "started"
 fi
 while ssh_ "$K6_PUBLIC" "pgrep -f 'loadtest/[r]un.py' >/dev/null"; do
