@@ -510,7 +510,7 @@ Events reach Kafka only through a transactional outbox written in the same trans
 | `payouts` | payout lifecycle events | merchant id |
 | `risk.decisions` | live and shadow decisions | payment id |
 
-Order holds per key only. Events are fat JSON with schemas in the repo and deterministic event ids. Consumers dedupe through an inbox and declare what happens on a persistent failure: **halt** for anything acting on money or payment state (reconciliation, the review queue), **park** to a dead-letter table with redrive for aggregating consumers (features, labels, analytics). Kafka keeps 30 days and is a transport; Postgres is the record. Consumers that act on a payment follow the risk outcome in `payments`, not `risk.decisions`.
+Order holds per key only. Events are fat JSON with schemas in the repo and deterministic event ids. Consumers dedupe through an inbox and declare what happens on a persistent failure: **halt** for anything acting on money or payment state (reconciliation, the review queue), **park** to a dead-letter table with redrive for aggregating consumers (features, labels, analytics). Kafka keeps 30 days and is a transport; Postgres is the record. Consumers that act on a payment follow the risk outcome in `payments`, not `risk.decisions`. The risk service writes its `risk.decisions` outbox rows from Phase 3, so no decision is missing from the stream; relaying them to Kafka comes in Phase 4, with shadow mode as the first consumer, and until then the rows accumulate.
 
 ## 10. Auth-path latency budget
 
