@@ -1,2 +1,6 @@
 results/*/k6-*.json
 __pycache__/
+.aws-run.env
+.aws-plumb-key.pem
+.aws-known-hosts
+.aws-userdata-*.sh
