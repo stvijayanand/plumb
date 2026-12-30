@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 from collections.abc import Callable
 
 import psycopg
@@ -204,16 +205,28 @@ def lag_reader(settings: Settings) -> Consumer:
 
 def lag(reader: Consumer, topic: str, timeout: float) -> dict[int, int]:
     """Events on `topic` the group has not committed, by partition; empty if the topic does
-    not exist yet. Blocks, each broker call for at most `timeout`. Raises KafkaException if
-    the broker does not answer."""
-    partitions = reader.list_topics(topic, timeout=timeout).topics[topic].partitions
-    if not partitions:
-        return {}
+    not exist yet. Blocks for at most about `timeout` in all. Raises KafkaException if the
+    broker does not answer in that time, or refuses."""
+    deadline = time.monotonic() + timeout
+
+    def remaining() -> float:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise KafkaException(KafkaError(KafkaError._TIMED_OUT))
+        return left
+
+    reader.poll(0)  # serves the client's queued error events, which would otherwise pile up
+    metadata = reader.list_topics(topic, timeout=remaining()).topics[topic]
+    if metadata.error:
+        if metadata.error.code() == KafkaError.UNKNOWN_TOPIC_OR_PART:
+            return {}
+        raise KafkaException(metadata.error)
+    asked = [TopicPartition(topic, p) for p in metadata.partitions]
     behind = {}
-    for committed in reader.committed([TopicPartition(topic, p) for p in partitions], timeout):
+    for committed in reader.committed(asked, timeout=remaining()):
         if committed.error:
             raise KafkaException(committed.error)
-        marks = reader.get_watermark_offsets(committed, timeout=timeout)
+        marks = reader.get_watermark_offsets(committed, timeout=remaining())
         if marks is None:
             raise KafkaException(KafkaError(KafkaError._TIMED_OUT))
         low, high = marks

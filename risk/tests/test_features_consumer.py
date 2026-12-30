@@ -388,3 +388,35 @@ def test_metrics_leave_out_what_cannot_be_read(settings):
 
     assert ("risk_decision_duration_seconds_count", ()) in samples
     assert not [name for name, _ in samples if name.startswith("risk_features_")]
+
+
+def test_metrics_report_lag_for_each_partition(features, kafka, served):
+    name = f"payments-{uuid.uuid4().hex[:8]}"
+    servers = {"bootstrap.servers": kafka.get_bootstrap_server()}
+    admin_client = AdminClient(servers)  # held: collecting it kills the request
+    admin_client.create_topics([NewTopic(name, 3, 1)])[name].result(30)
+    producer = Producer(servers)
+    for partition in (0, 2, 2):
+        producer.produce(name, value=b"{}", partition=partition)
+    producer.flush(30)
+
+    with TestClient(create_app(replace(features, payments_topic=name))) as c:
+        samples = scrape(Risk(c))
+
+    lags = {
+        labels[0][1]: value
+        for (metric, labels), value in samples.items()
+        if metric == "risk_features_consumer_lag"
+    }
+    assert lags == {"0": 1, "1": 0, "2": 2}
+
+
+def test_a_dead_letter_query_that_fails_does_not_fail_the_scrape(served, admin):
+    admin.execute("REVOKE SELECT ON dead_letter FROM risk_app")
+    try:
+        samples = scrape(served)
+    finally:
+        admin.execute("GRANT SELECT ON dead_letter TO risk_app")
+
+    assert PARKED not in samples
+    assert ("risk_decision_duration_seconds_count", ()) in samples

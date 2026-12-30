@@ -13,11 +13,10 @@ The property test (`tests/test_decisions_replay_property.py`) drives the API wit
 | `risk_decision_duration_seconds` | histogram | none | The decision endpoint's own server span, from request in to reply out, for each request answered with a decision (a replay of a logged attempt included; a 422 or 503 is not one). Design doc section 10's 50 ms risk budget is the `le="0.05"` bucket. |
 | `risk_decisions_total` | counter | `decision` (`approve`, `step_up`, `review`, `decline`) | Decisions made and logged, by outcome. A replay of an attempt already decided is not a new decision. |
 | `risk_rules_fired_total` | counter | `reason_code` | Rules that fired in those decisions, by reason code. |
-
 | `risk_features_consumer_lag` | gauge | `partition` | Events on `payments` the features consumer's group has not committed. A parked event is committed, so it is not lag. `sum` it for the whole topic. |
 | `risk_features_parked_events` | gauge | none | Events in the consumer's `dead_letter` table not yet redriven. |
 
-The service reads the last two at scrape time, from Kafka and Postgres, so they stay true while the consumer is stopped. A value it can't read is left out, never reported as 0; so is the lag when `RISK_KAFKA_BOOTSTRAP_SERVERS` is unset or the topic doesn't exist yet. Alert on their absence as well as their value.
+The service reads the last two at scrape time, from Kafka and Postgres, so they stay true while the consumer is stopped. A value it can't read is left out, never reported as 0; so is the lag when `RISK_KAFKA_BOOTSTRAP_SERVERS` is unset or the topic doesn't exist yet. Alert on their absence as well as their value. `RISK_KAFKA_TIMEOUT_SECONDS` (default 2) bounds the lag read. After Redis is lost, the lag doesn't show the rebuild until the consumer first commits again.
 
 ## Features consumer
 

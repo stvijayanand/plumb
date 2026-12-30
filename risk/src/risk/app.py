@@ -107,7 +107,7 @@ def create_app(
 
         try:
             return await bounded(count())
-        except UNAVAILABLE:
+        except (psycopg.Error, TimeoutError):
             logger.warning("parked events unknown: dead_letter unavailable", exc_info=True)
             return None
 
