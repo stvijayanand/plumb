@@ -16,6 +16,21 @@ key="sk_smoke_$(date +%s)"
 curl -fsS -X POST "$ORCH/admin/merchants" -H 'Content-Type: application/json' \
   -d "{\"merchantId\":\"$merchant\",\"tier\":\"new\",\"apiKey\":\"$key\"}" > /dev/null
 
+# Warm the risk path first: the stack's first risk call (cold connections, a cold JVM)
+# can miss the orchestrator's 100 ms deadline and take the RISK_TIMEOUT fallback. Its own
+# payment method keeps these payments out of the velocity counts the checks below rely on.
+warm=""
+for i in $(seq 1 10); do
+  warm=$(curl -fsS -X POST "$ORCH/payments" \
+    -H "Authorization: Bearer $key" -H "Idempotency-Key: $(cat /proc/sys/kernel/random/uuid)" \
+    -H 'Content-Type: application/json' \
+    -d "{\"amount\":1000,\"method\":\"card\",\"pspToken\":\"card_ok\",\"invoiceReference\":\"inv-warm-$i\",\"payment_method\":{\"fingerprint\":\"fp-warm-$i\"}}" \
+    | jq -r '.attempts[0].riskOutcome.fallback')
+  [ "$warm" = false ] && break
+  sleep 1
+done
+[ "$warm" = false ] || { echo "the risk service never answered within its deadline"; exit 1; }
+
 created=$(curl -fsS -X POST "$ORCH/payments" \
   -H "Authorization: Bearer $key" -H "Idempotency-Key: $(cat /proc/sys/kernel/random/uuid)" \
   -H 'Content-Type: application/json' \
