@@ -191,7 +191,7 @@ python3 loadtest/run.py --k6 binary --stack-url http://<stack private ip> --stac
 python3 loadtest/report.py loadtest/results/<stamp>/report.json
 ```
 
-This report's numbers are in [`loadtest/results/20261230T014937Z/report.json`](../loadtest/results/20261230T014937Z/report.json), with the run log beside it.
+This report's numbers are in [`loadtest/results/20261230T014937Z/report.json`](../loadtest/results/20261230T014937Z/report.json).
 
 Limitations:
 - **Runs weren't isolated:** 10 s between runs, so a saturated run leaves a backlog for the next (see 10/s run 2).
