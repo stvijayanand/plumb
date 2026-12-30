@@ -13,12 +13,15 @@ import jsonschema
 import pytest
 from confluent_kafka import Producer
 from confluent_kafka.admin import AdminClient, NewTopic
+from fastapi.testclient import TestClient
 from redis.asyncio import Redis
 from testcontainers.community.kafka import KafkaContainer
 
 from risk import consumer
+from risk.app import create_app
 from risk.history import History
-from tests.conftest import REPO
+from tests.conftest import REPO, Risk
+from tests.test_metrics_api import scrape
 
 EVENT_SCHEMA = json.loads(
     (REPO / "schemas" / "events" / "payment.updated.v3.schema.json").read_text()
@@ -325,3 +328,95 @@ def test_a_restart_with_the_history_intact_applies_nothing_again(
 
     eventually(lambda: amounts(features) == [10_000, 20_000])
     assert admin.execute("SELECT count(*) FROM inbox").fetchone() == (2,)
+
+
+PARKED = ("risk_features_parked_events", ())
+
+
+@pytest.fixture
+def served(features):
+    """The risk API, configured with the consumer's topic and group."""
+    with TestClient(create_app(features)) as c:
+        yield Risk(c)
+
+
+def test_metrics_count_the_events_parked_until_they_are_redriven(
+    features, producer, run_consumer, served
+):
+    assert scrape(served)[PARKED] == 0
+    FlakyHistory.broken = True
+    producer(payment_event(amount=10_000))
+    producer(payment_event("declined"))  # processes: it teaches nothing
+    run_consumer(history=FlakyHistory, max_attempts=2)
+
+    eventually(lambda: scrape(served)[PARKED] == 1)
+
+    FlakyHistory.broken = False
+    asyncio.run(consumer.redrive(features, FlakyHistory))
+    assert scrape(served)[PARKED] == 0
+
+
+LAG = ("risk_features_consumer_lag", (("partition", "0"),))
+
+
+def test_metrics_report_the_consumers_lag_even_while_it_is_stopped(
+    features, producer, run_consumer, served
+):
+    producer(payment_event(amount=10_000))
+    producer(b"{not json")
+    assert scrape(served)[LAG] == 2  # never consumed: the whole topic is behind
+
+    first = run_consumer()
+    eventually(lambda: scrape(served)[LAG] == 0)  # one applied, one parked: both passed
+    assert scrape(served)[PARKED] == 1
+
+    first.stop()
+    producer(payment_event(amount=20_000))
+    assert scrape(served)[LAG] == 1
+
+
+def test_metrics_leave_out_what_cannot_be_read(settings):
+    nowhere = replace(
+        settings,
+        database_url="postgresql://risk_app:risk_app@localhost:1/risk",
+        kafka_bootstrap_servers="localhost:1",
+        db_timeout_seconds=0.5,
+        kafka_timeout_seconds=0.5,
+    )
+    with TestClient(create_app(nowhere)) as c:
+        samples = scrape(Risk(c))  # still a 200
+
+    assert ("risk_decision_duration_seconds_count", ()) in samples
+    assert not [name for name, _ in samples if name.startswith("risk_features_")]
+
+
+def test_metrics_report_lag_for_each_partition(features, kafka, served):
+    name = f"payments-{uuid.uuid4().hex[:8]}"
+    servers = {"bootstrap.servers": kafka.get_bootstrap_server()}
+    admin_client = AdminClient(servers)  # held: collecting it kills the request
+    admin_client.create_topics([NewTopic(name, 3, 1)])[name].result(30)
+    producer = Producer(servers)
+    for partition in (0, 2, 2):
+        producer.produce(name, value=b"{}", partition=partition)
+    producer.flush(30)
+
+    with TestClient(create_app(replace(features, payments_topic=name))) as c:
+        samples = scrape(Risk(c))
+
+    lags = {
+        labels[0][1]: value
+        for (metric, labels), value in samples.items()
+        if metric == "risk_features_consumer_lag"
+    }
+    assert lags == {"0": 1, "1": 0, "2": 2}
+
+
+def test_a_dead_letter_query_that_fails_does_not_fail_the_scrape(served, admin):
+    admin.execute("REVOKE SELECT ON dead_letter FROM risk_app")
+    try:
+        samples = scrape(served)
+    finally:
+        admin.execute("GRANT SELECT ON dead_letter TO risk_app")
+
+    assert PARKED not in samples
+    assert ("risk_decision_duration_seconds_count", ()) in samples

@@ -9,16 +9,17 @@ from datetime import UTC, datetime
 
 import jsonschema
 import psycopg
+from confluent_kafka import KafkaException
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from psycopg_pool import AsyncConnectionPool
 from redis import RedisError
 from redis.asyncio import Redis
 
-from risk import log, replay, rule_sets
+from risk import consumer, log, replay, rule_sets
 from risk.config import Settings
 from risk.history import History
-from risk.metrics import Metrics
+from risk.metrics import FeaturesHealth, Metrics
 from risk.migrate import migrate
 from risk.velocity import Velocity
 
@@ -63,9 +64,14 @@ def create_app(
         )
         app.state.velocity = Velocity(redis, now)
         app.state.history = History(redis)
+        # Only to read the consumer's lag for /metrics; decisions do not use Kafka.
+        kafka = consumer.lag_reader(settings) if settings.kafka_bootstrap_servers else None
+        app.state.kafka = kafka
         try:
             yield
         finally:
+            if kafka:
+                kafka.close()
             await redis.aclose()
             await pool.close()
 
@@ -94,9 +100,36 @@ def create_app(
         async with request.app.state.pool.connection() as conn:
             return await log.find(conn, attempt_id)
 
+    async def parked_events(request: Request) -> int | None:
+        async def count():
+            async with request.app.state.pool.connection() as conn:
+                return await consumer.parked_count(conn)
+
+        try:
+            return await bounded(count())
+        except (psycopg.Error, TimeoutError):
+            logger.warning("parked events unknown: dead_letter unavailable", exc_info=True)
+            return None
+
+    async def consumer_lag(request: Request) -> dict[int, int] | None:
+        if request.app.state.kafka is None:
+            return None
+        try:
+            return await asyncio.to_thread(
+                consumer.lag,
+                request.app.state.kafka,
+                settings.payments_topic,
+                settings.kafka_timeout_seconds,
+            )
+        except KafkaException as e:
+            logger.warning("consumer lag unknown: %s", e)
+            return None
+
     @app.get("/metrics")
-    async def scrape():
-        return Response(metrics.exposition(), media_type="text/plain; version=0.0.4")
+    async def scrape(request: Request):
+        lag, parked = await asyncio.gather(consumer_lag(request), parked_events(request))
+        features = FeaturesHealth(lag=lag, parked=parked)
+        return Response(metrics.exposition(features), media_type="text/plain; version=0.0.4")
 
     @app.post("/v1/decisions")
     async def decide(request: Request):

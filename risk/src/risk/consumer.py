@@ -16,10 +16,17 @@ import asyncio
 import json
 import logging
 import threading
+import time
 from collections.abc import Callable
 
 import psycopg
-from confluent_kafka import OFFSET_BEGINNING, Consumer, KafkaError
+from confluent_kafka import (
+    OFFSET_BEGINNING,
+    Consumer,
+    KafkaError,
+    KafkaException,
+    TopicPartition,
+)
 from psycopg_pool import AsyncConnectionPool
 from redis.asyncio import Redis
 
@@ -176,6 +183,57 @@ async def park(conn, topic: str, partition: int, offset: int, value: bytes, erro
         " VALUES (%s, %s, %s, %s, %s, %s)",
         (topic, partition, offset, event_id, value, repr(error)),
     )
+
+
+async def parked_count(conn: psycopg.AsyncConnection) -> int:
+    """The events in `dead_letter` not yet redriven."""
+    cursor = await conn.execute("SELECT count(*) FROM dead_letter WHERE redriven_at IS NULL")
+    return (await cursor.fetchone())[0]
+
+
+def lag_reader(settings: Settings) -> Consumer:
+    """A client that reads the consumer group's committed offsets. It never subscribes, so it
+    does not join the group or take partitions from the consumer."""
+    return Consumer(
+        {
+            "bootstrap.servers": settings.kafka_bootstrap_servers,
+            "group.id": settings.consumer_group,
+            "enable.auto.commit": False,
+        }
+    )
+
+
+def lag(reader: Consumer, topic: str, timeout: float) -> dict[int, int]:
+    """Events on `topic` the group has not committed, by partition; empty if the topic does
+    not exist yet. Blocks for at most about `timeout` in all. Raises KafkaException if the
+    broker does not answer in that time, or refuses."""
+    deadline = time.monotonic() + timeout
+
+    def remaining() -> float:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise KafkaException(KafkaError(KafkaError._TIMED_OUT))
+        return left
+
+    reader.poll(0)  # serves the client's queued error events, which would otherwise pile up
+    metadata = reader.list_topics(topic, timeout=remaining()).topics[topic]
+    if metadata.error:
+        if metadata.error.code() == KafkaError.UNKNOWN_TOPIC_OR_PART:
+            return {}
+        raise KafkaException(metadata.error)
+    asked = [TopicPartition(topic, p) for p in metadata.partitions]
+    behind = {}
+    for committed in reader.committed(asked, timeout=remaining()):
+        if committed.error:
+            raise KafkaException(committed.error)
+        marks = reader.get_watermark_offsets(committed, timeout=remaining())
+        if marks is None:
+            raise KafkaException(KafkaError(KafkaError._TIMED_OUT))
+        low, high = marks
+        # Nothing committed (a negative offset) or committed offsets since expired: the
+        # consumer starts from the earliest event kept (auto.offset.reset).
+        behind[committed.partition] = high - max(committed.offset, low)
+    return behind
 
 
 async def redrive(
