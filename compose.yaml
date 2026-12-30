@@ -134,6 +134,8 @@ services:
       RISK_DATABASE_URL: postgresql://risk_app:risk_app@postgres:5432/risk
       RISK_MIGRATOR_DATABASE_URL: postgresql://risk_migrator:risk_migrator@postgres:5432/risk
       RISK_REDIS_URL: redis://redis:6379
+      # Only for /metrics to read the features consumer's lag; not in depends_on.
+      RISK_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
     ports:
       - "8090:8090"
     depends_on:

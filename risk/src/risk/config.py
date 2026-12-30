@@ -21,8 +21,11 @@ class Settings:
     redis_timeout_seconds: float = 0.5
     # If set, the service applies its migrations at start, as the migration role.
     migrator_database_url: str | None = None
-    # Kafka, for the features consumer; the decision service does not use it.
+    # Kafka, for the features consumer, and for the decision service to read the consumer's
+    # lag for /metrics (decisions do not use it). Without it, no lag is exported.
     kafka_bootstrap_servers: str | None = None
+    # Bounds each broker call when /metrics reads the lag.
+    kafka_timeout_seconds: float = 2.0
     payments_topic: str = "payments"
     consumer_group: str = "risk-features"
     schema_dir: Path = field(default=DEFAULT_SCHEMA_DIR)

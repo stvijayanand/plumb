@@ -9,9 +9,17 @@ One registry per app, so two apps in a process (tests) don't share counts.
 - risk_decisions_total{decision}: decisions made and logged, by outcome. A replay of a logged
   attempt isn't a new decision.
 - risk_rules_fired_total{reason_code}: rules that fired in those decisions, by reason code.
+- risk_features_parked_events: gauge of the features consumer's events in `dead_letter` not
+  yet redriven.
+- risk_features_consumer_lag{partition}: gauge of the `payments` events the consumer group has
+  not committed, by partition. A parked event is committed, so it is not lag.
+
+The features consumer is another process, so its health is read at scrape time from what it
+leaves behind. A value that can't be read is left out, never reported as 0.
 """
 
 from prometheus_client import CollectorRegistry, Counter, Histogram, generate_latest
+from prometheus_client.core import GaugeMetricFamily
 
 # Fine enough around the 50 ms budget for the load test (loadtest/) to read p99.9 from.
 LATENCY_BUCKETS = (
@@ -65,5 +73,30 @@ class Metrics:
         for code in reason_codes:
             self.rules_fired.labels(code).inc()
 
-    def exposition(self) -> bytes:
-        return generate_latest(self.registry)
+    def exposition(self, features: "FeaturesHealth") -> bytes:
+        return generate_latest(self.registry) + generate_latest(features)
+
+
+class FeaturesHealth:
+    """The features consumer's gauges for one scrape, in the shape generate_latest reads."""
+
+    def __init__(self, lag: dict[int, int] | None, parked: int | None) -> None:
+        self._lag = lag
+        self._parked = parked
+
+    def collect(self):
+        if self._lag is not None:
+            lag = GaugeMetricFamily(
+                "risk_features_consumer_lag",
+                "Events on the payments topic the features consumer has not committed",
+                labels=["partition"],
+            )
+            for partition, events in sorted(self._lag.items()):
+                lag.add_metric([str(partition)], events)
+            yield lag
+        if self._parked is not None:
+            yield GaugeMetricFamily(
+                "risk_features_parked_events",
+                "Events the features consumer parked in dead_letter and has not redriven",
+                value=self._parked,
+            )
