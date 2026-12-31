@@ -90,7 +90,8 @@ import tools.jackson.databind.JsonNode;
  * fact whose webhook a PSP dropped, and a webhook the orchestrator received twice or after a later
  * fact of the same attempt. It also collects the PSP each attempt went to, and each attempt that
  * failed over: one routed to a PSP other than its method's primary. The run fails if any state of
- * either transition table, any of those faults, either PSP or a failover was never reached.
+ * either transition table, any of those faults, either PSP or a failover was never reached. Each
+ * try ends its steps with one ACH debit that is returned, so <i>returned</i> doesn't rest on chance.
  *
  * <p>A broken apply-PSP-fact fails it: one that applies a duplicate fact again, instead of ignoring
  * it, moves an attempt back to a state it had left, even where the capture worker's resend then
@@ -278,6 +279,7 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
             for (Step step : steps) {
                 sequence.take(step);
             }
+            sequence.createDebitToBeReturned();
             sequence.resolve();
         } finally {
             clearChaos();
@@ -499,36 +501,55 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
             } else if (leftToExpire) {
                 token = "card_ok";
             }
-            Merchant merchant = pick(merchants, step.a());
-            // Unique in the try, so the risk stub can tell the payment by it.
-            long amount = dollars * 100L + ++creates % 100;
-            planned.put(
-                    merchant.id() + ":" + amount,
+            Optional<RiskDecision> decision =
                     lostCommand && method.equals("card") || leftToExpire
                             ? Optional.of(RiskDecision.REVIEW)
-                            : lostCommand ? Optional.of(RiskDecision.APPROVE) : pickWeighted(RISK_DECISIONS, step.c()));
-            String body =
-                    """
-                    {"amount":%d,"method":"%s","pspToken":"%s","invoiceReference":"inv-%s"}"""
-                            .formatted(amount, method, token, UUID.randomUUID());
-            Http.Response response = send("/payments", merchant.auth(UUID.randomUUID().toString()), body);
-            String id = text(response.body().path("id")).orElse(text(response.body().path("paymentId")).orElse(null));
-            if (id == null) {
+                            : lostCommand ? Optional.of(RiskDecision.APPROVE) : pickWeighted(RISK_DECISIONS, step.c());
+            FollowUp followUp = leftToExpire ? FollowUp.LEAVE : FollowUp.values()[step.d() / 7 % FollowUp.values().length];
+            Payment payment =
+                    requestPayment(pick(merchants, step.a()), method, token, dollars, decision, followUp).orElse(null);
+            if (payment == null) {
                 return;
             }
-            Payment payment =
-                    new Payment(
-                            id,
-                            merchant,
-                            method,
-                            leftToExpire ? FollowUp.LEAVE : FollowUp.values()[step.d() / 7 % FollowUp.values().length]);
-            payments.add(payment);
             if (lostCommand) {
                 Statistics.label("cases").collect(method + (method.equals("card") ? " void lost" : " cancel lost"));
                 sendCommand(payment, method.equals("card") ? "void" : "cancel");
             } else if (leftToExpire) {
                 Statistics.label("cases").collect("card left in review");
             }
+        }
+
+        /**
+         * An ACH debit the payer's bank returns, approved and left alone. Made once the random
+         * steps are over, so no cancel of theirs can reach it: a random one often is canceled while
+         * <i>processing</i>, and a run could then end with none <i>returned</i> (#160).
+         */
+        void createDebitToBeReturned() {
+            requestPayment(merchants.getFirst(), "ach", "bank_returned_r01", 100, Optional.of(RiskDecision.APPROVE), FollowUp.LEAVE);
+        }
+
+        /** Asks for a payment with the risk decision it is to get; empty if none was made. */
+        private Optional<Payment> requestPayment(
+                Merchant merchant,
+                String method,
+                String token,
+                int dollars,
+                Optional<RiskDecision> decision,
+                FollowUp followUp) {
+            // Unique in the try, so the risk stub can tell the payment by it.
+            long amount = dollars * 100L + ++creates % 100;
+            planned.put(merchant.id() + ":" + amount, decision);
+            String body =
+                    """
+                    {"amount":%d,"method":"%s","pspToken":"%s","invoiceReference":"inv-%s"}"""
+                            .formatted(amount, method, token, UUID.randomUUID());
+            Http.Response response = send("/payments", merchant.auth(UUID.randomUUID().toString()), body);
+            Optional<Payment> payment =
+                    text(response.body().path("id"))
+                            .or(() -> text(response.body().path("paymentId")))
+                            .map(id -> new Payment(id, merchant, method, followUp));
+            payment.ifPresent(payments::add);
+            return payment;
         }
 
         private void refund(Step step) {
@@ -747,10 +768,13 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
         /** Waits, for up to 15 s, until no PSP call is in flight or of unknown outcome: the sweeper's work. */
         private void awaitNoPspCallOutstanding() {
             long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
-            while (look().values().stream().anyMatch(s -> s.matches(".*(ing|_unknown|requested).*"))
-                    && System.nanoTime() < deadline) {
+            while (anyPspCallOutstanding() && System.nanoTime() < deadline) {
                 sleep(200);
             }
+        }
+
+        private boolean anyPspCallOutstanding() {
+            return look().values().stream().anyMatch(RandomApiSequencesTest::pspCallOutstanding);
         }
 
         /** Every payment's state, and every attempt's and refund's, by payment. */
@@ -761,12 +785,20 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
                 StringBuilder state = new StringBuilder(current.path("state").asString());
                 current.path("attempts").forEach(a -> state.append(" attempt:").append(a.path("state").asString()));
                 for (String refundId : payment.refundIds) {
-                    state.append(" refund:")
-                            .append(getRefund(payment.merchant, payment.id, refundId).string("state"));
+                    String refund = getRefund(payment.merchant, payment.id, refundId).string("state");
+                    state.append(" refund:").append(refund.equals("requested") && accepted(refundId) ? "accepted" : refund);
                 }
                 states.put(payment.id, state.toString());
             }
             return states;
+        }
+
+        /** Whether the PSP has answered the refund, which the API's refund doesn't say. */
+        private boolean accepted(String refundId) {
+            return jdbc.sql("SELECT psp_reference IS NOT NULL FROM refund WHERE id = ?")
+                    .param(UUID.fromString(refundId))
+                    .query(Boolean.class)
+                    .single();
         }
 
         // ---- What must hold. ----
@@ -1119,6 +1151,22 @@ class RandomApiSequencesTest extends OrchestratorTestBase {
         private boolean inState(Payment payment, String... states) {
             return Set.of(states).contains(getPayment(payment.merchant, payment.id).string("state"));
         }
+    }
+
+    /**
+     * Whether a PSP call for the payment is in flight or of unknown outcome, so the sweeper can
+     * still move it with the clock stopped. A <i>processing</i> debit, a payer at step up and a
+     * refund the PSP has <i>accepted</i> (still <i>requested</i>, with the PSP's reference) wait on
+     * the clock instead.
+     */
+    static boolean pspCallOutstanding(String look) {
+        for (String part : look.split(" ")) {
+            String state = part.substring(part.indexOf(':') + 1);
+            if (UNKNOWN_TWINS.containsKey(state) || state.endsWith("_unknown") || state.equals("requested")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean resolved(String look) {
