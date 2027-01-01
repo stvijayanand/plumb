@@ -5,7 +5,9 @@ payment methods (with and without a fingerprint), amounts, countries, card and A
 steps of the wall clock; payments that went through, fed to the features consumer's
 `apply`; and re-asks of earlier attempt ids. After each sequence it checks the decision
 log: every decision replays to itself (per attempt and through the batch replay), is
-the most restrictive action that fired, and every attempt was counted exactly once.
+the most restrictive action that fired, and every attempt was counted exactly once. A
+challenger then scores each one from its outbox event, twice: one shadow decision each, which
+replays too.
 
 Every example gets its own merchant, so velocity counts and history never leak between
 examples. The run is deterministic and bounded; a failure reports the shrunk sequence.
@@ -24,8 +26,9 @@ from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 from redis.asyncio import Redis
 
-from risk import consumer, replay
+from risk import consumer, replay, shadow
 from risk.app import create_app
+from risk.config import ShadowSettings
 from risk.history import History
 from tests.conftest import Risk, attempt
 
@@ -160,6 +163,58 @@ class Features:
         self.loop.close()
 
 
+class Shadow:
+    """The shadow scorer's `apply`, on a connection of its own: rules-v3 with the model."""
+
+    def __init__(self, cfg):
+        self.loop = asyncio.new_event_loop()
+        self.scorer = shadow.EventScorer(
+            ShadowSettings(cfg.database_url, "unused", rule_set="rules-v3", model="fraud-v1")
+        )
+        self.conn = self.loop.run_until_complete(
+            psycopg.AsyncConnection.connect(cfg.database_url, autocommit=True)
+        )
+
+    def score(self, attempt_ids: list[str]) -> None:
+        """Applies each attempt's live event, as the relay would send it."""
+        self.loop.run_until_complete(self._score(attempt_ids))
+
+    async def _score(self, attempt_ids: list[str]) -> None:
+        rows = await (
+            await self.conn.execute(
+                "SELECT payload FROM outbox WHERE payload->>'attempt_id' = ANY(%s)"
+                " AND NOT payload ? 'role'",
+                (attempt_ids,),
+            )
+        ).fetchall()
+        assert len(rows) == len(attempt_ids)
+        for (payload,) in rows:
+            value = json.dumps({"type": "risk.decision", "payload": payload}).encode()
+            assert await self.scorer.apply(self.conn, value) is True
+            assert await self.scorer.apply(self.conn, value) is False  # delivered twice
+
+    def close(self) -> None:
+        self.loop.run_until_complete(self.conn.close())
+        self.loop.close()
+
+
+def _check_shadows(cfg, shadows: Shadow, asked) -> None:
+    mine = sorted(body["attempt_id"] for body, _, _ in asked)
+    shadows.score(mine)
+    with psycopg.connect(cfg.database_url) as conn:
+        rows = conn.execute(
+            "SELECT attempt_id::text, s.decision, s.reason_codes, d.decision, d.reason_codes"
+            " FROM shadow_decision s JOIN decision d USING (attempt_id)"
+            " WHERE attempt_id = ANY(%s::uuid[]) ORDER BY attempt_id::text",
+            (mine,),
+        ).fetchall()
+    assert [r[0] for r in rows] == mine, "not one shadow decision for each attempt"
+    # the champion's own rules, and no score thresholds: nothing to differ by
+    assert all(r[1:3] == r[3:5] for r in rows)
+    bad = replay.replay_log(cfg.database_url)
+    assert not [m for m in bad if m.split()[0] in mine], "batch replay mismatch"
+
+
 class Expected:
     """Velocity counts worked out from the sequence alone: an attempt asked for the
     first time counts once, in a window of the last 600 s (inclusive)."""
@@ -201,6 +256,7 @@ def test_every_decision_replays_is_the_most_restrictive_and_counts_each_attempt_
     with TestClient(create_app(cfg, now=clock)) as client:
         risk = Risk(client)
         features = Features(cfg)
+        shadows = Shadow(cfg)
         try:
 
             @hypothesis_settings(
@@ -242,10 +298,12 @@ def test_every_decision_replays_is_the_most_restrictive_and_counts_each_attempt_
                         event("re-ask of an earlier attempt")
 
                 _check_log(client, cfg, asked)
+                _check_shadows(cfg, shadows, asked)
 
             run()
         finally:
             features.close()
+            shadows.close()
 
     assert reached["reasks"], "no example re-asked an attempt"
     assert reached["decisions"] == set(SEVERITY), f"decisions reached: {reached['decisions']}"

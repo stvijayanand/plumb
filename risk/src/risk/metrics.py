@@ -13,12 +13,14 @@ One registry per app, so two apps in a process (tests) don't share counts.
   yet redriven.
 - risk_features_consumer_lag{partition}: gauge of the `payments` events the consumer group has
   not committed, by partition. A parked event is committed, so it is not lag.
+- risk_shadow_parked_events: gauge of the shadow scorer's events in `shadow_dead_letter` not
+  yet redriven. Nothing here counts a shadow decision: the live counters are live only.
 - risk_outbox_oldest_unpublished_age_seconds: gauge of how long the oldest outbox row not yet
   published has waited, 0 if none is waiting.
 
-The features consumer and the outbox relay are other processes, so their health is read at
-scrape time from what they leave behind. A value that can't be read is left out, never reported
-as 0.
+The features consumer, the shadow scorer and the outbox relay are other processes, so their
+health is read at scrape time from what they leave behind. A value that can't be read is left
+out, never reported as 0.
 """
 
 from prometheus_client import CollectorRegistry, Counter, Histogram, generate_latest
@@ -76,8 +78,9 @@ class Metrics:
         for code in reason_codes:
             self.rules_fired.labels(code).inc()
 
-    def exposition(self, features: "FeaturesHealth", outbox: "OutboxHealth") -> bytes:
-        return b"".join(generate_latest(c) for c in (self.registry, features, outbox))
+    def exposition(self, *health) -> bytes:
+        """The service's own metrics, then each health collector's."""
+        return b"".join(generate_latest(c) for c in (self.registry, *health))
 
 
 class FeaturesHealth:
@@ -101,6 +104,21 @@ class FeaturesHealth:
             yield GaugeMetricFamily(
                 "risk_features_parked_events",
                 "Events the features consumer parked in dead_letter and has not redriven",
+                value=self._parked,
+            )
+
+
+class ShadowHealth:
+    """The shadow scorer's gauge for one scrape, in the shape generate_latest reads."""
+
+    def __init__(self, parked: int | None) -> None:
+        self._parked = parked
+
+    def collect(self):
+        if self._parked is not None:
+            yield GaugeMetricFamily(
+                "risk_shadow_parked_events",
+                "Events the shadow scorer parked in shadow_dead_letter and has not redriven",
                 value=self._parked,
             )
 

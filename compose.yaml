@@ -1,5 +1,5 @@
 # Local development stack: Postgres, Kafka, the two PSP simulator instances, the
-# risk decision service, its features consumer and outbox relay, and the payment orchestrator. Each spec adds the services it needs (Redis, ...).
+# risk decision service, its features consumer, outbox relay and shadow scorer, and the payment orchestrator. Each spec adds the services it needs (Redis, ...).
 #
 # Roles and schema come from infra/postgres/init/01-roles.sql, which runs only
 # when the volume is empty. After changing it: docker compose down -v
@@ -186,6 +186,29 @@ services:
     environment:
       RISK_RELAY_DATABASE_URL: postgresql://risk_relay:risk_relay@postgres:5432/risk
       RISK_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    depends_on:
+      kafka:
+        condition: service_healthy
+      risk:
+        condition: service_healthy
+
+  # The risk shadow scorer (#174): the same image as `risk`, another command. It reads
+  # `risk.decisions` in a group of its own and logs the challenger's shadow decision for
+  # each live one, never enforced. The challenger is a rule set, with a fraud model or
+  # without (set RISK_CHALLENGER_MODEL to blank). `docker compose run --rm risk-shadow
+  # risk shadow-redrive` replays the events it parked.
+  risk-shadow:
+    build:
+      context: .
+      dockerfile: risk/Dockerfile
+    image: plumb/risk
+    command: ["risk", "shadow"]
+    restart: unless-stopped
+    environment:
+      RISK_DATABASE_URL: postgresql://risk_app:risk_app@postgres:5432/risk
+      RISK_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      RISK_CHALLENGER_RULE_SET: ${RISK_CHALLENGER_RULE_SET-rules-v3}
+      RISK_CHALLENGER_MODEL: ${RISK_CHALLENGER_MODEL-fraud-v1}
     depends_on:
       kafka:
         condition: service_healthy

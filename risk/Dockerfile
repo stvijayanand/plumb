@@ -5,7 +5,8 @@
 # RISK_MIGRATOR_DATABASE_URL (to apply its migrations at start), RISK_REDIS_URL
 # (the velocity counts and the payer's history), RISK_KAFKA_BOOTSTRAP_SERVERS (for
 # the features consumer: `risk consume`, `risk redrive`, and the outbox relay: `risk
-# relay`, which also needs RISK_RELAY_DATABASE_URL), and optionally
+# relay`, which also needs RISK_RELAY_DATABASE_URL, and the shadow scorer: `risk
+# shadow`, which also needs RISK_CHALLENGER_RULE_SET), and optionally
 # RISK_RULE_SET, RISK_DB_TIMEOUT_SECONDS and RISK_REDIS_TIMEOUT_SECONDS.
 
 FROM python:3.13-slim

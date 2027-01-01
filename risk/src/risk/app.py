@@ -16,10 +16,10 @@ from psycopg_pool import AsyncConnectionPool
 from redis import RedisError
 from redis.asyncio import Redis
 
-from risk import consumer, log, relay, replay, rule_sets
+from risk import consumer, log, parking, relay, replay, rule_sets, shadow
 from risk.config import Settings
 from risk.history import History
-from risk.metrics import FeaturesHealth, Metrics, OutboxHealth
+from risk.metrics import FeaturesHealth, Metrics, OutboxHealth, ShadowHealth
 from risk.migrate import migrate
 from risk.velocity import Velocity
 
@@ -100,15 +100,15 @@ def create_app(
         async with request.app.state.pool.connection() as conn:
             return await log.find(conn, attempt_id)
 
-    async def parked_events(request: Request) -> int | None:
+    async def parked_events(request: Request, table: str) -> int | None:
         async def count():
             async with request.app.state.pool.connection() as conn:
-                return await consumer.parked_count(conn)
+                return await parking.parked_count(conn, table)
 
         try:
             return await bounded(count())
         except (psycopg.Error, TimeoutError):
-            logger.warning("parked events unknown: dead_letter unavailable", exc_info=True)
+            logger.warning("parked events unknown: %s unavailable", table, exc_info=True)
             return None
 
     async def outbox_age(request: Request) -> float | None:
@@ -138,10 +138,17 @@ def create_app(
 
     @app.get("/metrics")
     async def scrape(request: Request):
-        lag, parked, age = await asyncio.gather(
-            consumer_lag(request), parked_events(request), outbox_age(request)
+        lag, parked, shadow_parked, age = await asyncio.gather(
+            consumer_lag(request),
+            parked_events(request, consumer.DEAD_LETTER),
+            parked_events(request, shadow.DEAD_LETTER),
+            outbox_age(request),
         )
-        body = metrics.exposition(FeaturesHealth(lag=lag, parked=parked), OutboxHealth(age))
+        body = metrics.exposition(
+            FeaturesHealth(lag=lag, parked=parked),
+            ShadowHealth(shadow_parked),
+            OutboxHealth(age),
+        )
         return Response(body, media_type="text/plain; version=0.0.4")
 
     @app.post("/v1/decisions")

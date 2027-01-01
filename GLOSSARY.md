@@ -249,11 +249,11 @@ What the risk service has learned about a payer, within a merchant, from payment
 _Avoid_: Payer profile, payer score, features
 
 **Decision log**:
-The risk service's permanent record of every risk decision it made: the attempt, the feature snapshot, the rule set, every rule's result, the reason codes and the decision. Asked again about a logged attempt, the service returns the logged decision.
+The risk service's permanent record of every risk decision it made: the attempt, the feature snapshot, the rule set, every rule's result, the reason codes and the decision. Asked again about a logged attempt, the service returns the logged decision. It holds each shadow decision too, apart from the risk decisions.
 _Avoid_: Audit log, decision history, score log
 
 **Replay**:
-Re-running a logged risk decision's rule set, the version named in its log entry, on its logged feature snapshot, and comparing the result with the logged decision and reason codes. A mismatch means the log row or the released rule set changed.
+Re-running a logged risk decision's or shadow decision's rule set, and its fraud model if it had one, the versions named in its log entry, on the logged feature snapshot, and comparing the result with what was logged. A mismatch means the log row, the released rule set or the released model changed.
 _Avoid_: Re-score, re-decide, backtest
 
 **Velocity window**:
@@ -263,6 +263,18 @@ _Avoid_: Rate limit, time bucket
 **Payer activity**:
 A payer's attempts and amounts, within a merchant, over the last hour, day and seven days of wall-clock time, and the time since their previous attempt. It includes the attempt being decided and is recorded in the feature snapshot. Only the fraud model reads it; the rules read the velocity window.
 _Avoid_: Velocity (when meaning the longer windows), payer history (which holds only payments that went through)
+
+**Champion**:
+The rule set the risk service decides live attempts with. Only its decisions are enforced.
+_Avoid_: Live model, production rules, incumbent
+
+**Challenger**:
+A rule set, with a fraud model or without, being tried against the champion on the same live attempts. At most one runs at a time, and making it the champion is a person's decision.
+_Avoid_: Candidate (when meaning the configured one), test model, B variant
+
+**Shadow decision**:
+The challenger's answer for an attempt that has a risk decision, reached on that decision's logged feature snapshot and logged beside it. It is never enforced, and the API and live metrics never show it.
+_Avoid_: Shadow score, dry run, simulated decision
 
 **Fraud model**:
 One released, frozen version of the trained model that scores an attempt's feature snapshot. Changing anything about it is a new version.

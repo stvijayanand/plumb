@@ -13,6 +13,7 @@ Redis was lost: it empties the inbox and reads the topic from its start, which r
 the history from the last 30 days of events."""
 
 import asyncio
+import functools
 import json
 import logging
 import threading
@@ -30,10 +31,13 @@ from confluent_kafka import (
 from psycopg_pool import AsyncConnectionPool
 from redis.asyncio import Redis
 
+from risk import parking
 from risk.config import Settings
 from risk.history import History
 
 logger = logging.getLogger("risk.consumer")
+
+DEAD_LETTER = "dead_letter"
 
 # What counts as a payment that went through, by method.
 WENT_THROUGH = {"card": "captured", "ach": "succeeded"}
@@ -142,53 +146,20 @@ class FeaturesConsumer:
                         logger.error("kafka: %s", msg.error())
                     continue
                 async with pool.connection() as conn:
-                    await self._handle(conn, history, msg)
+                    await parking.handle(
+                        conn,
+                        msg,
+                        functools.partial(apply, conn, history),
+                        table=DEAD_LETTER,
+                        max_attempts=self._max_attempts,
+                        backoff_seconds=self._backoff,
+                        logger=logger,
+                    )
                 await asyncio.to_thread(consumer.commit, message=msg, asynchronous=False)
         finally:
             consumer.close()
             await pool.close()
             await redis.aclose()
-
-    async def _handle(self, conn, history: History, msg) -> None:
-        value = msg.value() or b""
-        error: Exception | None = None
-        for attempt in range(1, self._max_attempts + 1):
-            try:
-                await apply(conn, history, value)
-                return
-            except Exception as e:  # noqa: BLE001 - anything that persists is parked
-                error = e
-                logger.warning(
-                    "event at %s/%s/%s failed (attempt %s): %r",
-                    msg.topic(),
-                    msg.partition(),
-                    msg.offset(),
-                    attempt,
-                    e,
-                )
-                if attempt < self._max_attempts:
-                    await asyncio.sleep(self._backoff * attempt)
-        await park(conn, msg.topic(), msg.partition(), msg.offset(), value, error)
-
-
-async def park(conn, topic: str, partition: int, offset: int, value: bytes, error) -> None:
-    logger.error("parking event at %s/%s/%s: %r", topic, partition, offset, error)
-    event_id = None
-    try:
-        event_id = str(json.loads(value)["event_id"])
-    except Exception:  # noqa: BLE001 - a poison event may have no readable id
-        pass
-    await conn.execute(
-        "INSERT INTO dead_letter (topic, partition, kafka_offset, event_id, value, error)"
-        " VALUES (%s, %s, %s, %s, %s, %s)",
-        (topic, partition, offset, event_id, value, repr(error)),
-    )
-
-
-async def parked_count(conn: psycopg.AsyncConnection) -> int:
-    """The events in `dead_letter` not yet redriven."""
-    cursor = await conn.execute("SELECT count(*) FROM dead_letter WHERE redriven_at IS NULL")
-    return (await cursor.fetchone())[0]
 
 
 def lag_reader(settings: Settings) -> Consumer:
@@ -244,29 +215,15 @@ async def redrive(
     applied and how many are still parked."""
     redis = Redis.from_url(settings.redis_url, socket_timeout=settings.redis_timeout_seconds)
     history = history(redis)
-    applied = still_parked = 0
     try:
         async with await psycopg.AsyncConnection.connect(
             settings.database_url, autocommit=True
         ) as conn:
-            rows = await (
-                await conn.execute(
-                    "SELECT id, value FROM dead_letter WHERE redriven_at IS NULL ORDER BY id"
-                )
-            ).fetchall()
-            for row_id, value in rows:
-                try:
-                    applied += await apply(conn, history, bytes(value))
-                except Exception as e:  # noqa: BLE001
-                    logger.error("parked event %s still fails: %r", row_id, e)
-                    await conn.execute(
-                        "UPDATE dead_letter SET error = %s WHERE id = %s", (repr(e), row_id)
-                    )
-                    still_parked += 1
-                    continue
-                await conn.execute(
-                    "UPDATE dead_letter SET redriven_at = now() WHERE id = %s", (row_id,)
-                )
+            return await parking.redrive(
+                conn,
+                lambda value: apply(conn, history, value),
+                table=DEAD_LETTER,
+                logger=logger,
+            )
     finally:
         await redis.aclose()
-    return applied, still_parked
