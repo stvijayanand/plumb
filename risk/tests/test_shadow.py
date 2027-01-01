@@ -298,6 +298,51 @@ def test_a_slow_challenger_leaves_live_decisions_and_their_latency_alone(
         release.set()
 
 
+def test_a_challenger_that_hangs_parks_its_events(
+    risk, relay, scoring, run_scorer, superuser, challenger_rules
+):
+    release, calls = threading.Event(), []
+
+    def hangs(snapshot: dict) -> RuleResult:
+        calls.append(snapshot)
+        release.wait(60)
+        return _declines_everything(snapshot)
+
+    hung = replace(
+        scoring,
+        rule_set=challenger_rules("rules-hung", [hangs]),
+        score_timeout_seconds=0.5,
+    )
+    decide(risk)
+    decide(risk)
+    relay.publish_all()
+    run_scorer(hung)
+    try:
+        eventually(lambda: parked(superuser) == 2, timeout=30)
+        assert len(calls) == 1, "a hung challenger holds one thread, not one for each event"
+        assert shadows(superuser) == []
+    finally:
+        release.set()
+    assert asyncio.run(shadow.redrive(hung)) == (2, 0)
+
+
+def test_a_scorer_started_before_its_topic_exists_picks_it_up(
+    scoring, run_scorer, superuser, kafka
+):
+    """On a fresh stack the scorer may start before the relay has created the topic."""
+    servers = {"bootstrap.servers": kafka.get_bootstrap_server()}
+    topic = f"risk.decisions-{uuid.uuid4().hex[:8]}"
+    run_scorer(replace(scoring, topic=topic))
+    time.sleep(3)  # it has subscribed to a topic that isn't there
+    admin = AdminClient(servers)
+    admin.create_topics([NewTopic(topic, 1, 1)])[topic].result(30)
+    producer = Producer(servers)
+    producer.produce(topic, value=b"{not json")
+    producer.flush(30)
+
+    eventually(lambda: parked(superuser) == 1)  # it read what arrived
+
+
 def test_one_challengers_redrive_leaves_anothers_events_parked(
     risk, relay, scoring, run_scorer, superuser, challenger_rules
 ):

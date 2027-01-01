@@ -92,6 +92,9 @@ class ShadowSettings:
     model: str | None = None
     topic: str = "risk.decisions"
     consumer_group: str = "risk-shadow"
+    # How long the challenger may take on one event before it is given up on and the event
+    # parked. Far above a healthy one: it is for a challenger that hangs, not a slow one.
+    score_timeout_seconds: float = 5.0
     event_schema_dir: Path | None = None
 
     @classmethod
@@ -105,5 +108,6 @@ class ShadowSettings:
             rule_set=env["RISK_CHALLENGER_RULE_SET"],
             model=env.get("RISK_CHALLENGER_MODEL") or None,
             consumer_group=env.get("RISK_SHADOW_CONSUMER_GROUP", "risk-shadow"),
+            score_timeout_seconds=float(env.get("RISK_SHADOW_SCORE_TIMEOUT_SECONDS", "5.0")),
             event_schema_dir=Path(d) if (d := env.get("RISK_EVENT_SCHEMA_DIR")) else None,
         )

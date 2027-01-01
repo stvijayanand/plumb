@@ -6,7 +6,8 @@ decision service, so a slow or broken challenger can't touch the auth path.
 
 ADR 0009, an aggregating consumer: at least once, deduped by UNIQUE (attempt_id, challenger),
 parked in `shadow_dead_letter` on a persistent failure. A challenger that doesn't load fails
-every event, so they are all parked under its name; `redrive`, run with that challenger
+every event, and one that hangs is given up on after a timeout, so its events are all parked
+under its name; `redrive`, run with that challenger
 configured, scores them once it is fixed."""
 
 import asyncio
@@ -16,6 +17,7 @@ import logging
 import threading
 import time
 import uuid
+from concurrent.futures import Future
 from datetime import UTC, datetime
 
 import psycopg
@@ -50,6 +52,7 @@ class EventScorer:
         self._event_schema = log.event_validator(settings.event_schema_dir)
         self._model: models.Model | None = None
         self.challenger = challenger.name(settings.rule_set, settings.model)
+        self._scoring: Future | None = None
 
     async def apply(self, conn: psycopg.AsyncConnection, value: bytes) -> bool:
         """Logs the shadow decision for one message; False if it called for none or the
@@ -60,10 +63,8 @@ class EventScorer:
         entry = await log.find(conn, attempt_id)
         if entry is None:
             raise LookupError(f"no logged decision for attempt {attempt_id}")
-        if self._settings.model and self._model is None:
-            self._model = models.load(self._settings.model)
         started = time.perf_counter()
-        outcome = challenger.decide(self._settings.rule_set, self._model, entry["snapshot"])
+        outcome = await self._decide(entry["snapshot"])
         duration_ms = (time.perf_counter() - started) * 1000
         return await log.record_shadow(
             conn,
@@ -75,6 +76,31 @@ class EventScorer:
             scored_at=datetime.now(UTC),
             duration_ms=duration_ms,
             event_schema=self._event_schema,
+        )
+
+    async def _decide(self, snapshot: dict) -> challenger.Outcome:
+        """The challenger's outcome, or TimeoutError. It runs in a thread of its own, which
+        can't be stopped, only given up on: until it returns, every further event fails at
+        once, so a hung challenger holds one thread, not one for each event."""
+        if self._scoring is not None and not self._scoring.done():
+            raise TimeoutError(f"{self.challenger} is still scoring an earlier event")
+        scoring = self._scoring = Future()
+        scoring.set_running_or_notify_cancel()  # so that giving up doesn't cancel it
+
+        def score() -> None:
+            try:
+                if self._settings.model and self._model is None:
+                    self._model = models.load(self._settings.model)
+                outcome = challenger.decide(self._settings.rule_set, self._model, snapshot)
+            except BaseException as e:  # noqa: BLE001 - handed to the waiter
+                scoring.set_exception(e)
+            else:
+                scoring.set_result(outcome)
+
+        # A daemon, so that a hung one doesn't keep the process from exiting.
+        threading.Thread(target=score, name="challenger", daemon=True).start()
+        return await asyncio.wait_for(
+            asyncio.wrap_future(scoring), self._settings.score_timeout_seconds
         )
 
 
