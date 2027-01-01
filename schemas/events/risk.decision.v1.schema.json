@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "risk.decision v1",
-  "description": "The risk service logged a decision for an attempt (topic risk.decisions, keyed by payment id). Written to the risk database's outbox; relayed in Phase 4.",
+  "description": "The risk service logged a decision for an attempt (topic risk.decisions, keyed by payment id). Written to the risk database's outbox and relayed from it. A shadow decision (role shadow) is a challenger's, never enforced.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -40,6 +40,21 @@
         }
       }
     },
-    "decided_at": { "type": "string", "format": "date-time" }
+    "decided_at": { "type": "string", "format": "date-time" },
+    "role": { "description": "Absent means live.", "enum": ["live", "shadow"] },
+    "model_version": { "type": "string" },
+    "score": { "type": "number", "minimum": 0, "maximum": 1 },
+    "top_contributions": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "required": ["feature", "log_odds"],
+        "properties": {
+          "feature": { "type": "string" },
+          "log_odds": { "type": "number" }
+        }
+      }
+    }
   }
 }

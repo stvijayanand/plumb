@@ -76,3 +76,34 @@ class RelaySettings:
             database_url=env["RISK_RELAY_DATABASE_URL"],
             kafka_bootstrap_servers=env["RISK_KAFKA_BOOTSTRAP_SERVERS"],
         )
+
+
+@dataclass(frozen=True)
+class ShadowSettings:
+    """The shadow scorer's configuration (and its redrive's). It is its own process, and
+    needs no Redis: it reads the snapshot the decision log holds."""
+
+    # The risk database, as the service's own role.
+    database_url: str
+    kafka_bootstrap_servers: str
+    # The challenger: a rule set, with a fraud model or without. The champion is
+    # RISK_RULE_SET, the decision service's.
+    rule_set: str
+    model: str | None = None
+    topic: str = "risk.decisions"
+    consumer_group: str = "risk-shadow"
+    event_schema_dir: Path | None = None
+
+    @classmethod
+    def from_env(cls) -> "ShadowSettings":
+        env = os.environ
+        if not env.get("RISK_CHALLENGER_RULE_SET"):
+            raise ValueError("RISK_CHALLENGER_RULE_SET is not set")
+        return cls(
+            database_url=env["RISK_DATABASE_URL"],
+            kafka_bootstrap_servers=env["RISK_KAFKA_BOOTSTRAP_SERVERS"],
+            rule_set=env["RISK_CHALLENGER_RULE_SET"],
+            model=env.get("RISK_CHALLENGER_MODEL") or None,
+            consumer_group=env.get("RISK_SHADOW_CONSUMER_GROUP", "risk-shadow"),
+            event_schema_dir=Path(d) if (d := env.get("RISK_EVENT_SCHEMA_DIR")) else None,
+        )

@@ -66,6 +66,17 @@ done
 [ -n "$published" ] || { echo "attempt $attempt_id's decision never reached risk.decisions"; exit 1; }
 echo "ok: the decision for attempt $attempt_id is on risk.decisions"
 
+# The shadow scorer (#174) then scores it, and the relay publishes the shadow decision too.
+shadowed=""
+for _ in $(seq 1 10); do
+  events=$(docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
+    --bootstrap-server localhost:9092 --topic risk.decisions --from-beginning --timeout-ms 5000 2>/dev/null || true)
+  if grep -F "$attempt_id" <<< "$events" | grep -qF '"role": "shadow"'; then shadowed=yes; break; fi
+  sleep 1
+done
+[ -n "$shadowed" ] || { echo "attempt $attempt_id never got a shadow decision"; exit 1; }
+echo "ok: attempt $attempt_id has a shadow decision on risk.decisions"
+
 # Card-testing burst (#149): ten attempts with one payment method inside the velocity
 # window; the payment-method rule counts them. The tenth is declined VELOCITY_EXTREME and the create answers 402 risk_declined.
 for i in $(seq 1 10); do

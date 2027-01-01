@@ -131,6 +131,7 @@ class TestBatchReplay:
 
     def test_a_consistent_log_exits_zero_and_a_tampered_row_does_not(self, risk, settings, admin):
         # The database is shared by the session: start from an empty log.
+        admin.execute("DELETE FROM shadow_decision")  # they refer to decisions
         admin.execute("DELETE FROM decision")
         ids = []
         for kwargs in ({}, CARD_GEO_MISMATCH):
