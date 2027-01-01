@@ -18,7 +18,7 @@ from risk import features
 
 DIRECTORY = Path(__file__).parent
 MANIFEST = DIRECTORY / "manifest.json"
-TOP = 3
+TOP_CONTRIBUTIONS = 3
 
 
 class UnknownModel(KeyError):
@@ -58,7 +58,7 @@ class Model:
         score = self._booster.predict(row, num_threads=1)[0]
         # The last one is the base every payment starts from, not a feature.
         shares = self._booster.predict(row, pred_contrib=True, num_threads=1)[0][:-1]
-        largest = np.argsort(-np.abs(shares), kind="stable")[:TOP]
+        largest = np.argsort(-np.abs(shares), kind="stable")[:TOP_CONTRIBUTIONS]
         return Score(
             self.version,
             float(score),

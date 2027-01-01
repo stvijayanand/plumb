@@ -9,6 +9,7 @@ releases a run's model to the risk service."""
 import argparse
 import hashlib
 import json
+import tempfile
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -84,7 +85,7 @@ def fit(table: pa.Table, seed: int = SEED) -> Fit:
 
 
 def matrix(table: pa.Table, split: str | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """A split's features, in features.NAMES order, and outcomes."""
+    """A split's features, in features.NAMES order, and whether each row was fraud."""
     if split is not None:
         table = table.filter(pc.equal(table["split"], split))
     x = np.column_stack([table[name].to_numpy() for name in features.NAMES])
@@ -172,18 +173,22 @@ def main(argv: list[str] | None = None) -> str:
         mlflow.log_params(
             {
                 **PARAMS,
-                "seed": fitted.seed,
                 "max_trees": MAX_TREES,
                 "patience": PATIENCE,
-                "trees": metadata["trees"],
-                "features": features.VERSION,
-                "data_sha256": metadata["data_sha256"],
+                **{k: metadata[k] for k in ("seed", "trees", "features", "data_sha256")},
             }
         )
         mlflow.log_metrics(metrics)
-        mlflow.log_text(fitted.text, "model.txt")
-        mlflow.log_text(json.dumps(metadata, indent=2) + "\n", "metadata.json")
-        mlflow.log_text(json.dumps(reference_scores(fitted)), "reference-scores.json")
+        with tempfile.TemporaryDirectory() as directory:
+            for name, text in {
+                "model.txt": fitted.text,
+                "metadata.json": json.dumps(metadata, indent=2) + "\n",
+                "reference-scores.json": json.dumps(reference_scores(fitted)) + "\n",
+            }.items():
+                # Bytes, not mlflow.log_text: it writes CRLF on Windows, and LightGBM can't
+                # read a model whose line endings changed.
+                (Path(directory) / name).write_bytes(text.encode())
+            mlflow.log_artifacts(directory)
     for name, value in metrics.items():
         print(f"{name:<28}{value:.4f}")
     print(f"run {run.info.run_id}")

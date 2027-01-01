@@ -6,7 +6,6 @@ import pytest
 from risk import models
 
 from fraud import export
-from test_train import run, store  # noqa: F401  the fixtures
 
 
 @pytest.fixture
@@ -18,7 +17,7 @@ def risk(tmp_path):
     return tmp_path
 
 
-def test_an_exported_run_is_a_released_model_that_scores_as_trained(run, store, risk):  # noqa: F811
+def test_an_exported_run_is_a_released_model_that_scores_as_trained(run, store, risk):
     export.main([run.info.run_id, "fraud-v9", "--store", store, "--risk", str(risk)])
 
     model = models.load("fraud-v9", risk / "src/risk/models")
@@ -31,7 +30,7 @@ def test_an_exported_run_is_a_released_model_that_scores_as_trained(run, store, 
         )
 
 
-def test_a_released_version_is_never_overwritten(run, store, risk):  # noqa: F811
+def test_a_released_version_is_never_overwritten(run, store, risk):
     args = [run.info.run_id, "fraud-v9", "--store", store, "--risk", str(risk)]
     export.main(args)
     with pytest.raises(SystemExit, match="fraud-v9 is released"):
