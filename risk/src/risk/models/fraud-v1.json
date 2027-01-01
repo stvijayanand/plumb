@@ -1,0 +1,52 @@
+{
+  "features": "features-v1",
+  "feature_names": [
+    "amount",
+    "attempts_10m",
+    "attempts_1h",
+    "attempts_24h",
+    "attempts_7d",
+    "amount_1h",
+    "amount_24h",
+    "amount_7d",
+    "seconds_since_previous_attempt",
+    "payments_known",
+    "median_payment",
+    "amount_to_median",
+    "amount_to_largest"
+  ],
+  "data_sha256": "705126bbbad1e07b84aea7eed464589f2a947a34c757ab765f1bcab0953dbc27",
+  "dataset_sha256": {
+    "fraudTest.csv": "12d553ab19440c752d2531ee1af44bb64f12cc3d3839f1649f19e81c230545f0",
+    "fraudTrain.csv": "fd7139200dbfcbed0b6742bbe05a4f1abce532c4fef20918228a651647a3e75d"
+  },
+  "seed": 173,
+  "params": {
+    "objective": "binary",
+    "metric": "average_precision",
+    "learning_rate": 0.05,
+    "num_leaves": 7,
+    "min_data_in_leaf": 200,
+    "feature_fraction": 0.8,
+    "bagging_fraction": 0.8,
+    "bagging_freq": 1,
+    "deterministic": true,
+    "force_row_wise": true,
+    "num_threads": 4,
+    "verbosity": -1
+  },
+  "trees": 991,
+  "lightgbm": "4.7.0",
+  "metrics": {
+    "validation_pr_auc": 0.831773763948013,
+    "validation_fraud_rate": 0.005275014908451067,
+    "validation_recall_at_0.5pct": 0.755059316120028,
+    "validation_recall_at_1pct": 0.8639218422889045,
+    "validation_recall_at_2pct": 0.9246336357292394,
+    "test_pr_auc": 0.7849189276688561,
+    "test_fraud_rate": 0.0035675971459222834,
+    "test_recall_at_0.5pct": 0.781029263370333,
+    "test_recall_at_1pct": 0.8683148335015136,
+    "test_recall_at_2pct": 0.9182643794147326
+  }
+}

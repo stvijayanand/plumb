@@ -10,6 +10,7 @@ Cards whose every transaction is fraud are left out. Genuine cardholders are all
 the start, so a payer first seen later is always one of these, and a model would learn that a
 new payer is a fraudster."""
 
+import csv
 import hashlib
 import shutil
 import urllib.request
@@ -78,3 +79,15 @@ def read(directory: Path) -> list[Transaction]:
         .fetchall()
     )
     return [Transaction(*row) for row in rows]
+
+
+def sample() -> list[Transaction]:
+    """130 transactions each of three payers, fraud included: small enough to commit, so the
+    tests and a model's reference scores (fraud.train) need no dataset."""
+    with Path(__file__).with_name("sparkov-sample.csv").open(newline="") as f:
+        return [
+            Transaction(
+                r["id"], r["payer"], int(r["at_ms"]), int(r["amount_cents"]), r["is_fraud"] == "1"
+            )
+            for r in csv.DictReader(f)
+        ]

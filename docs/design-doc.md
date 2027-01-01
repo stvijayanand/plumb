@@ -688,11 +688,11 @@ Nothing here blocks Phase 2's ledger and core work, except where marked. Each is
 
 ### Payer risk, model and features (Phases 3–4)
 
-- LightGBM vs XGBoost; merchant context as features.
+- ~~LightGBM vs XGBoost~~ Settled ([#169](https://github.com/stvijayanand/plumb/issues/169)): LightGBM. Merchant context as features is still open.
 - ~~The feature set, and the same feature definitions online (Redis) and offline (Parquet/DuckDB)~~ Settled ([#172](https://github.com/stvijayanand/plumb/issues/172)): `features-v1`, pure functions of the feature snapshot in the risk service's `risk.features`, used by both. The offline snapshots are rebuilt without Redis, and a test holds them equal to the ones the running service logs.
 - ~~Whether the risk service counts each attempt in Redis during the call~~ Settled (#149): it does. One Lua call marks the attempt (`NX`), counts it and returns the counts before the rules read them, so a card-testing burst is declined at its threshold; a re-ask only reads.
 - ~~Launch rule thresholds~~ Settled (#153): the five launch rules and their values are the rule set `rules-v3`, the first to run all five (`rules-v1` and `rules-v2` were the increments that added geography and velocity). The history rules read the payer's history, which the features consumer learns from captured card and succeeded ACH payments, and the snapshot holds what they read. They stay proposals until load and replay data exist, and a change is a new rule set version.
-- The model's share of the risk budget (about 20 ms); how its top three feature contributions are computed within it.
+- The model's share of the risk budget (about 20 ms). How its top three feature contributions are computed within it is settled ([#173](https://github.com/stvijayanand/plumb/issues/173)): LightGBM's own SHAP values, on trees shallow enough (7 leaves) that one payment takes a few milliseconds on a laptop. The ARM demo machine is not measured yet.
 - Fallback outcomes excluded from training and the cost curve, or treated separately.
 - **Shadow mode:** comparison window and label maturity for the go-live test; rule changes go through shadow mode too.
 - **Cost model:** parameter values and the review-rate cap.

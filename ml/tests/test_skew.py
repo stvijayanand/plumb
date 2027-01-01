@@ -2,10 +2,8 @@
 ones the running risk service logs, and so are their features."""
 
 import asyncio
-import csv
 import uuid
 from operator import attrgetter
-from pathlib import Path
 
 import pytest
 from redis.asyncio import Redis
@@ -14,21 +12,10 @@ from risk.history import History
 from risk.velocity import ACTIVITY_CAP
 
 from fraud import snapshots
-from fraud.sparkov import Transaction
+from fraud.sparkov import Transaction, sample
 
 MINUTE, DAY = 60_000, 86_400_000
 START = 1_577_836_800_000  # 2020-01-01
-
-
-def sample() -> list[Transaction]:
-    """130 transactions each of three Sparkov payers, fraud included."""
-    with Path(__file__).with_name("sparkov-sample.csv").open(newline="") as f:
-        return [
-            Transaction(
-                r["id"], r["payer"], int(r["at_ms"]), int(r["amount_cents"]), r["is_fraud"] == "1"
-            )
-            for r in csv.DictReader(f)
-        ]
 
 
 def edges() -> list[Transaction]:

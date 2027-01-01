@@ -264,6 +264,14 @@ _Avoid_: Rate limit, time bucket
 A payer's attempts and amounts, within a merchant, over the last hour, day and seven days of wall-clock time, and the time since their previous attempt. It includes the attempt being decided and is recorded in the feature snapshot. Only the fraud model reads it; the rules read the velocity window.
 _Avoid_: Velocity (when meaning the longer windows), payer history (which holds only payments that went through)
 
+**Fraud model**:
+One released, frozen version of the trained model that scores an attempt's feature snapshot. Changing anything about it is a new version.
+_Avoid_: ML model, classifier, risk model
+
+**Fraud score**:
+The fraud model's probability, 0 to 1, that an attempt is fraud. It comes with its top three contributions: the features that moved it most, each in log-odds.
+_Avoid_: Risk score, rating
+
 **Merchant risk policy**:
 The deterministic rules that move merchants between tiers and escalation levels, based on the merchant's account age, its refund, chargeback and payer ACH return rates, and events such as a covered shortfall, a written-off debt or a payout return.
 _Avoid_: Merchant scoring, merchant model, underwriting model

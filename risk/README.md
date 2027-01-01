@@ -4,6 +4,10 @@ Plumb's risk decision service ([#146](https://github.com/stvijayanand/plumb/issu
 
 The property test (`tests/test_decisions_replay_property.py`) drives the API with random sequences and checks that every logged decision replays, is the most restrictive action fired and counted its attempt once. It runs a bounded, deterministic 100 examples and fails if any rule, decision value or re-ask goes unreached; run it with `--hypothesis-show-statistics` to see the counts.
 
+## Fraud models
+
+`risk.models` holds the released fraud models ([#173](https://github.com/stvijayanand/plumb/issues/173)): `models.load("fraud-v1").score(snapshot)` gives the fraud score and its top three contributions. No decision uses a score yet. Each version is frozen like a rule set: its files are hashed in `models/manifest.json`, CI fails if they change, and a changed model doesn't load. `tests/test_models.py` holds its scores to the ones from training, on x86 and ARM. Models come from [`ml/`](../ml/README.md).
+
 ## Metrics
 
 `GET /metrics` serves Prometheus text. Each app keeps its own registry.

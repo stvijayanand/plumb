@@ -12,10 +12,10 @@ FROM python:3.13-slim
 COPY --from=ghcr.io/astral-sh/uv:0.8 /uv /usr/local/bin/uv
 # Trust any extra CA certificates in infra/docker/extra-ca (for HTTPS-inspecting
 # antivirus or proxies; see the README there). Usually there are none. Also
-# installs curl, for the Compose health check.
+# installs curl, for the Compose health check, and libgomp1, which LightGBM needs.
 COPY infra/docker/extra-ca/ /tmp/extra-ca/
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && apt-get install -y --no-install-recommends curl ca-certificates libgomp1 \
     && rm -rf /var/lib/apt/lists/* \
     && for cert in /tmp/extra-ca/*.pem /tmp/extra-ca/*.crt; do \
         [ -f "$cert" ] || continue; \
