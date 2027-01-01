@@ -486,6 +486,7 @@ source = { editable = "." }
 dependencies = [
     { name = "duckdb" },
     { name = "lightgbm" },
+    { name = "matplotlib" },
     { name = "mlflow" },
     { name = "pyarrow" },
     { name = "risk" },
@@ -504,6 +505,7 @@ dev = [
 requires-dist = [
     { name = "duckdb", specifier = ">=1.4" },
     { name = "lightgbm", specifier = ">=4.6" },
+    { name = "matplotlib", specifier = ">=3.10" },
     { name = "mlflow", specifier = ">=3" },
     { name = "pyarrow", specifier = ">=21" },
     { name = "risk", editable = "../risk" },

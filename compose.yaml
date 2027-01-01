@@ -207,7 +207,7 @@ services:
     environment:
       RISK_DATABASE_URL: postgresql://risk_app:risk_app@postgres:5432/risk
       RISK_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      RISK_CHALLENGER_RULE_SET: ${RISK_CHALLENGER_RULE_SET-rules-v3}
+      RISK_CHALLENGER_RULE_SET: ${RISK_CHALLENGER_RULE_SET-rules-v4}
       RISK_CHALLENGER_MODEL: ${RISK_CHALLENGER_MODEL-fraud-v1}
     depends_on:
       kafka:
