@@ -8,8 +8,7 @@ import pytest
 from risk import features
 
 from fraud import sparkov, training_set
-from fraud.sparkov import Transaction
-from test_skew import sample
+from fraud.sparkov import Transaction, sample
 
 
 def feature_rows(transactions) -> dict[str, str]:

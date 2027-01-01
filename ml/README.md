@@ -1,13 +1,16 @@
 # Fraud model
 
-Plumb's payer fraud model ([#169](https://github.com/stvijayanand/plumb/issues/169)). So far it builds the training set ([#172](https://github.com/stvijayanand/plumb/issues/172)).
+Plumb's payer fraud model ([#169](https://github.com/stvijayanand/plumb/issues/169)). It builds the training set ([#172](https://github.com/stvijayanand/plumb/issues/172)), trains the model and releases it to the risk service ([#173](https://github.com/stvijayanand/plumb/issues/173)).
 
 ```sh
 uv run python -m fraud.training_set   # fetches the dataset into data/, then writes data/training-set.parquet
+uv run python -m fraud.train          # trains, tracks the run in data/mlflow.db and prints its id and metrics
+uv run python -m fraud.export RUN fraud-v2   # releases that run's model to the risk service
+uv run mlflow ui --backend-store-uri sqlite:///data/mlflow.db   # browse the runs
 uv run python -m pytest               # needs Docker: the skew test runs the risk service
 ```
 
-On an HTTPS-inspecting network, set `UV_NATIVE_TLS=1`. `data/` is never committed.
+On an HTTPS-inspecting network, set `UV_NATIVE_TLS=1`. If Python dies with `no OPENSSL_Applink` on Windows, an antivirus has set `SSLKEYLOGFILE`: unset it. `data/` is never committed.
 
 ## Dataset
 
@@ -50,4 +53,24 @@ By time, never at random:
 
 Fraud is rarer in the test period (0.36%) than in training (0.50%), which the evaluation has to account for.
 
-`tests/sparkov-sample.csv` is derived from the dataset: 130 transactions each of three payers, as digests.
+`src/fraud/sparkov-sample.csv` is derived from the dataset: 130 transactions each of three payers, as digests.
+
+## Model
+
+`fraud-v1` is a LightGBM model of 991 trees with 7 leaves each. It learned from the train period, and the validation period chose its parameters and when to stop. The same data and seed give the same model, byte for byte. Its parameters, data hash and metrics are in [its metadata](../risk/src/risk/models/fraud-v1.json).
+
+| | Validation | Test | Test, ranking by amount alone |
+| --- | --- | --- | --- |
+| Precision-recall AUC | 0.832 | 0.785 | 0.124 |
+| Fraud rate (the AUC of a random ranking) | 0.0053 | 0.0036 | 0.0036 |
+| Recall, reviewing 0.5% of payments | 75.5% | 78.1% | 38.1% |
+| Recall, reviewing 1% | 86.4% | 86.8% | 46.7% |
+| Recall, reviewing 2% | 92.5% | 91.8% | 57.9% |
+
+- **The data is synthetic**, so read these as a check that the pipeline works, not as what real payments would give.
+- **The score is a probability.** In the test period the mean score is 0.0036, which is also the fraud rate. Classes are not reweighted, which would break this.
+- **Why shallow trees.** The top three contributions take nearly all of the scoring time, and their cost grows with depth. On validation, 826 trees of 31 leaves did no better (0.832) and took about four times as long. One payment takes `fraud-v1` about 1 to 4 ms at p99 on a laptop, against #169's 20 ms limit; the ARM demo machine is not measured yet.
+
+### Releasing a model
+
+`fraud.export` copies a run's model and metadata into [`risk.models`](../risk/src/risk/models), adds their fingerprint to the manifest there, and gives the risk service's tests the scores the model gave in training. A released version is never changed or exported again: a better model is the next version.

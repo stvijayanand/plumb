@@ -7,6 +7,9 @@ dependencies = [
     "risk",
     "duckdb>=1.4",
     "pyarrow>=21",
+    "mlflow>=3",
+    "scikit-learn>=1.7",
+    "lightgbm>=4.6",
 ]
 
 [dependency-groups]

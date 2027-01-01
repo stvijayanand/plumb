@@ -6,3 +6,5 @@ gradlew text eol=lf
 *.sh text eol=lf
 *.bat text eol=crlf
 *.jar binary
+# A LightGBM model holds byte offsets into itself, so its line endings can't change.
+risk/src/risk/models/*.txt text eol=lf
