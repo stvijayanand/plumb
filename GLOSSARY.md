@@ -260,6 +260,10 @@ _Avoid_: Re-score, re-decide, backtest
 The span of wall-clock time, ten minutes, over which the risk service counts a payer's attempts, the payment methods they used and the attempts made with a payment method. The counts include the attempt being decided, and are recorded in the feature snapshot with the window.
 _Avoid_: Rate limit, time bucket
 
+**Payer activity**:
+A payer's attempts and amounts, within a merchant, over the last hour, day and seven days of wall-clock time, and the time since their previous attempt. It includes the attempt being decided and is recorded in the feature snapshot. Only the fraud model reads it; the rules read the velocity window.
+_Avoid_: Velocity (when meaning the longer windows), payer history (which holds only payments that went through)
+
 **Merchant risk policy**:
 The deterministic rules that move merchants between tiers and escalation levels, based on the merchant's account age, its refund, chargeback and payer ACH return rates, and events such as a covered shortfall, a written-off debt or a payout return.
 _Avoid_: Merchant scoring, merchant model, underwriting model

@@ -172,6 +172,7 @@ def create_app(
                     "request": body,
                     "evaluated_at": now().isoformat(),
                     "velocity": counts.as_features(),
+                    "activity": counts.activity,
                     "history": history,
                 }
                 outcome = rule_sets.evaluate(settings.rule_set, snapshot)
