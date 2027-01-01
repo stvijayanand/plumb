@@ -52,6 +52,26 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run pytest
 
+  # The fraud model (Python). Its skew test runs the risk service, so it needs Docker too.
+  # It uses a small committed sample, never the full dataset.
+  ml:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ml
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: ml/uv.lock
+
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
+
   # The Compose smoke test (#148): the real auth path through the risk service.
   compose-smoke:
     needs: [build, risk]
