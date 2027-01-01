@@ -510,7 +510,7 @@ Events reach Kafka only through a transactional outbox written in the same trans
 | `payouts` | payout lifecycle events | merchant id |
 | `risk.decisions` | live and shadow decisions | payment id |
 
-Order holds per key only. Events are fat JSON with schemas in the repo and deterministic event ids. Consumers dedupe through an inbox and declare what happens on a persistent failure: **halt** for anything acting on money or payment state (reconciliation, the review queue), **park** to a dead-letter table with redrive for aggregating consumers (features, labels, analytics). Kafka keeps 30 days and is a transport; Postgres is the record. Consumers that act on a payment follow the risk outcome in `payments`, not `risk.decisions`. The risk service writes its `risk.decisions` outbox rows from Phase 3, so no decision is missing from the stream; relaying them to Kafka comes in Phase 4, with shadow mode as the first consumer, and until then the rows accumulate.
+Order holds per key only. Events are fat JSON with schemas in the repo and deterministic event ids. Consumers dedupe through an inbox and declare what happens on a persistent failure: **halt** for anything acting on money or payment state (reconciliation, the review queue), **park** to a dead-letter table with redrive for aggregating consumers (features, labels, analytics). Kafka keeps 30 days and is a transport; Postgres is the record. Consumers that act on a payment follow the risk outcome in `payments`, not `risk.decisions`. The risk service writes its `risk.decisions` outbox rows from Phase 3, so no decision is missing from the stream; since Phase 4 a relay of its own publishes them to Kafka, that backlog first ([#171](https://github.com/stvijayanand/plumb/issues/171)). Shadow mode is to be the first consumer.
 
 ## 10. Auth-path latency budget
 
@@ -694,12 +694,13 @@ Nothing here blocks Phase 2's ledger and core work, except where marked. Each is
 - Fallback outcomes excluded from training and the cost curve, or treated separately.
 - **Shadow mode:** comparison window and label maturity for the go-live test; rule changes go through shadow mode too.
 - **Cost model:** parameter values and the review-rate cap.
-- **Fraud training data:** dataset choice and license (IEEE-CIS, PaySim, ULB).
+- ~~**Fraud training data:** dataset choice (IEEE-CIS, PaySim, ULB)~~ Settled ([#169](https://github.com/stvijayanand/plumb/issues/169)): Sparkov, simulated card transactions whose fields let Plumb's own features be computed. It is synthetic, and the model card will say so. Its license is still to be confirmed at the source ([#172](https://github.com/stvijayanand/plumb/issues/172)).
 
 ### Review queue (Phase 4)
 
-- SLA length and console scope; delayed-label handling for chargebacks that arrive weeks later.
-- Once the SLA is chosen: if a halted review-queue consumer can outlast it, the review queue parks the whole key instead of halting ([ADR 0009](adr/0009-transactional-outbox-to-kafka.md)).
+- ~~SLA length and console scope~~ Settled ([#170](https://github.com/stvijayanand/plumb/issues/170)): 24 hours on the simulated clock, then auto-void (card) or cancel (ACH); a thin server-rendered console.
+- Delayed-label handling for chargebacks that arrive weeks later.
+- ~~If a halted review-queue consumer can outlast it, the review queue parks the whole key instead of halting ([ADR 0009](adr/0009-transactional-outbox-to-kafka.md))~~ Settled ([#170](https://github.com/stvijayanand/plumb/issues/170)): a halt can outlast 24 hours, so it parks the whole key.
 
 ### Reconciliation (Phase 5)
 

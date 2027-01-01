@@ -55,6 +55,17 @@ decision=$(curl -fsS "$RISK/v1/decisions/$attempt_id")
 [ "$(echo "$decision" | jq -r .decision)" = approve ] || { echo "risk service logged: $decision"; exit 1; }
 echo "ok: payment $payment_id captured; risk service logged $(echo "$decision" | jq -c '{decision, rule_set, reason_codes}') for attempt $attempt_id"
 
+# The relay (#171) publishes that decision to risk.decisions.
+published=""
+for _ in $(seq 1 10); do
+  events=$(docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
+    --bootstrap-server localhost:9092 --topic risk.decisions --from-beginning --timeout-ms 5000 2>/dev/null || true)
+  if grep -qF "$attempt_id" <<< "$events"; then published=yes; break; fi
+  sleep 1
+done
+[ -n "$published" ] || { echo "attempt $attempt_id's decision never reached risk.decisions"; exit 1; }
+echo "ok: the decision for attempt $attempt_id is on risk.decisions"
+
 # Card-testing burst (#149): ten attempts with one payment method inside the velocity
 # window; the payment-method rule counts them. The tenth is declined VELOCITY_EXTREME and the create answers 402 risk_declined.
 for i in $(seq 1 10); do

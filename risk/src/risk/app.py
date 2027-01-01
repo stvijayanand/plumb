@@ -16,10 +16,10 @@ from psycopg_pool import AsyncConnectionPool
 from redis import RedisError
 from redis.asyncio import Redis
 
-from risk import consumer, log, replay, rule_sets
+from risk import consumer, log, relay, replay, rule_sets
 from risk.config import Settings
 from risk.history import History
-from risk.metrics import FeaturesHealth, Metrics
+from risk.metrics import FeaturesHealth, Metrics, OutboxHealth
 from risk.migrate import migrate
 from risk.velocity import Velocity
 
@@ -111,6 +111,17 @@ def create_app(
             logger.warning("parked events unknown: dead_letter unavailable", exc_info=True)
             return None
 
+    async def outbox_age(request: Request) -> float | None:
+        async def age():
+            async with request.app.state.pool.connection() as conn:
+                return await relay.oldest_unpublished_age(conn)
+
+        try:
+            return await bounded(age())
+        except (psycopg.Error, TimeoutError):
+            logger.warning("outbox age unknown: outbox unavailable", exc_info=True)
+            return None
+
     async def consumer_lag(request: Request) -> dict[int, int] | None:
         if request.app.state.kafka is None:
             return None
@@ -127,9 +138,11 @@ def create_app(
 
     @app.get("/metrics")
     async def scrape(request: Request):
-        lag, parked = await asyncio.gather(consumer_lag(request), parked_events(request))
-        features = FeaturesHealth(lag=lag, parked=parked)
-        return Response(metrics.exposition(features), media_type="text/plain; version=0.0.4")
+        lag, parked, age = await asyncio.gather(
+            consumer_lag(request), parked_events(request), outbox_age(request)
+        )
+        body = metrics.exposition(FeaturesHealth(lag=lag, parked=parked), OutboxHealth(age))
+        return Response(body, media_type="text/plain; version=0.0.4")
 
     @app.post("/v1/decisions")
     async def decide(request: Request):

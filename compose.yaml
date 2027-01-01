@@ -1,5 +1,5 @@
 # Local development stack: Postgres, Kafka, the two PSP simulator instances, the
-# risk decision service, its features consumer and the payment orchestrator. Each spec adds the services it needs (Redis, ...).
+# risk decision service, its features consumer and outbox relay, and the payment orchestrator. Each spec adds the services it needs (Redis, ...).
 #
 # Roles and schema come from infra/postgres/init/01-roles.sql, which runs only
 # when the volume is empty. After changing it: docker compose down -v
@@ -166,6 +166,25 @@ services:
     environment:
       RISK_DATABASE_URL: postgresql://risk_app:risk_app@postgres:5432/risk
       RISK_REDIS_URL: redis://redis:6379
+      RISK_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    depends_on:
+      kafka:
+        condition: service_healthy
+      risk:
+        condition: service_healthy
+
+  # The risk outbox relay (#171, ADR 0009): the same image as `risk`, another command. It
+  # publishes every logged decision to `risk.decisions`, which it creates (6 partitions),
+  # as its own role. It waits for `risk` to be healthy, which has applied the migrations.
+  risk-relay:
+    build:
+      context: .
+      dockerfile: risk/Dockerfile
+    image: plumb/risk
+    command: ["risk", "relay"]
+    restart: unless-stopped
+    environment:
+      RISK_RELAY_DATABASE_URL: postgresql://risk_relay:risk_relay@postgres:5432/risk
       RISK_KAFKA_BOOTSTRAP_SERVERS: kafka:29092
     depends_on:
       kafka:

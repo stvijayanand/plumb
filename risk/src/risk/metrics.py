@@ -13,9 +13,12 @@ One registry per app, so two apps in a process (tests) don't share counts.
   yet redriven.
 - risk_features_consumer_lag{partition}: gauge of the `payments` events the consumer group has
   not committed, by partition. A parked event is committed, so it is not lag.
+- risk_outbox_oldest_unpublished_age_seconds: gauge of how long the oldest outbox row not yet
+  published has waited, 0 if none is waiting.
 
-The features consumer is another process, so its health is read at scrape time from what it
-leaves behind. A value that can't be read is left out, never reported as 0.
+The features consumer and the outbox relay are other processes, so their health is read at
+scrape time from what they leave behind. A value that can't be read is left out, never reported
+as 0.
 """
 
 from prometheus_client import CollectorRegistry, Counter, Histogram, generate_latest
@@ -73,8 +76,8 @@ class Metrics:
         for code in reason_codes:
             self.rules_fired.labels(code).inc()
 
-    def exposition(self, features: "FeaturesHealth") -> bytes:
-        return generate_latest(self.registry) + generate_latest(features)
+    def exposition(self, features: "FeaturesHealth", outbox: "OutboxHealth") -> bytes:
+        return b"".join(generate_latest(c) for c in (self.registry, features, outbox))
 
 
 class FeaturesHealth:
@@ -99,4 +102,19 @@ class FeaturesHealth:
                 "risk_features_parked_events",
                 "Events the features consumer parked in dead_letter and has not redriven",
                 value=self._parked,
+            )
+
+
+class OutboxHealth:
+    """The outbox relay's gauge for one scrape, in the shape generate_latest reads."""
+
+    def __init__(self, oldest_unpublished_age: float | None) -> None:
+        self._age = oldest_unpublished_age
+
+    def collect(self):
+        if self._age is not None:
+            yield GaugeMetricFamily(
+                "risk_outbox_oldest_unpublished_age_seconds",
+                "Age of the oldest outbox row not yet published, 0 if none",
+                value=self._age,
             )
