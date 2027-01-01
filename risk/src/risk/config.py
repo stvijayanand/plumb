@@ -49,3 +49,30 @@ class Settings:
             schema_dir=Path(env.get("RISK_SCHEMA_DIR", str(DEFAULT_SCHEMA_DIR))),
             event_schema_dir=Path(d) if (d := env.get("RISK_EVENT_SCHEMA_DIR")) else None,
         )
+
+
+@dataclass(frozen=True)
+class RelaySettings:
+    """The outbox relay's configuration. It has its own because it is its own process and
+    role, and needs neither Redis nor the decision log."""
+
+    # The risk database, as the relay's role, risk_relay.
+    database_url: str
+    kafka_bootstrap_servers: str
+    # Created if missing, before anything is published.
+    topics: tuple[str, ...] = ("risk.decisions",)
+    partitions: int = 6
+    batch_size: int = 100
+    poll_interval_seconds: float = 0.5
+    # About the longest a batch waits for Kafka before it is rolled back, to be sent again.
+    send_timeout_seconds: float = 30.0
+    purge_age_seconds: float = 7 * 24 * 3600
+    purge_batch_size: int = 1000
+
+    @classmethod
+    def from_env(cls) -> "RelaySettings":
+        env = os.environ
+        return cls(
+            database_url=env["RISK_RELAY_DATABASE_URL"],
+            kafka_bootstrap_servers=env["RISK_KAFKA_BOOTSTRAP_SERVERS"],
+        )

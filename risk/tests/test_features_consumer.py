@@ -15,7 +15,6 @@ from confluent_kafka import Producer
 from confluent_kafka.admin import AdminClient, NewTopic
 from fastapi.testclient import TestClient
 from redis.asyncio import Redis
-from testcontainers.community.kafka import KafkaContainer
 
 from risk import consumer
 from risk.app import create_app
@@ -28,12 +27,6 @@ EVENT_SCHEMA = json.loads(
 )
 PAYER = "payer-k"
 CARD = "fp-card"
-
-
-@pytest.fixture(scope="session")
-def kafka():
-    with KafkaContainer().with_kraft() as container:
-        yield container
 
 
 @pytest.fixture

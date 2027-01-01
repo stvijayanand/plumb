@@ -12,6 +12,7 @@ import jsonschema
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from testcontainers.community.kafka import KafkaContainer
 from testcontainers.community.postgres import PostgresContainer
 from testcontainers.community.redis import RedisContainer
 
@@ -32,7 +33,7 @@ def postgres():
     container = PostgresContainer(
         "postgres:18", username="postgres", password="postgres", dbname="plumb"
     )
-    container.with_volume_mapping(str(INIT_SQL), "/docker-entrypoint-initdb.d/02-risk.sql", "ro")
+    container.with_copy_into_container(INIT_SQL, "/docker-entrypoint-initdb.d/02-risk.sql")
     with container:
         yield container
 
@@ -52,6 +53,12 @@ def migrated(postgres):
 @pytest.fixture(scope="session")
 def redis():
     with RedisContainer("redis:8") as container:
+        yield container
+
+
+@pytest.fixture(scope="session")
+def kafka():
+    with KafkaContainer().with_kraft() as container:
         yield container
 
 
