@@ -249,7 +249,7 @@ What the risk service has learned about a payer, within a merchant, from payment
 _Avoid_: Payer profile, payer score, features
 
 **Decision log**:
-The risk service's permanent record of every risk decision it made: the attempt, the feature snapshot, the rule set, every rule's result, the reason codes and the decision. Asked again about a logged attempt, the service returns the logged decision.
+The risk service's permanent record of every risk decision it made: the attempt, the feature snapshot, the rule set, every rule's result, the reason codes and the decision. Asked again about a logged attempt, the service returns the logged decision. It holds each shadow decision too, apart from the risk decisions.
 _Avoid_: Audit log, decision history, score log
 
 **Replay**:

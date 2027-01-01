@@ -40,7 +40,7 @@ def _crashes(snapshot: dict) -> RuleResult:
 
 
 @pytest.fixture
-def candidate(monkeypatch):
+def challenger_rules(monkeypatch):
     """Registers a rule set that exists only for one test, to be the challenger."""
 
     def register(version: str, rules: list, config: dict | None = None) -> str:
@@ -189,11 +189,11 @@ def caught_up(settings: ShadowSettings) -> bool:
 
 
 def test_each_live_decision_gets_one_shadow_decision_on_its_own_snapshot(
-    risk, relay, scoring, run_scorer, superuser, candidate
+    risk, relay, scoring, run_scorer, superuser, challenger_rules
 ):
     live = [decide(risk), decide(risk, method="ach")]
     relay.publish_all()
-    run_scorer(replace(scoring, rule_set=candidate("rules-strict", [_declines_everything])))
+    run_scorer(replace(scoring, rule_set=challenger_rules("rules-strict", [_declines_everything])))
 
     eventually(lambda: len(shadows(superuser)) == 2)
     for body in live:
@@ -228,14 +228,14 @@ def test_a_duplicate_event_adds_none_and_shadow_events_are_not_scored(
 
 
 def test_a_shadow_decision_never_shows_in_the_api_or_the_live_metrics(
-    risk, relay, scoring, run_scorer, superuser, candidate
+    risk, relay, scoring, run_scorer, superuser, challenger_rules
 ):
     body = decide(risk)
     url = f"/v1/decisions/{body['attempt_id']}"
     entry = risk.client.get(url).json()
     before = scrape(risk)
     relay.publish_all()
-    run_scorer(replace(scoring, rule_set=candidate("rules-strict", [_declines_everything])))
+    run_scorer(replace(scoring, rule_set=challenger_rules("rules-strict", [_declines_everything])))
     eventually(lambda: shadows(superuser))
 
     assert risk.client.get(url).json() == entry
@@ -247,9 +247,9 @@ def test_a_shadow_decision_never_shows_in_the_api_or_the_live_metrics(
 
 
 def test_a_challenger_that_fails_parks_its_events_and_redrive_scores_them(
-    risk, relay, scoring, run_scorer, superuser, candidate
+    risk, relay, scoring, run_scorer, superuser, challenger_rules
 ):
-    broken = replace(scoring, rule_set=candidate("rules-next", [_crashes]))
+    broken = replace(scoring, rule_set=challenger_rules("rules-next", [_crashes]))
     first = decide(risk)
     relay.publish_all()
     stop = run_scorer(broken)
@@ -263,13 +263,58 @@ def test_a_challenger_that_fails_parks_its_events_and_redrive_scores_them(
     stop()
 
     assert asyncio.run(shadow.redrive(broken)) == (0, 2)  # the cause is still there
-    candidate("rules-next", [_declines_everything])  # fixed
+    challenger_rules("rules-next", [_declines_everything])  # fixed
     assert asyncio.run(shadow.redrive(broken)) == (2, 0)
     assert asyncio.run(shadow.redrive(broken)) == (0, 0)
     assert sorted(r["attempt_id"] for r in shadows(superuser)) == sorted(
         [first["attempt_id"], second["attempt_id"]]
     )
     assert scrape(risk)[PARKED] == 0
+
+
+def test_a_slow_challenger_leaves_live_decisions_and_their_latency_alone(
+    risk, relay, scoring, run_scorer, superuser, challenger_rules
+):
+    scoring_now, release = threading.Event(), threading.Event()
+
+    def stuck(snapshot: dict) -> RuleResult:
+        scoring_now.set()
+        release.wait(30)
+        return _declines_everything(snapshot)
+
+    decide(risk)
+    relay.publish_all()
+    run_scorer(replace(scoring, rule_set=challenger_rules("rules-slow", [stuck])))
+    assert scoring_now.wait(60)
+    try:
+        started = time.perf_counter()
+        body = decide(risk)
+        elapsed = time.perf_counter() - started
+        assert elapsed < 5, "the live decision waited for the challenger"
+        entry = risk.client.get(f"/v1/decisions/{body['attempt_id']}").json()
+        assert entry["decision"] == "approve"
+        assert shadows(superuser) == []  # the challenger is still at the first
+    finally:
+        release.set()
+
+
+def test_one_challengers_redrive_leaves_anothers_events_parked(
+    risk, relay, scoring, run_scorer, superuser, challenger_rules
+):
+    first = replace(scoring, rule_set=challenger_rules("rules-next", [_crashes]))
+    decide(risk)
+    relay.publish_all()
+    stop = run_scorer(first)
+    eventually(lambda: parked(superuser) == 1)
+    stop()
+
+    other = replace(scoring, rule_set="rules-v3")
+    assert asyncio.run(shadow.redrive(other)) == (0, 1)
+    assert shadows(superuser) == []
+
+    challenger_rules("rules-next", [_declines_everything])
+    assert asyncio.run(shadow.redrive(first)) == (1, 0)
+    assert [r["challenger"] for r in shadows(superuser)] == ["rules-next"]
 
 
 def test_a_message_that_is_not_an_event_is_parked(
@@ -318,12 +363,12 @@ def test_a_model_challenger_logs_its_score_and_top_contributions(
     ],
 )
 def test_a_score_at_or_over_a_threshold_proposes_its_band(
-    risk, relay, scoring, run_scorer, superuser, candidate, threshold_for, decision, code
+    risk, relay, scoring, run_scorer, superuser, challenger_rules, threshold_for, decision, code
 ):
     thresholds = {"step_up": 2.0, "review": 2.0, "decline": 2.0} | {threshold_for: 0.0}
     decide(risk)
     relay.publish_all()
-    version = candidate("rules-scored", [], {"score_thresholds": thresholds})
+    version = challenger_rules("rules-scored", [], {"score_thresholds": thresholds})
     run_scorer(replace(scoring, rule_set=version, model="fraud-v1"))
 
     [row] = eventually(lambda: shadows(superuser))

@@ -23,9 +23,11 @@ CREATE TABLE shadow_decision (
 
 -- The events the scorer could not apply, kept for `risk shadow-redrive`. Apart from the
 -- features consumer's `dead_letter`, whose redrive would take one of these for an event it
--- has nothing to learn from, and drop it.
+-- has nothing to learn from, and drop it. Each names the challenger that failed it: only
+-- that challenger's redrive takes it, so switching challengers loses none of its decisions.
 CREATE TABLE shadow_dead_letter (
     id           bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    challenger   text        NOT NULL,
     topic        text        NOT NULL,
     partition    integer     NOT NULL,
     kafka_offset bigint      NOT NULL,

@@ -6,7 +6,8 @@ decision service, so a slow or broken challenger can't touch the auth path.
 
 ADR 0009, an aggregating consumer: at least once, deduped by UNIQUE (attempt_id, challenger),
 parked in `shadow_dead_letter` on a persistent failure. A challenger that doesn't load fails
-every event, so they are all parked; `redrive` scores them once it is fixed."""
+every event, so they are all parked under its name; `redrive`, run with that challenger
+configured, scores them once it is fixed."""
 
 import asyncio
 import functools
@@ -40,7 +41,7 @@ def live_attempt(value: bytes) -> str | None:
     return str(uuid.UUID(payload["attempt_id"]))
 
 
-class Scorer:
+class EventScorer:
     """Scores one event at a time. The model is loaded on first use and kept, so a model
     that doesn't load fails the event, not the process."""
 
@@ -91,7 +92,7 @@ class ShadowScorer:
 
     async def _run(self, stop: threading.Event) -> None:
         s = self._settings
-        scorer = Scorer(s)
+        scorer = EventScorer(s)
         consumer = Consumer(
             {
                 "bootstrap.servers": s.kafka_bootstrap_servers,
@@ -119,6 +120,7 @@ class ShadowScorer:
                     msg,
                     functools.partial(scorer.apply, conn),
                     table=DEAD_LETTER,
+                    labels={"challenger": scorer.challenger},
                     max_attempts=self._max_attempts,
                     backoff_seconds=self._backoff,
                     logger=logger,
@@ -137,10 +139,24 @@ async def _connect(settings: ShadowSettings) -> psycopg.AsyncConnection:
 
 
 async def redrive(settings: ShadowSettings) -> tuple[int, int]:
-    """Scores every parked event again, with the challenger configured now. Returns how many
-    it logged a shadow decision for and how many are still parked."""
-    scorer = Scorer(settings)
+    """Scores again every event the configured challenger parked. Returns how many it logged a
+    shadow decision for and how many events are still parked, any challenger's."""
+    scorer = EventScorer(settings)
     async with await _connect(settings) as conn:
-        return await parking.redrive(
-            conn, functools.partial(scorer.apply, conn), table=DEAD_LETTER, logger=logger
+        applied, still_parked = await parking.redrive(
+            conn,
+            functools.partial(scorer.apply, conn),
+            table=DEAD_LETTER,
+            labels={"challenger": scorer.challenger},
+            logger=logger,
         )
+        others = await (
+            await conn.execute(
+                f"SELECT challenger, count(*) FROM {DEAD_LETTER}"
+                " WHERE redriven_at IS NULL AND challenger <> %s GROUP BY challenger",
+                (scorer.challenger,),
+            )
+        ).fetchall()
+    for name, events in others:
+        logger.warning("%s event(s) parked by %s: redrive with it configured", events, name)
+    return applied, still_parked

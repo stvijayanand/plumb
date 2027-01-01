@@ -13,6 +13,7 @@ Redis was lost: it empties the inbox and reads the topic from its start, which r
 the history from the last 30 days of events."""
 
 import asyncio
+import functools
 import json
 import logging
 import threading
@@ -145,23 +146,20 @@ class FeaturesConsumer:
                         logger.error("kafka: %s", msg.error())
                     continue
                 async with pool.connection() as conn:
-                    await self._handle(conn, history, msg)
+                    await parking.handle(
+                        conn,
+                        msg,
+                        functools.partial(apply, conn, history),
+                        table=DEAD_LETTER,
+                        max_attempts=self._max_attempts,
+                        backoff_seconds=self._backoff,
+                        logger=logger,
+                    )
                 await asyncio.to_thread(consumer.commit, message=msg, asynchronous=False)
         finally:
             consumer.close()
             await pool.close()
             await redis.aclose()
-
-    async def _handle(self, conn, history: History, msg) -> None:
-        await parking.handle(
-            conn,
-            msg,
-            lambda value: apply(conn, history, value),
-            table=DEAD_LETTER,
-            max_attempts=self._max_attempts,
-            backoff_seconds=self._backoff,
-            logger=logger,
-        )
 
 
 def lag_reader(settings: Settings) -> Consumer:

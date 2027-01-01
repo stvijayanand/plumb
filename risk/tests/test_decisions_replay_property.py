@@ -168,7 +168,7 @@ class Shadow:
 
     def __init__(self, cfg):
         self.loop = asyncio.new_event_loop()
-        self.scorer = shadow.Scorer(
+        self.scorer = shadow.EventScorer(
             ShadowSettings(cfg.database_url, "unused", rule_set="rules-v3", model="fraud-v1")
         )
         self.conn = self.loop.run_until_complete(

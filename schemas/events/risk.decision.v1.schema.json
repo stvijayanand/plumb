@@ -49,6 +49,7 @@
       "maxItems": 3,
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": ["feature", "log_odds"],
         "properties": {
           "feature": { "type": "string" },

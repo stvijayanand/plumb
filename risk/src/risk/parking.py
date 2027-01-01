@@ -19,11 +19,13 @@ async def handle(
     apply: Apply,
     *,
     table: str,
+    labels: dict[str, str] | None = None,
     max_attempts: int,
     backoff_seconds: float,
     logger: logging.Logger,
 ) -> None:
-    """Applies a Kafka message, trying `max_attempts` times before parking it."""
+    """Applies a Kafka message, trying `max_attempts` times before parking it. `labels` are
+    further columns of the parked row; their names are constants of ours too."""
     value = msg.value() or b""
     error: Exception | None = None
     for attempt in range(1, max_attempts + 1):
@@ -48,10 +50,17 @@ async def handle(
         event_id = str(json.loads(value)["event_id"])
     except Exception:  # noqa: BLE001 - a poison event may have no readable id
         pass
+    row = (labels or {}) | {
+        "topic": msg.topic(),
+        "partition": msg.partition(),
+        "kafka_offset": msg.offset(),
+        "event_id": event_id,
+        "value": value,
+        "error": repr(error),
+    }
     await conn.execute(
-        f"INSERT INTO {table} (topic, partition, kafka_offset, event_id, value, error)"
-        " VALUES (%s, %s, %s, %s, %s, %s)",
-        (msg.topic(), msg.partition(), msg.offset(), event_id, value, repr(error)),
+        f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join(['%s'] * len(row))})",
+        list(row.values()),
     )
 
 
@@ -62,14 +71,24 @@ async def parked_count(conn: psycopg.AsyncConnection, table: str) -> int:
 
 
 async def redrive(
-    conn: psycopg.AsyncConnection, apply: Apply, *, table: str, logger: logging.Logger
+    conn: psycopg.AsyncConnection,
+    apply: Apply,
+    *,
+    table: str,
+    labels: dict[str, str] | None = None,
+    logger: logging.Logger,
 ) -> tuple[int, int]:
     """Applies every parked event again, oldest first, through the same path as the consumer,
-    so a second redrive changes nothing. Returns how many it applied and how many are still
-    parked."""
-    applied = still_parked = 0
+    so a second redrive changes nothing. With `labels`, only the events parked under them are
+    tried. Returns how many it applied and how many are still parked, tried or not."""
+    applied = 0
+    labels = labels or {}
+    where = "".join(f" AND {column} = %s" for column in labels)
     rows = await (
-        await conn.execute(f"SELECT id, value FROM {table} WHERE redriven_at IS NULL ORDER BY id")
+        await conn.execute(
+            f"SELECT id, value FROM {table} WHERE redriven_at IS NULL{where} ORDER BY id",
+            list(labels.values()),
+        )
     ).fetchall()
     for row_id, value in rows:
         try:
@@ -77,7 +96,6 @@ async def redrive(
         except Exception as e:  # noqa: BLE001
             logger.error("parked event %s still fails: %r", row_id, e)
             await conn.execute(f"UPDATE {table} SET error = %s WHERE id = %s", (repr(e), row_id))
-            still_parked += 1
             continue
         await conn.execute(f"UPDATE {table} SET redriven_at = now() WHERE id = %s", (row_id,))
-    return applied, still_parked
+    return applied, await parked_count(conn, table)
