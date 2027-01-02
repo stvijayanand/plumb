@@ -14,6 +14,7 @@ dataset did), and it fills the histories from before the period the same way."""
 import argparse
 import asyncio
 import contextlib
+import ctypes
 import itertools
 import os
 import subprocess
@@ -35,7 +36,7 @@ from risk.app import create_app
 from risk.config import Settings
 from risk.history import SAMPLE_SIZE, History
 from risk.migrate import migrate
-from risk.velocity import ACTIVITY_WINDOWS, Velocity
+from risk.velocity import ACTIVITY_WINDOWS, WINDOW_SECONDS, Velocity
 from testcontainers.community.kafka import KafkaContainer
 from testcontainers.community.postgres import PostgresContainer
 from testcontainers.community.redis import RedisContainer
@@ -197,12 +198,20 @@ async def _decide(
 
     done = 0
     started = time.monotonic()
+    last = time.time()  # wall clock: it runs on while the machine sleeps
 
     async def lane(client: httpx.AsyncClient, own: list[Transaction]) -> None:
-        nonlocal done
+        nonlocal done, last
         for t in own:
             clock.set(snapshots.at(t))  # this task's own clock
             reply = await client.post("/v1/decisions", json=snapshots.request(t))
+            # Redis expires the velocity counts in real time. A pause longer than their window
+            # would lose them, and later decisions would be quietly wrong.
+            if time.time() - last > WINDOW_SECONDS:
+                raise RuntimeError(
+                    "the run was paused, by the machine sleeping perhaps: start again"
+                )
+            last = time.time()
             reply.raise_for_status()
             await learn(t)
             done += 1
@@ -262,6 +271,21 @@ def _read(database_url: str, held_out: list[Transaction]) -> list[Decided]:
     return [Decided(labels[a].id, *rest, labels[a].is_fraud) for a, *rest in rows]
 
 
+@contextlib.contextmanager
+def _kept_awake() -> Iterator[None]:
+    """Asks Windows not to sleep while the block runs. Closing the lid still does, and on
+    battery Windows may too. Elsewhere it does nothing."""
+    if sys.platform != "win32":
+        yield
+        return
+    continuous, system_required = 0x80000000, 0x00000001
+    ctypes.windll.kernel32.SetThreadExecutionState(continuous | system_required)
+    try:
+        yield
+    finally:
+        ctypes.windll.kernel32.SetThreadExecutionState(continuous)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--raw", type=Path, default=DATA / "raw", help="the dataset's CSV files")
@@ -269,7 +293,8 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     sparkov.fetch(args.raw)
-    decided = run(sparkov.read(args.raw))
+    with _kept_awake():
+        decided = run(sparkov.read(args.raw))
     save(decided, args.out)
     print(f"replayed {len(decided):,} payments, saved to {args.out}")
     shadow_report.main(["--decisions", str(args.out)])
