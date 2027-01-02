@@ -1,11 +1,12 @@
 # Fraud model
 
-Plumb's payer fraud model ([#169](https://github.com/stvijayanand/plumb/issues/169)). It builds the training set ([#172](https://github.com/stvijayanand/plumb/issues/172)), trains the model and releases it to the risk service ([#173](https://github.com/stvijayanand/plumb/issues/173)).
+Plumb's payer fraud model ([#169](https://github.com/stvijayanand/plumb/issues/169)). It builds the training set ([#172](https://github.com/stvijayanand/plumb/issues/172)), trains the model and releases it to the risk service ([#173](https://github.com/stvijayanand/plumb/issues/173)), and chooses its score thresholds from a cost curve ([#175](https://github.com/stvijayanand/plumb/issues/175)).
 
 ```sh
 uv run python -m fraud.training_set   # fetches the dataset into data/, then writes data/training-set.parquet
 uv run python -m fraud.train          # trains, tracks the run in data/mlflow.db and prints its id and metrics
 uv run python -m fraud.export RUN fraud-v2   # releases that run's model to the risk service
+uv run python -m fraud.cost_curve     # chooses the score thresholds and writes docs/cost-curve.md
 uv run mlflow ui --backend-store-uri sqlite:///data/mlflow.db   # browse the runs
 uv run python -m pytest               # needs Docker: the skew test runs the risk service
 ```
@@ -70,6 +71,10 @@ Fraud is rarer in the test period (0.36%) than in training (0.50%), which the ev
 - **The data is synthetic**, so read these as a check that the pipeline works, not as what real payments would give.
 - **The score is a probability.** In the test period the mean score is 0.0036, which is also the fraud rate. Classes are not reweighted, which would break this.
 - **Why shallow trees.** The top three contributions take nearly all of the scoring time, and their cost grows with depth. On validation, 826 trees of 31 leaves did no better (0.832) and took about four times as long. One payment takes `fraud-v1` about 1 to 4 ms at p99 on a laptop, against #169's 20 ms limit; the ARM demo machine is not measured yet.
+
+### Score thresholds
+
+`fraud.cost_curve` costs each decision with the parameters in [`cost-v1.json`](src/fraud/cost-v1.json), chooses the step-up, review and decline thresholds on the validation period and publishes [the result](../docs/cost-curve.md). Rule set `rules-v4` holds the thresholds, and a test holds it to the published ones. It also raises the amount anomaly from 5 to 10 times the payer's median, without which the rules alone review more than the 2% cap. A released rule set never changes, so other thresholds are a new rule set version, and other parameter values a new parameter file.
 
 ### Releasing a model
 

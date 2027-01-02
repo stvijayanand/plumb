@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from risk import rules
-from risk.rule_sets import rules_v1, rules_v2, rules_v3
+from risk.rule_sets import rules_v1, rules_v2, rules_v3, rules_v4
 
 MANIFEST = Path(__file__).with_name("manifest.json")
 
@@ -30,9 +30,10 @@ REGISTRY: dict[str, RuleSet] = {
     "rules-v1": RuleSet("rules-v1", rules_v1.RULES, rules_v1.CONFIG),
     "rules-v2": RuleSet("rules-v2", rules_v2.RULES, rules_v2.CONFIG),
     "rules-v3": RuleSet("rules-v3", rules_v3.RULES, rules_v3.CONFIG),
+    "rules-v4": RuleSet("rules-v4", rules_v4.RULES, rules_v4.CONFIG),
 }
 
-RELEASED = ("rules-v1", "rules-v2", "rules-v3")
+RELEASED = ("rules-v1", "rules-v2", "rules-v3", "rules-v4")
 
 
 class UnknownRuleSet(KeyError):

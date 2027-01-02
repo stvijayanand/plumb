@@ -1,0 +1,9 @@
+{
+  "version": "cost-v1",
+  "chargeback_fee_cents": 1500,
+  "lost_margin_rate": 0.10,
+  "review_cents": 400,
+  "step_up_genuine_loss_rate": 0.05,
+  "step_up_fraud_stop_rate": 0.90,
+  "review_rate_cap": 0.02
+}

@@ -666,6 +666,8 @@ The headline risk result is a **cost curve**, not an accuracy score: expected co
 
 $$\text{Cost}(t) = \sum_{\text{missed fraud}} (\text{amount} + \text{chargeback fee}) + \sum_{\text{false declines}} \text{lost margin} + N_{\text{review}}(t) \times c_{\text{review}}$$
 
+A step-up adds two terms: the fraud it fails to stop, costed as missed fraud, and the genuine payers it loses, costed as lost margin. The parameters, the chart and the chosen thresholds are in [cost-curve.md](cost-curve.md).
+
 ### Build plan
 
 26 weeks at roughly 10–12 hours a week. A phase starts only when the previous gate is met.
@@ -695,7 +697,7 @@ Nothing here blocks Phase 2's ledger and core work, except where marked. Each is
 - The model's share of the risk budget (about 20 ms). How its top three feature contributions are computed within it is settled ([#173](https://github.com/stvijayanand/plumb/issues/173)): LightGBM's own SHAP values, on trees shallow enough (7 leaves) that one payment takes a few milliseconds on a laptop. The ARM demo machine is not measured yet.
 - Fallback outcomes excluded from training and the cost curve, or treated separately.
 - **Shadow mode:** comparison window and label maturity for the go-live test; rule changes go through shadow mode too.
-- **Cost model:** parameter values and the review-rate cap.
+- ~~**Cost model:** parameter values and the review-rate cap.~~ Settled ([#169](https://github.com/stvijayanand/plumb/issues/169), [#175](https://github.com/stvijayanand/plumb/issues/175)): the parameters are in `ml/src/fraud/cost-v1.json`, and the cap is 2% of payments, rules' reviews included. [The cost curve](cost-curve.md) chose the thresholds of `rules-v4`, which also raises the amount anomaly from 5 to 10 times the payer's median: at 5 the rules alone review more than the cap. It is a challenger, and goes through shadow mode like the score.
 - ~~**Fraud training data:** dataset choice (IEEE-CIS, PaySim, ULB)~~ Settled ([#169](https://github.com/stvijayanand/plumb/issues/169)): Sparkov, simulated card transactions whose fields let Plumb's own features be computed. It is synthetic, and the model card will say so. Its source page licenses it as CC0. How it becomes Plumb payments, and what is left out of it, is in [`ml/README.md`](../ml/README.md).
 
 ### Review queue (Phase 4)

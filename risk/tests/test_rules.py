@@ -3,7 +3,7 @@ their interface. Fake rule lists stand in for the multi-rule cases."""
 
 import pytest
 
-from risk import rule_sets, rules
+from risk import challenger, models, rule_sets, rules
 from risk.rules import FIRED, NOT_EVALUATED, NOT_FIRED, RuleResult
 
 
@@ -138,3 +138,48 @@ def test_review_outranks_step_up_when_both_new_rules_fire():
 
     assert result.decision == "review"
     assert result.reason_codes == ["NEW_PAYMENT_METHOD_LARGE_AMOUNT", "AMOUNT_ANOMALY"]
+
+
+@pytest.mark.parametrize(
+    ("amount_cents", "v3", "v4"),
+    [
+        (5_000, "approve", "approve"),  # 5 times the median
+        (6_000, "review", "approve"),
+        (10_000, "review", "approve"),  # 10 times
+        (10_001, "review", "review"),
+    ],
+)
+def test_rules_v4_reviews_an_amount_over_ten_times_the_median(amount_cents, v3, v4):
+    snapshot = {
+        "request": {"method": "ach", "amount_cents": amount_cents},
+        "velocity": velocity()["velocity"],
+        "history": {"payment_method_paid_before": True, "payer_amounts_cents": [1_000] * 3},
+    }
+
+    assert rule_sets.evaluate("rules-v3", snapshot).decision == v3
+    assert rule_sets.evaluate("rules-v4", snapshot).decision == v4
+
+
+@pytest.mark.parametrize(
+    ("score", "decision", "codes"),
+    [
+        (0.0039, "approve", []),
+        (0.004, "step_up", ["MODEL_SCORE_STEP_UP"]),
+        (0.1, "review", ["MODEL_SCORE_REVIEW"]),
+        (0.97, "decline", ["MODEL_SCORE_DECLINE"]),
+    ],
+)
+def test_rules_v4_score_thresholds(score, decision, codes):
+    class Scores:
+        def score(self, snapshot):
+            return models.Score("made-up", score, ())
+
+    snapshot = {
+        "request": {"method": "ach", "amount_cents": 1_000},
+        "velocity": velocity()["velocity"],
+        "history": {"payment_method_paid_before": True, "payer_amounts_cents": []},
+    }
+
+    outcome = challenger.decide("rules-v4", Scores(), snapshot)
+
+    assert (outcome.decision, outcome.reason_codes) == (decision, codes)

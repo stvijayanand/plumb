@@ -52,10 +52,14 @@ class Model:
         self.metadata = metadata
         self._booster = lgb.Booster(model_str=text)
 
+    def predict(self, rows: np.ndarray) -> np.ndarray:
+        """The score alone, of each row of features in features.NAMES order."""
+        # One thread: live scoring is one row, where starting more costs more than it saves.
+        return self._booster.predict(rows, num_threads=1)
+
     def score(self, snapshot: dict) -> Score:
         row = np.array([list(features.features(snapshot).values())])
-        # One thread: for a single row, starting more costs more than it saves.
-        score = self._booster.predict(row, num_threads=1)[0]
+        score = self.predict(row)[0]
         # The last one is the base every payment starts from, not a feature.
         shares = self._booster.predict(row, pred_contrib=True, num_threads=1)[0][:-1]
         largest = np.argsort(-np.abs(shares), kind="stable")[:TOP_CONTRIBUTIONS]
