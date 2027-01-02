@@ -40,9 +40,9 @@ training and scoring both call.
 | Feature | What it is |
 | --- | --- |
 | `amount` | the attempt's amount |
-| `attempts_10m`, `attempts_1h`, `attempts_24h`, `attempts_7d` | the payer's attempts in each window, this one included |
+| `attempts_10m`, `attempts_1h`, `attempts_24h`, `attempts_7d` | the payer's attempts in each window, this one included; counting stops at 200 |
 | `amount_1h`, `amount_24h`, `amount_7d` | what those attempts add up to |
-| `seconds_since_previous_attempt` | time since the payer's last attempt |
+| `seconds_since_previous_attempt` | time since the payer's last attempt; unknown if that was over 7 days ago |
 | `payments_known` | how many of the payer's payments went through (up to the last 50) |
 | `median_payment` | their median |
 | `amount_to_median`, `amount_to_largest` | this amount against the median and the largest |
@@ -85,7 +85,7 @@ the champion (`rules-v3`) on the held-out period run through the service, and th
 - **Synthetic fraud follows the simulator's rules.** A model learns those rules, and looks better
   than it would on people trying not to be caught.
 - **Cards that are only ever fraud are left out**: 91 cards, 904 transactions, 9.4% of the dataset's
-  fraud. Every genuine cardholder is there from the start, so keeping them would teach that a new
+  fraud. Every genuine payer is there from the start, so keeping them would teach that a new
   payer is a fraudster. No figure here says how well the model catches fraud on a new card.
 - **Rule-decline selection bias.** In Plumb, a payment the rules decline never goes through, so it
   gets no label. This training data has no such gap, because nothing decided it, but any model

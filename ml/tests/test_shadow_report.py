@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from fraud import cost, shadow_report
-from fraud.replay_harness import Decided
+from fraud.decided import Decided
 
 START = datetime(2020, 7, 1, tzinfo=UTC)
 

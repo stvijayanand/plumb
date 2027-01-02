@@ -19,8 +19,8 @@ import numpy as np
 
 from fraud import cost
 from fraud.cost_curve import BOTH, CHAMPION, DOCS, MODEL, RULES, SENSITIVITY
+from fraud.decided import Decided, load
 from fraud.markdown import count, table, usd
-from fraud.replay_harness import Decided, load
 from fraud.training_set import DATA
 
 NAME = "shadow-vs-live-phase4"
@@ -69,17 +69,14 @@ def summarise(decided: Sequence[Decided], p: cost.Parameters) -> dict:
                     "payments": int(cell.sum()),
                     "mature": int(compared.sum()),
                     "fraud": int(fraud[compared].sum()),
-                    **{f"{side}_cents": float(each_cost[side][compared].sum()) for side in SIDES},
+                    **_cents(each_cost, compared),
                 }
             )
 
     def costs_under(varied: cost.Parameters) -> dict:
-        return {
-            f"{side}_cents": float(
-                cost.costs(varied, codes[side][mature], amount[mature], fraud[mature]).sum()
-            )
-            for side in SIDES
-        }
+        return _cents(
+            {side: cost.costs(varied, codes[side], amount, fraud) for side in SIDES}, mature
+        )
 
     go_live = {
         "cheaper": reports["challenger"]["cost_cents"] < reports["champion"]["cost_cents"],
@@ -114,6 +111,11 @@ def summarise(decided: Sequence[Decided], p: cost.Parameters) -> dict:
             for value in values
         ],
     }
+
+
+def _cents(each_cost: dict, which: np.ndarray) -> dict:
+    """What each side's decisions on those payments cost."""
+    return {f"{side}_cents": float(each_cost[side][which].sum()) for side in SIDES}
 
 
 def publish(results: dict, directory: Path = DOCS) -> None:
@@ -273,8 +275,9 @@ The test is [#169](https://github.com/stvijayanand/plumb/issues/169)'s.
 - **{count(payments["mature"])} with mature labels**, {count(payments["mature_fraud"])} of them
   fraud. A label is taken to arrive {LABEL_MATURITY.days} days after the decision, and the
   comparison is made when the period ends, so it covers payments up to
-  {period["mature_to"][:10]}. Costs, review rate and the go-live test use these only. The
-  later payments count towards the disagreements, the latency and the second review rate.
+  {period["mature_to"][:10]}. Costs and the first review rate use these only, and so do
+  the go-live test's cost and review parts. Later payments count towards the disagreements, the
+  second review rate and the scoring latency, the test's third part.
 
 ## Cost on mature labels
 
@@ -296,10 +299,10 @@ They decided {count(differ)} of {count(payments["all"])} payments differently
 {_latency(latency)}
 
 The shadow scorer's own measure of the challenger's rules, score and contributions, over every
-payment, without the database. Measured on {results["machine"]}, which was also running the
-decision service, Postgres, Redis, Kafka and the load itself. It is not the ARM demo machine,
-and it is not the latency of a live decision with a model
-([#176](https://github.com/stvijayanand/plumb/issues/176)).
+payment, without the database. One scorer ran, as in the Compose stack. Measured on
+{results["machine"]}, which was also running the decision service, Postgres, Redis,
+Kafka and the load itself. It is not the ARM demo machine, and it is not the latency of a live
+decision with a model ([#176](https://github.com/stvijayanand/plumb/issues/176)).
 
 ## Sensitivity
 

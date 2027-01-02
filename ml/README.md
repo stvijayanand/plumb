@@ -79,7 +79,7 @@ Fraud is rarer in the test period (0.36%) than in training (0.50%), which the ev
 
 ### Shadow vs live
 
-`fraud.replay_harness` runs the test period through the running risk service, its outbox relay and its shadow scorer, on the dataset's clock, against Postgres, Redis and Kafka of its own. Champion and challenger decide every payment; labels count 60 days after the decision. It writes [the report](../docs/shadow-vs-live-phase4.md) and keeps the decisions in `data/replay.parquet`, from which `uv run python -m fraud.shadow_report` writes the report again. `--scorers` adds shadow scorer processes: a shorter run, on a busier machine, so slower scoring.
+`fraud.replay_harness` runs the test period through the running risk service, its outbox relay and its shadow scorer, on the dataset's clock, against Postgres, Redis and Kafka of its own. Champion and challenger decide every payment; labels count 60 days after the decision. It writes [the report](../docs/shadow-vs-live-phase4.md) and keeps the decisions in `data/replay.parquet`, from which `uv run python -m fraud.shadow_report` writes the report again.
 
 ### Releasing a model
 

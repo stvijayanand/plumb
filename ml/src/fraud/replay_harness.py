@@ -22,15 +22,13 @@ import tempfile
 import time
 from collections.abc import Iterator, Sequence
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime
 from operator import attrgetter
 from pathlib import Path
 
 import httpx
 import psycopg
-import pyarrow as pa
-import pyarrow.parquet as pq
 from confluent_kafka.admin import AdminClient, NewTopic
 from redis.asyncio import Redis
 from risk.app import create_app
@@ -42,8 +40,9 @@ from testcontainers.community.kafka import KafkaContainer
 from testcontainers.community.postgres import PostgresContainer
 from testcontainers.community.redis import RedisContainer
 
-from fraud import snapshots, sparkov
+from fraud import shadow_report, snapshots, sparkov
 from fraud.cost_curve import CHAMPION, MODEL, RULES
+from fraud.decided import Decided, save
 from fraud.sparkov import Transaction
 from fraud.training_set import DATA, SPLITS
 
@@ -63,35 +62,20 @@ PROGRESS_EVERY = 10_000
 STALL_SECONDS = 300
 
 
-@dataclass(frozen=True)
-class Decided:
-    """One held-out payment: what the log holds for it, and its label."""
-
-    transaction_id: str
-    decided_at: datetime
-    amount_cents: int
-    champion: str
-    challenger: str
-    score: float
-    scoring_ms: float  # what the challenger took, as the shadow scorer measured it
-    is_fraud: bool
-
-
 def run(
     transactions: Sequence[Transaction],
     start_ms: int = HELD_OUT_FROM_MS,
     lanes: int = 8,
-    scorers: int = 1,
 ) -> list[Decided]:
     """Replays every transaction from `start_ms` on. The earlier ones only fill the payers'
     histories. Payers share no state, so `lanes` of them are decided at once, each payer's
-    transactions in time order. `scorers` shadow scorers share the topic's partitions."""
+    transactions in time order."""
     ordered = sorted(transactions, key=attrgetter("at_ms", "id"))
     earlier = [t for t in ordered if t.at_ms < start_ms]
     held_out = [t for t in ordered if t.at_ms >= start_ms]
     factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     with _stack() as stack, asyncio.Runner(loop_factory=factory) as runner:
-        with stack.processes(scorers) as check:
+        with stack.processes() as check:
             runner.run(_decide(stack.settings, earlier, held_out, start_ms, lanes))
             _await_shadow_decisions(stack.settings.database_url, len(held_out), check)
         return _read(stack.settings.database_url, held_out)
@@ -106,8 +90,8 @@ class _Stack:
     logs: Path
 
     @contextlib.contextmanager
-    def processes(self, scorers: int) -> Iterator:
-        """The relay and the shadow scorers, until the block ends. Yields a check that all
+    def processes(self) -> Iterator:
+        """The relay and the shadow scorer, until the block ends. Yields a check that both
         are still running."""
         env = os.environ | {
             "RISK_DATABASE_URL": self.settings.database_url,
@@ -116,28 +100,26 @@ class _Stack:
             "RISK_CHALLENGER_RULE_SET": RULES,
             "RISK_CHALLENGER_MODEL": MODEL,
         }
-        started: dict[str, tuple[str, subprocess.Popen]] = {}
+        started: dict[str, subprocess.Popen] = {}
 
         def check() -> None:
-            for name, (command, process) in started.items():
+            for command, process in started.items():
                 if process.poll() is not None:
-                    log = (self.logs / f"{name}.log").read_text(errors="replace")
+                    log = (self.logs / f"{command}.log").read_text(errors="replace")
                     raise RuntimeError(f"risk {command} stopped:\n{log[-4000:]}")
 
         try:
-            for number, command in enumerate(["relay"] + ["shadow"] * scorers):
-                name = f"{command}-{number}"
-                with (self.logs / f"{name}.log").open("wb") as log:
-                    process = subprocess.Popen(
+            for command in ("relay", "shadow"):
+                with (self.logs / f"{command}.log").open("wb") as log:
+                    started[command] = subprocess.Popen(
                         [sys.executable, "-c", RISK_COMMAND, command],
                         env=env,
                         stdout=log,
                         stderr=subprocess.STDOUT,
                     )
-                started[name] = (command, process)
             yield check
         finally:
-            for _, process in started.values():
+            for process in started.values():
                 process.terminate()
                 process.wait(timeout=30)
 
@@ -255,15 +237,15 @@ def _await_shadow_decisions(database_url: str, expected: int, check) -> None:
             if parked:
                 (error,) = conn.execute("SELECT error FROM shadow_dead_letter LIMIT 1").fetchone()
                 raise RuntimeError(f"the shadow scorer parked {parked} event(s): {error}")
-            (now,) = conn.execute("SELECT count(*) FROM shadow_decision").fetchone()
-            if now == expected:
+            (scored,) = conn.execute("SELECT count(*) FROM shadow_decision").fetchone()
+            if scored == expected:
                 return
-            if now != logged:
-                logged, changed = now, time.monotonic()
+            if scored != logged:
+                logged, changed = scored, time.monotonic()
             elif time.monotonic() - changed > STALL_SECONDS:
-                raise RuntimeError(f"the shadow scorer stopped at {now} of {expected}")
+                raise RuntimeError(f"the shadow scorer stopped at {scored} of {expected}")
             if time.monotonic() - said > 60:
-                print(f"shadow scored {now:,} of {expected:,}", flush=True)
+                print(f"shadow scored {scored:,} of {expected:,}", flush=True)
                 said = time.monotonic()
             time.sleep(1)
 
@@ -280,30 +262,16 @@ def _read(database_url: str, held_out: list[Transaction]) -> list[Decided]:
     return [Decided(labels[a].id, *rest, labels[a].is_fraud) for a, *rest in rows]
 
 
-def save(decided: list[Decided], path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(pa.Table.from_pylist([asdict(d) for d in decided]), path)
-
-
-def load(path: Path) -> list[Decided]:
-    return [Decided(**row) for row in pq.read_table(path).to_pylist()]
-
-
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--raw", type=Path, default=DATA / "raw", help="the dataset's CSV files")
     parser.add_argument("--out", type=Path, default=DATA / "replay.parquet", help="the decisions")
-    parser.add_argument("--lanes", type=int, default=8)
-    parser.add_argument("--scorers", type=int, default=1, help="shadow scorer processes")
     args = parser.parse_args(argv)
 
     sparkov.fetch(args.raw)
-    decided = run(sparkov.read(args.raw), lanes=args.lanes, scorers=args.scorers)
+    decided = run(sparkov.read(args.raw))
     save(decided, args.out)
     print(f"replayed {len(decided):,} payments, saved to {args.out}")
-    # Imported here: the report reads this module's Decided.
-    from fraud import shadow_report
-
     shadow_report.main(["--decisions", str(args.out)])
 
 
