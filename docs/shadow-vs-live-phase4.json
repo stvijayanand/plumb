@@ -1,0 +1,299 @@
+{
+  "parameters": {
+    "version": "cost-v1",
+    "chargeback_fee_cents": 1500,
+    "lost_margin_rate": 0.1,
+    "review_cents": 400,
+    "step_up_genuine_loss_rate": 0.05,
+    "step_up_fraud_stop_rate": 0.9,
+    "review_rate_cap": 0.02
+  },
+  "champion": "rules-v3",
+  "challenger": "rules-v4+fraud-v1",
+  "period": {
+    "from": "2020-06-21T12:14:25+00:00",
+    "to": "2020-12-31T23:59:34+00:00",
+    "mature_to": "2020-11-01T23:59:34+00:00"
+  },
+  "payments": {
+    "all": 555556,
+    "mature": 346123,
+    "mature_fraud": 1470
+  },
+  "cost": {
+    "champion": {
+      "fraud": {
+        "count": 1470.0,
+        "cents": 75673912.0
+      },
+      "fraud_caught": {
+        "count": 1004.9,
+        "cents": 72006292.1
+      },
+      "false_positives": {
+        "count": 0.35000000000000003,
+        "cents": 2416.2000000000003
+      },
+      "genuine_not_approved": {
+        "count": 16726.0,
+        "cents": 621350660.0
+      },
+      "decisions": {
+        "approve": {
+          "fraud": {
+            "count": 465.0,
+            "cents": 3667428.0
+          },
+          "genuine": {
+            "count": 327927.0,
+            "cents": 1706359213.0
+          }
+        },
+        "step_up": {
+          "fraud": {
+            "count": 1.0,
+            "cents": 1919.0
+          },
+          "genuine": {
+            "count": 7.0,
+            "cents": 48324.0
+          }
+        },
+        "review": {
+          "fraud": {
+            "count": 1004.0,
+            "cents": 72004565.0
+          },
+          "genuine": {
+            "count": 16719.0,
+            "cents": 621302336.0
+          }
+        },
+        "decline": {
+          "fraud": {
+            "count": 0.0,
+            "cents": 0.0
+          },
+          "genuine": {
+            "count": 0.0,
+            "cents": 0.0
+          }
+        }
+      },
+      "review_rate": 0.05120434065346712,
+      "cost_cents": 11454711.52
+    },
+    "challenger": {
+      "fraud": {
+        "count": 1470.0,
+        "cents": 75673912.0
+      },
+      "fraud_caught": {
+        "count": 1374.7000000000003,
+        "cents": 74990790.0
+      },
+      "false_positives": {
+        "count": 435.9,
+        "cents": 6683837.6
+      },
+      "genuine_not_approved": {
+        "count": 13342.0,
+        "cents": 458090878.0
+      },
+      "decisions": {
+        "approve": {
+          "fraud": {
+            "count": 80.0,
+            "cents": 429841.0
+          },
+          "genuine": {
+            "count": 331311.0,
+            "cents": 1869618995.0
+          }
+        },
+        "step_up": {
+          "fraud": {
+            "count": 153.0,
+            "cents": 2532810.0
+          },
+          "genuine": {
+            "count": 8598.0,
+            "cents": 119903912.0
+          }
+        },
+        "review": {
+          "fraud": {
+            "count": 620.0,
+            "cents": 30685174.0
+          },
+          "genuine": {
+            "count": 4738.0,
+            "cents": 337498324.0
+          }
+        },
+        "decline": {
+          "fraud": {
+            "count": 617.0,
+            "cents": 42026087.0
+          },
+          "genuine": {
+            "count": 6.0,
+            "cents": 688642.0
+          }
+        }
+      },
+      "review_rate": 0.01548004611077565,
+      "cost_cents": 3637655.7600000002
+    }
+  },
+  "review_rate": {
+    "champion": {
+      "all": 0.05095795923363261,
+      "mature": 0.05120434065346712
+    },
+    "challenger": {
+      "all": 0.015143387885289692,
+      "mature": 0.01548004611077565
+    }
+  },
+  "disagreements": [
+    {
+      "champion": "approve",
+      "challenger": "step_up",
+      "payments": 9106,
+      "mature": 6071,
+      "fraud": 95,
+      "champion_cents": 873096.0,
+      "challenger_cents": 240013.565
+    },
+    {
+      "champion": "approve",
+      "challenger": "review",
+      "payments": 682,
+      "mature": 493,
+      "fraud": 205,
+      "champion_cents": 1832992.0,
+      "challenger_cents": 197200.0
+    },
+    {
+      "champion": "approve",
+      "challenger": "decline",
+      "payments": 121,
+      "mature": 89,
+      "fraud": 88,
+      "champion_cents": 1226387.0,
+      "challenger_cents": 3260.6000000000004
+    },
+    {
+      "champion": "step_up",
+      "challenger": "review",
+      "payments": 1,
+      "mature": 1,
+      "fraud": 1,
+      "champion_cents": 341.8999999999999,
+      "challenger_cents": 400.0
+    },
+    {
+      "champion": "review",
+      "challenger": "approve",
+      "payments": 15879,
+      "mature": 9652,
+      "fraud": 3,
+      "champion_cents": 3860800.0,
+      "challenger_cents": 117388.0
+    },
+    {
+      "champion": "review",
+      "challenger": "step_up",
+      "payments": 4010,
+      "mature": 2673,
+      "fraud": 58,
+      "champion_cents": 1069200.0,
+      "challenger_cents": 635495.375
+    },
+    {
+      "champion": "review",
+      "challenger": "decline",
+      "payments": 691,
+      "mature": 534,
+      "fraud": 529,
+      "champion_cents": 213600.0,
+      "challenger_cents": 65603.6
+    }
+  ],
+  "scoring_ms": {
+    "p50": 3.787199966609478,
+    "p95": 6.019700027536601,
+    "p99": 7.684045011410485,
+    "max": 232.41989995585755
+  },
+  "machine": "Windows AMD64, 8 logical CPUs",
+  "go_live": {
+    "cheaper": true,
+    "reviews": true,
+    "latency": true,
+    "go": true
+  },
+  "sensitivity": [
+    {
+      "parameter": "chargeback_fee_cents",
+      "value": 0,
+      "champion_cents": 10757061.52,
+      "challenger_cents": 3494705.7600000002
+    },
+    {
+      "parameter": "chargeback_fee_cents",
+      "value": 5000,
+      "champion_cents": 13082561.52,
+      "challenger_cents": 3971205.7600000002
+    },
+    {
+      "parameter": "lost_margin_rate",
+      "value": 0.05,
+      "champion_cents": 11454590.71,
+      "challenger_cents": 3303463.88
+    },
+    {
+      "parameter": "lost_margin_rate",
+      "value": 0.25,
+      "champion_cents": 11455073.95,
+      "challenger_cents": 4640231.4
+    },
+    {
+      "parameter": "review_cents",
+      "value": 200,
+      "champion_cents": 7910111.52,
+      "challenger_cents": 2566055.76
+    },
+    {
+      "parameter": "review_cents",
+      "value": 1000,
+      "champion_cents": 22088511.52,
+      "challenger_cents": 6852455.76
+    },
+    {
+      "parameter": "step_up_genuine_loss_rate",
+      "value": 0.02,
+      "champion_cents": 11454566.548,
+      "challenger_cents": 3277944.024
+    },
+    {
+      "parameter": "step_up_genuine_loss_rate",
+      "value": 0.15,
+      "champion_cents": 11455194.76,
+      "challenger_cents": 4836694.880000001
+    },
+    {
+      "parameter": "step_up_fraud_stop_rate",
+      "value": 0.7,
+      "champion_cents": 11455395.32,
+      "challenger_cents": 4190117.7600000002
+    },
+    {
+      "parameter": "step_up_fraud_stop_rate",
+      "value": 0.99,
+      "champion_cents": 11454403.81,
+      "challenger_cents": 3389047.8600000003
+    }
+  ]
+}

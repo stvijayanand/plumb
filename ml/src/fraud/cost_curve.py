@@ -22,6 +22,7 @@ from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator
 from risk import challenger, features, models, rule_sets
 
 from fraud import cost, snapshots, sparkov
+from fraud.markdown import count, table, usd
 from fraud.sparkov import Transaction
 from fraud.training_set import DATA, split_of
 
@@ -222,25 +223,12 @@ def _chart(results: dict, path: Path) -> None:
         figure.savefig(path, format="svg", metadata={"Date": None})
 
 
-def _usd(cents: float) -> str:
-    return f"${cents / 100:,.0f}"
-
-
-def _count(value: float) -> str:
-    return f"{value:,.0f}"
-
-
 def _thresholds(thresholds: dict | None) -> str:
     if thresholds is None:
         return "none meets the cap"
     return " / ".join(
         f"{thresholds[a]:g}" if a in thresholds else "never" for a in cost.THRESHOLD_ACTIONS
     )
-
-
-def _table(header: list[str], rows: list[list[str]]) -> str:
-    lines = [header, ["---"] * len(header), *rows]
-    return "\n".join("| " + " | ".join(line) + " |" for line in lines)
 
 
 def _comparison(results: dict, period: str) -> str:
@@ -258,14 +246,14 @@ def _comparison(results: dict, period: str) -> str:
         rows.append(
             [
                 name,
-                _count(r["fraud_caught"]["count"]),
-                _usd(r["fraud_caught"]["cents"]),
-                _count(r["false_positives"]["count"]),
-                _usd(r["false_positives"]["cents"]),
-                _count(r["genuine_not_approved"]["count"]),
-                _usd(r["genuine_not_approved"]["cents"]),
+                count(r["fraud_caught"]["count"]),
+                usd(r["fraud_caught"]["cents"]),
+                count(r["false_positives"]["count"]),
+                usd(r["false_positives"]["cents"]),
+                count(r["genuine_not_approved"]["count"]),
+                usd(r["genuine_not_approved"]["cents"]),
                 f"{r['review_rate']:.2%}",
-                _usd(r["cost_cents"]),
+                usd(r["cost_cents"]),
             ]
         )
     header = [
@@ -280,8 +268,8 @@ def _comparison(results: dict, period: str) -> str:
         "Cost",
     ]
     return (
-        f"{results['payments'][period]:,} payments, {_count(total['count'])} of them fraud,"
-        f" {_usd(total['cents'])}.\n\n" + _table(header, rows)
+        f"{results['payments'][period]:,} payments, {count(total['count'])} of them fraud,"
+        f" {usd(total['cents'])}.\n\n" + table(header, rows)
     )
 
 
@@ -291,7 +279,7 @@ def _against_the_model_alone(results: dict) -> str:
     if alone >= both:
         return ""
     return (
-        f"**At these thresholds the model alone costs {_usd(both - alone)} less than rules and"
+        f"**At these thresholds the model alone costs {usd(both - alone)} less than rules and"
         " model together.**"
         " It is not a choice open to us: rules stay, as the guaranteed hard block and the"
         " decision when there is no model"
@@ -307,23 +295,23 @@ def _by_decision(results: dict) -> str:
                 [
                     f"`{key}`",
                     action,
-                    _count(d["fraud"]["count"]),
-                    _usd(d["fraud"]["cents"]),
-                    _count(d["genuine"]["count"]),
-                    _usd(d["genuine"]["cents"]),
+                    count(d["fraud"]["count"]),
+                    usd(d["fraud"]["cents"]),
+                    count(d["genuine"]["count"]),
+                    usd(d["genuine"]["cents"]),
                 ]
             )
-    return _table(["", "Decision", "Fraud", "Fraud, $", "Genuine", "Genuine, $"], rows)
+    return table(["", "Decision", "Fraud", "Fraud, $", "Genuine", "Genuine, $"], rows)
 
 
 def _page(results: dict) -> str:
     p = results["parameters"]
-    chosen = _table(
+    chosen = table(
         ["Proposes", "Score at or above"],
         [[a, f"{t:g}"] for a, t in results["thresholds"].items()],
     )
-    parameters = _table(["Parameter", "Value"], [[f"`{k}`", str(v)] for k, v in p.items()])
-    sensitivity = _table(
+    parameters = table(["Parameter", "Value"], [[f"`{k}`", str(v)] for k, v in p.items()])
+    sensitivity = table(
         [
             "Parameter",
             "Value",
@@ -336,11 +324,11 @@ def _page(results: dict) -> str:
             [
                 f"`{row['parameter']}`",
                 str(row["value"]),
-                _usd(row["champion_cents"]),
-                _usd(row["published_cents"])
+                usd(row["champion_cents"]),
+                usd(row["published_cents"])
                 + (" (over the cap)" if row["published_over_cap"] else ""),
                 _thresholds(row["thresholds"]),
-                "" if row["rechosen_cents"] is None else _usd(row["rechosen_cents"]),
+                "" if row["rechosen_cents"] is None else usd(row["rechosen_cents"]),
             ]
             for row in results["sensitivity"]
         ],
@@ -442,7 +430,7 @@ def main(argv: list[str] | None = None) -> None:
     publish(results, args.out)
     print(f"thresholds {results['thresholds']}")
     for key, report in results["test"].items():
-        print(f"{key:<20}{_usd(report['cost_cents']):>12} review {report['review_rate']:.2%}")
+        print(f"{key:<20}{usd(report['cost_cents']):>12} review {report['review_rate']:.2%}")
 
 
 if __name__ == "__main__":
